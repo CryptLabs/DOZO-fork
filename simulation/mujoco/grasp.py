@@ -6,7 +6,6 @@ from io import BytesIO
 import json
 import math
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -16,7 +15,6 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import mujoco as mj
 import numpy as np
 from PIL import Image
-from scipy.ndimage import label
 from scipy.optimize import least_squares
 
 from model import make_scene
@@ -25,7 +23,10 @@ ROOT = Path(os.environ.get("DOZO_ROOT", "/opt/dozo/current"))
 HERE = Path(__file__).resolve().parent
 project = HERE.parents[1] if (HERE.parents[1] / "dozo/__init__.py").is_file() else HERE.parent / "runtime"
 sys.path.insert(0, str(project))
-from dozo.simulation.grasp_settings import CONFIG_PATH, archive_grasp_settings, load_grasp_settings, passed_grasp
+from dozo.simulation.grasp_settings import (
+    CONFIG_PATH, TargetMissed, archive_grasp_settings, grasp_result, hold_metrics, load_grasp_settings,
+    publish_replay, replay_command, simulator_revision, yellow_centroid,
+)
 
 
 def save(path, obj):
@@ -37,29 +38,14 @@ def save(path, obj):
 def target_xy(image, decision, model, settings):
     scene = settings["scene"]
     width, height = scene["image_size_px"]
-    mask = settings["mujoco"]["yellow_mask"]
-    pick = decision["decision"]["arguments"]
-    u, v = pick["u"], pick["v"]
-    if not pick["found"] or not (0 <= u < width and 0 <= v < height):
-        raise ValueError("Model did not select a visible grasp target")
-    red, green, blue = image.astype(float).transpose(2, 0, 1)
-    labels, _ = label(
-        (red > mask["min_red"]) & (green > mask["min_green"])
-        & (blue < mask["max_blue_green_ratio"] * green) & (green > mask["min_green_red_ratio"] * red)
-    )
-    component = labels[v, u]
-    if not component:
-        raise ValueError("Selected pixel missed the yellow surface")
-    ys, xs = np.where(labels == component)
-    if not mask["area_px"][0] <= len(xs) <= mask["area_px"][1]:
-        raise ValueError("Selected surface area outside the block-size range")
+    x, y = yellow_centroid(image, decision["decision"]["arguments"], settings, "mujoco")
     # Intersect the overhead pinhole ray with the nominal upper face of the cube.
     cx, cy, cz = model.cam_pos[model.camera("top").id]
     focal = height / (2 * math.tan(math.radians(model.camera("top").fovy[0]) / 2))
     return np.array(
         [
-            cx + (xs.mean() + 0.5 - width / 2) * (cz - scene["cube_edge_m"]) / focal,
-            cy - (ys.mean() + 0.5 - height / 2) * (cz - scene["cube_edge_m"]) / focal,
+            cx + (x + 0.5 - width / 2) * (cz - scene["cube_edge_m"]) / focal,
+            cy - (y + 0.5 - height / 2) * (cz - scene["cube_edge_m"]) / focal,
         ]
     )
 
@@ -93,6 +79,7 @@ def run(args):
     out.mkdir(parents=True, exist_ok=False)
     settings = load_grasp_settings()
     revision = archive_grasp_settings(out, settings)
+    code_revision = simulator_revision(HERE, "grasp.py", "model.py")
     scene, engine, motion = settings["scene"], settings["mujoco"], settings["motion"]
     width, height = scene["image_size_px"]
     dt, fps = 1 / engine["physics_hz"], engine["render_fps"]
@@ -128,6 +115,7 @@ def run(args):
         data.qpos[pos : pos + 2] = rng.uniform(engine["target_xy_min_m"], engine["target_xy_max_m"])
         for _ in range(engine["settle_steps"]):
             mj.mj_step(model, data)
+        mj.mj_forward(model, data)  # mj_step leaves poses and contacts at the state before the step.
         initial_z = float(data.body("yellow_block").xpos[2])
         ids = {
             model.geom(key).id: key
@@ -212,37 +200,28 @@ def run(args):
                 )
                 decision = json.loads(raw)
             save(out / "decision.json", decision)
-            xy = target_xy(image, decision, model, settings)
+            conditions = dict(
+                engine=status["engine"], simulator_revision=code_revision,
+                grasp_config_revision=revision, evaluation=settings["evaluation"],
+                seed=args.seed,
+                open_jaw_control=args.open_jaw,
+                model=decision["model"],
+            )
+            try:
+                xy = target_xy(image, decision, model, settings)
+            except TargetMissed as exc:
+                # The one saved frame shows no motion, so it must not count as a trajectory.
+                (out / "trajectory.jsonl").unlink()
+                outcome = dict(status="grasp_failed", failure_reason="target_missed",
+                               failure_detail=str(exc), **conditions)
+                save(out / "result.json", outcome)
+                publish(state="complete", stage="Target missed", result=outcome)
+                print(json.dumps(outcome))
+                return
             above = inverse(model, xy, motion["approach_z_m"], data.ctrl[:5], motion)
             down = inverse(model, xy, motion["grasp_z_m"], above, motion)
             lift = inverse(model, xy, motion["lift_z_m"], down, motion)
-            movie = subprocess.Popen(
-                [
-                    "ffmpeg",
-                    "-nostdin",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "rgb24",
-                    "-s",
-                    f"{width}x{height}",
-                    "-r",
-                    str(fps),
-                    "-i",
-                    "-",
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-movflags",
-                    "+faststart",
-                    str(out / "replay.mp4"),
-                ],
-                stdin=subprocess.PIPE,
-            )
+            movie = subprocess.Popen(replay_command(out, width, height, fps), stdin=subprocess.PIPE)
             hold = []
             motion_start = time.monotonic()
             sim_start = float(data.time)
@@ -263,6 +242,7 @@ def run(args):
                     f = i / steps
                     data.ctrl[:] = start + (goal - start) * (3 * f * f - 2 * f * f * f)
                     mj.mj_step(model, data)
+                    mj.mj_forward(model, data)
                     if stage == "Hold":
                         c = contacts()
                         hold.append(
@@ -284,27 +264,11 @@ def run(args):
             with (out / "hold.jsonl").open("w") as readings:
                 for sample in hold:
                     readings.write(json.dumps(sample) + "\n")
-            minimum = min(row["lift_mm"] for row in hold)
-            bilateral = sum(row["pads"] == 2 for row in hold) / len(hold)
-            table_steps = sum(row["table"] for row in hold)
-            passed = passed_grasp(settings["evaluation"], minimum, bilateral, table_steps)
-            outcome = dict(
-                status="grasp_passed" if passed else "grasp_failed",
-                grasp_config_revision=revision, evaluation=settings["evaluation"],
-                seed=args.seed,
-                open_jaw_control=args.open_jaw,
-                model=decision["model"],
-                target_xy_m=xy.tolist(),
-                minimum_hold_lift_mm=minimum,
-                bilateral_hold_fraction=bilateral,
-                table_contact_steps=table_steps,
-                hold_steps=len(hold),
-                hold_seconds=len(hold) * dt,
-            )
+            samples = [(row["lift_mm"], row["pads"], row["table"]) for row in hold]
+            metrics = hold_metrics(settings["evaluation"], samples, len(hold) * dt)
+            outcome = dict(**grasp_result(metrics), **conditions, target_xy_m=xy.tolist())
             save(out / "result.json", outcome)
-            tmp = public / "mujoco-replay.tmp"
-            shutil.copyfile(out / "replay.mp4", tmp)
-            tmp.replace(public / "mujoco-replay.mp4")
+            publish_replay(out, public, "mujoco")
             publish(state="complete", stage="Complete", result=outcome)
             print(json.dumps(outcome))
     except Exception as e:

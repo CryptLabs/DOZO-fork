@@ -48,13 +48,17 @@ def workspace_operation(scope, operation, **args):
         query = args.get("query", "")
         if not isinstance(query, str) or len(query) > 160:
             raise ValueError("Enter a short search term.")
-        rows = []
+        rows, total = [], 0
         for row in managed_rows(scope, {"dataset", "file"}, workspace=workspace, search=query.casefold()):
             if row["state"] == "active":
-                rows.append({k: row[k] for k in ("kind", "id", "name", "bytes", "state")})
-            if len(rows) == 60:
-                break
-        return {"text": json.dumps(rows), "summary": f"{len(rows)} matching resources"}
+                total += 1
+                if total <= 60:
+                    rows.append({k: row[k] for k in ("kind", "id", "name", "bytes", "state")})
+        if total == len(rows):
+            return {"text": json.dumps(rows), "summary": f"{total} matching resources"}
+        note = f"Only {len(rows)} of {total} matching resources are listed. Call again with a narrower query to find the others."
+        return {"text": json.dumps({"total": total, "note": note, "resources": rows}),
+                "summary": f"{len(rows)} of {total} matching resources. Search by name or ID to see the others."}
     if operation == "workspace_read_text":
         identity = _file_id(args.get("file_id"))
         name, size, _ = catalog.download(identity, workspace, include_content=False)
@@ -104,8 +108,12 @@ def world_operation(scope, operation, args):
     store = WorldStore(scope.catalog.root, scope.workspace)
     if operation == "world_development_evidence" and args.get("family_id") is None:
         rows = [{k: row[k] for k in ("id", "name", "task_id")}
-                for row in store.list() if scope.visible("scene", row["scene_id"])][:60]
-        return {"text": json.dumps(rows), "summary": f"{len(rows)} workspace world families"}
+                for row in store.list() if scope.visible("scene", row["scene_id"])]
+        if len(rows) <= 60:
+            return {"text": json.dumps(rows), "summary": f"{len(rows)} workspace world families"}
+        note = f"Only 60 of {len(rows)} world families are listed. Ask the user for the ID of any other family."
+        return {"text": json.dumps({"total": len(rows), "note": note, "families": rows[:60]}),
+                "summary": f"60 of {len(rows)} workspace world families"}
     if operation == "world_revision_candidate" and not scope.editor:
         raise PermissionError("Workspace editor access is required to create a candidate world.")
     try:
@@ -113,8 +121,8 @@ def world_operation(scope, operation, args):
     except FileNotFoundError as exc:
         raise ValueError("World family unavailable in this workspace.") from exc
     scope.require("scene", family["scene_id"])
-    # Only the original development protocol can supply training feedback. Keep simulator
-    # initializations, hidden verdicts, physical trials and image bytes out of the agent transcript.
+    # Only the original development protocol can supply training feedback. Keep simulator initializations,
+    # hidden verdicts, unreleased physical trials and image bytes out of the agent transcript.
     sealed = {e["receipt"]["world_id"] for e in family["events"] if e["event"] == "evaluation_reserved"}
     dev = [e["receipt"] for e in family["events"] if e["event"] == "evaluation"
            and e["receipt"].get("evaluation_protocol") == "development" and e["receipt"]["world_id"] not in sealed
@@ -122,20 +130,22 @@ def world_operation(scope, operation, args):
                ("scene", "scene_id"), ("scene-run", "run_id"), ("vla", "checkpoint_id")))]
     if operation == "world_development_evidence":
         record = {"family_id": family["id"], "task_id": family["task_id"], "capture_digest": family["capture_digest"],
-                  "candidate_limits": store.profile["limits"], "development_results": dev[-20:]}
+                  "candidate_limits": store.profile["limits"], "development_total": len(dev), "development_results": dev[-20:]}
         # Expose only operator-released development summaries. Keep sealed outcomes, frames
         # and arbitrary operator notes outside the assistant's context.
         physical = [e["receipt"] for e in family["events"] if e["event"] == "development_episode"
                     and all(scope.visible(kind, e["receipt"][field]) for kind, field in (
                         ("scene","scene_id"), ("scene-run","run_id"), ("vla","checkpoint_id")))]
         if physical:
+            record["physical_development_total"] = len(physical)
             record["physical_development"] = [{k: r[k] for k in ("trial_id", "episode_sha256", "verdict", "capture_source")}
                                                for r in physical[-20:]]
         parent = family.get("development_parent")
         if parent and all(scope.visible(kind, parent[field]) for kind, field in (
                 ("scene", "source_scene_id"), ("scene-run", "source_run_id"), ("vla", "checkpoint_id"))):
             record["experience"] = parent
-        return {"text": json.dumps(record), "summary": f"{len(dev)} accessible development evaluations"}
+        shown = f"latest 20 of {len(dev)}" if len(dev) > 20 else str(len(dev))
+        return {"text": json.dumps(record), "summary": f"{shown} accessible development evaluations"}
     required = {"family_id", "run_id", "name", "seed", "count", "offset_xy_m", "hypothesis", "applicability"}
     if set(args) != required or type(args["count"]) is not int or args["count"] <= 0:
         raise ValueError("Specify the source run, candidate budget, hypothesis and applicability.")

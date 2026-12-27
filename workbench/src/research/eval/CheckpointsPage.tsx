@@ -13,6 +13,7 @@ import {
   EmptyState,
   Icon,
   PageHeader,
+  StatusBadge,
   Time,
   useTimeFormat,
 } from "../../ui";
@@ -142,9 +143,9 @@ function CheckpointList() {
   const pages = Math.max(1, Math.ceil(shown.length / pageSize)),
     pageIndex = Math.min(page, pages - 1);
   const selected = [...picked].filter((id) =>
-    records.some((r) => r.id === id && !compareBlocker(r)),
+    records.some((r) => r.id === id && r.state !== "unreadable" && !compareBlocker(r)),
   );
-  const opened = records.find((r) => r.id === inspecting);
+  const opened = records.find((r) => r.id === inspecting && r.state !== "unreadable");
   const prediction = inferenceJob(records.find((r) => r.id === predicting));
   // One filter option per recipe, labeled with the last listed checkpoint label for that recipe.
   const recipes = [
@@ -152,7 +153,8 @@ function CheckpointList() {
   ];
   const tags = [...new Set(records.flatMap((r) => r.card.tags))].sort();
   // The lineage follows the collection but not the search or filters, so a parent stays visible.
-  const tree: Row[] = scopeRows.map((r) => ({
+  const showSize = shown.some(row => row.bytes != null);
+  const tree: Row[] = scopeRows.filter(row => row.state !== "unreadable").map((r) => ({
     id: r.id,
     name: name(r),
     dataset: dataset(r),
@@ -181,11 +183,11 @@ function CheckpointList() {
           <>
             <span className="label">
               {selected.length > COMPARE_LIMIT ? `Compare holds up to ${COMPARE_LIMIT} checkpoints. Clear ${selected.length - COMPARE_LIMIT}.`
-                : `Select two or three policy checkpoints to compare.`}
+                : `Select two or more checkpoints.`}
             </span>
             <button className="btn" disabled>
               <Icon name="compare" size={14} />
-              Compare {selected.length} selected
+              Compare
             </button>
           </>
         )}
@@ -283,7 +285,7 @@ function CheckpointList() {
                   <th>Checkpoint</th>
                   <th>Dataset</th>
                   <th className="num">Performance</th>
-                  <th className="num">Stored size</th>
+                  {showSize && <th className="num">Stored size</th>}
                   <th className="num">Saved</th>
                   <th>
                     <span className="visually-hidden">Details</span>
@@ -291,10 +293,14 @@ function CheckpointList() {
                 </tr>
               </thead>
               <tbody>
-                {!data && <LoadingTableRow columns={7} label="Loading checkpoints…" />}
+                {!data && <LoadingTableRow columns={showSize ? 7 : 6} label="Loading checkpoints…" />}
                 {shown
                   .slice(pageIndex * pageSize, (pageIndex + 1) * pageSize)
                   .map((r) => {
+                    if (r.state === "unreadable") return <tr key={r.id}>
+                      <td/><td><StatusBadge status={r.state}/><div className="mono">{r.id}</div></td>
+                      <td colSpan={showSize ? 5 : 4}>{r.error || "The saved checkpoint could not be read."}</td>
+                    </tr>;
                     const score = performance(r);
                     const blocked = compareBlocker(r);
                     return (
@@ -353,13 +359,13 @@ function CheckpointList() {
                             </div>
                           </> : <span className="label">Not evaluated</span>}
                         </td>
-                        <td
+                        {showSize && <td
                           className="num"
                           data-label="Stored size"
                           title={r.bytes === null ? "Some files are unavailable" : undefined}
                         >
-                          {r.bytes === null ? <span className="label">Unavailable</span> : bytes(r.bytes)}
-                        </td>
+                          {r.bytes == null ? "—" : bytes(r.bytes)}
+                        </td>}
                         <td className="num" data-label="Saved"><Time at={r.saved_at} /></td>
                         <td className="ck-manage">
                           <button
@@ -497,7 +503,7 @@ function Lineage({
           Which checkpoint each run started from, and the data it trained on
         </span>
       </div>
-      <div className="table-scroll">
+      <div className="table-scroll" role="region" aria-label="Checkpoint lineage tree" tabIndex={0}>
         <ul
           className="ev-lineage"
           style={{ margin: 0, padding: 0, listStyle: "none" }}

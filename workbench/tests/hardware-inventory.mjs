@@ -53,12 +53,29 @@ try {
   await page.getByRole("option",{name:"Arm channel B feedback",exact:true}).click();
   // A unit on a built-in stream shares its switch, and the dialog says so before saving.
   await dlg("Edit Bench gripper").getByText(/shares the Arm channel B feedback stream/).waitFor();
+  await dlg("Edit Bench gripper").getByLabel("Serial or asset tag (optional)").fill("LOCAL-ASSET");
+  const peer = await browser.newContext();
+  await signInFixture(peer, hosts.research);
+  const record = (await (await peer.request.get(inventoryUrl)).json()).devices.find(row => row.id === "gripper-bench");
+  const alternate = await peer.request.post(inventoryUrl, {headers:{Origin:hosts.research,"X-Workcell-Action":"access"},
+    data:{action:"save_device", id:record.id, revision:record.revision, name:record.name, model_id:record.model_id,
+      role:"Peer role", interface:record.interface, identifier:record.identifier, observation:""}});
+  assert.equal(alternate.status(), 200, await alternate.text());
+  await peer.close();
+  await button("Edit Bench gripper","Save").click();
+  await page.getByText(/Your edits are kept/).waitFor();
+  assert.equal(await dlg("Edit Bench gripper").getByLabel("Experiment role").inputValue(), "Peer role");
+  assert.equal(await dlg("Edit Bench gripper").getByLabel("Serial or asset tag (optional)").inputValue(), "LOCAL-ASSET");
+  assert.match(await dlg("Edit Bench gripper").getByRole("combobox", {name:"Observation source"}).innerText(), /Arm channel B/);
   await button("Edit Bench gripper","Save").click();
   await row().getByText(/^(Not monitored|No signal|Stale|Unknown|Power unverified|Controller only|Online)$/).waitFor();
   // Status keeps the shared stream's name and says which registered unit uses it.
   await page.goto(hosts.research + "/workbench/?view=status#hardware");
   const armRow = page.locator(".lab-row").filter({hasText:"Arm channel B"});
   await armRow.getByText(/Registered as Bench gripper/).waitFor();
+  const columns = await page.locator(".lab-row > td:first-of-type").evaluateAll(rows =>
+    rows.map(cell => Math.round(cell.firstElementChild.getBoundingClientRect().left)));
+  assert.ok(columns.length > 1 && new Set(columns).size === 1, "Hardware statuses line up across tables");
   // Rebinding to an external publisher starts it excluded; once included, its sample is accepted.
   await page.goto(myDevices);
   await row().getByRole("button",{name:"Edit",exact:true}).click();

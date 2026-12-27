@@ -13,7 +13,7 @@ export function fractionLabel(value: number | null | undefined) {
 
 /** Outcome codes such as grasp_passed, shown as words. */
 export const humanize = (code: string) => (code.charAt(0).toUpperCase() + code.slice(1)).replaceAll("_", " ");
-// ponytail: keyword match on the archive's free-form outcome codes; replace with a scored flag if the API adds one.
+// Keyword match on the archive's free-form outcome codes; replace with a scored flag if the API adds one.
 export function outcomeTone(code: string | null | undefined): Tone {
   if (!code) return "neutral";
   if (/fail|error/i.test(code)) return "danger";

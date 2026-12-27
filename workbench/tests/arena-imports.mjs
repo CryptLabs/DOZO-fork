@@ -117,6 +117,25 @@ try {
   await open();
   await dialog.getByText("External agent submissions", {exact: true}).click();
   await dialog.getByText("Submission credentials", {exact: true}).click();
+  // The gateway commits, but a proxy drops the secret. A retry recovers only
+  // the receipt and never issues a second credential for that intent.
+  const issuePath = "**/api/arena/imports/credentials/issue";
+  await page.route(issuePath, async route => {
+    const reply = await route.fetch();
+    assert.equal(reply.status(), 201);
+    await route.abort("failed");
+  }, {times:1});
+  await dialog.getByLabel("Credential name").fill("Interrupted delivery");
+  await action("Issue credential").click();
+  const recovered = dialog.getByRole("listitem").filter({hasText:"Interrupted delivery"});
+  await recovered.waitFor();
+  await action("Issue credential").click();
+  await page.getByText("Credential already issued", {exact:true}).waitFor();
+  assert.equal(await dialog.getByLabel("Copy once and store securely").count(), 0);
+  const tokens = await (await context.request.get(origin + "/api/arena/imports/credentials")).json();
+  assert.equal(tokens.credentials.filter(t => t.name === "Interrupted delivery").length, 1);
+  await recovered.getByRole("button", {name:"Revoke"}).click();
+  await recovered.getByText("Revoked", {exact:true}).waitFor();
   await dialog.getByLabel("Credential name").fill("Browser evaluation fixture");
   await action("Issue credential").click();
   const secret = await dialog.getByLabel("Copy once and store securely").inputValue();
@@ -145,9 +164,37 @@ try {
   await dialog.getByText(/Reviewed publisher claims/).waitFor();
   assert.equal(await dialog.getByRole("link",{name:"Reviewed evidence"}).count(),1);
   await dialog.getByText("External agent submissions", {exact:true}).click();
+  // The same weights under a second label: the reviewer reads the fingerprint and the accepted result.
+  const profile = (await (await fetch(origin + "/api/v1/arena/protocols", {headers:authorization})).json()).evaluation_runs["libero-spatial-smoke"];
+  const weights = "ab".repeat(32);
+  const evaluation = async label => {
+    const common = {schema_version:1,model_id:"pi05",checkpoint_revision:label,checkpoint_sha256:weights,
+      evaluator_revision:"cd".repeat(32),protocol_sha256:profile.protocol_sha256};
+    const episodes = profile.tasks.flatMap(task => profile.initial_states.map(initial_state => ({task,initial_state,seed:profile.seed,outcome:"success"})));
+    const stored = await fetch(origin + "/api/v1/arena/artifacts", {method:"POST",headers:{...authorization,"Content-Type":"application/json"},
+      body: JSON.stringify({...common,environment_revision:profile.environment_revision,episodes})});
+    assert.equal(stored.status,201);
+    const sent = await fetch(origin + "/api/v1/arena/submissions", {method:"POST",
+      headers:{...authorization,"Content-Type":"application/json","Idempotency-Key":label},
+      body: JSON.stringify({...common,kind:"evaluation_run",protocol_id:"libero-spatial-smoke",artifact_sha256:(await stored.json()).sha256})});
+    assert.equal(sent.status,202);
+  };
+  await evaluation("label-one");
+  await action("Refresh inbox").click();
+  const repeated = dialog.getByText(/These weights already have 1 accepted result under another label: .*label-one, 100 %/);
+  await dialog.locator("summary").filter({hasText:/pending review/}).click();
+  await dialog.getByText(weights, {exact:true}).waitFor();
+  assert.equal(await repeated.count(),0);
+  await dialog.getByLabel("Review note").fill("Episodes checked.");
+  await action("Accept result").click();
+  await dialog.locator("summary").filter({hasText:/pending review/}).waitFor({state:"detached"});
+  await evaluation("label-two");
+  await action("Refresh inbox").click();
+  await dialog.locator("summary").filter({hasText:/pending review/}).click();
+  await repeated.waitFor();
   await dialog.getByText("Submission credentials", {exact:true}).click();
   await action("Revoke").click();
-  await dialog.getByText("Revoked", {exact:true}).waitFor();
+  await dialog.getByRole("listitem").filter({hasText:"Browser evaluation fixture"}).getByText("Revoked", {exact:true}).waitFor();
   assert.equal((await fetch(origin+"/api/v1/arena/protocols",{headers:authorization})).status,401);
   assert.deepEqual(errors,[]);
   console.log("Signed-in leaderboard import passed the Source, Read, Match and Add steps for a file and a remote source, explicit model mapping, missing values, durable scores, workspace isolation, archive bytes, successful and failed refresh, and confirmed removal.");

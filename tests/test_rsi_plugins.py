@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from dozo.core.records import digest_json
 from dozo.robot_learning.rsi import credit, plugins, profile, records
 from tests.test_rsi_profile import EXAMPLE_ENTRY
 
@@ -127,7 +128,7 @@ class ContractTest(unittest.TestCase):
     def test_import_walk_follows_relative_and_parent_imports(self):
         imported = plugins.improver_imports("dozo.robot_learning.rsi.example.evaluator")
         for name in ("dozo.robot_learning.rsi.example.improver", "dozo.robot_learning.rsi.example.target",
-                     "dozo.robot_learning.rsi.example", "dozo.robot_learning.rsi.records", "dozo"):
+                     "dozo.robot_learning.rsi.example", "dozo.core.records", "dozo"):
             self.assertIn(name, imported)
         self.assertNotIn("dozo.robot_learning.rsi.example.evaluator", imported)
 
@@ -207,7 +208,7 @@ class ExampleTest(unittest.TestCase):
         checking = self.improver.apply(self.initial, "check_other_side", "check")
         case = env.handle(checking, "k0", streams(7))
         records.check_case(case, needs=frozenset({"forecasts"}))
-        self.assertEqual(case["artifact"], records.digest(checking))
+        self.assertEqual(case["artifact"], digest_json(checking))
         self.assertTrue(any(decision["readouts"] for decision in case["decisions"]))
         with self.assertRaises(ValueError):
             records.check_case(case, needs=frozenset({"pivotal"}))

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import test_workcell_entry as fixture
@@ -62,6 +62,36 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(self.api("/wheels","POST",upload)[0],200)
             self.assertEqual(self.api("/wheels/"+key+"/delete","POST",{"digest":key})[0],409)
             self.assertEqual(self.api("", "POST", {"manifest":manifests[0],"wheel_digest":"0"*64})[0],404)
+
+    def test_repeated_wheel_predictions_reuse_the_bound_worker(self):
+        from contextlib import nullcontext
+        from dozo.integrations import wheel_worker, wheels
+        files = [dict(name="demo-1-py3-none-any.whl", data="eA==")]
+        manifest = {**SAMPLE, "adapter": "example_v1"}
+        metadata = dict(distribution="demo", version="1.0", runtimes=["example_v1"], manifests=[manifest])
+        proc = Mock()
+        proc.poll.return_value = None
+        with (patch.object(wheel_worker, "time") as clock,
+              patch.object(wheel_worker, "image_id", return_value="sha256:" + "a" * 64),
+              patch.object(wheel_worker, "worker", return_value=nullcontext((proc, metadata))) as worker,
+              patch.object(wheel_worker, "select"), patch.object(wheel_worker, "exchange", return_value=[1, 2])):
+            status, upload = self.api("/wheels", "POST", {"files": files, "register_manifests": True})
+            self.assertEqual(status, 201, upload)
+            worker.reset_mock()
+            clock.monotonic.return_value = 10
+            for x in (1, 2):
+                status, result = self.api(RESOURCE + "/predict", "POST", {"inputs": {"state": [x, 0]}})
+                self.assertEqual(status, 200, result)
+            self.assertEqual(worker.call_count, 1)
+            cfg = wheels.settings()
+            clock.monotonic.return_value += cfg["startup_s"] + wheel_worker.WORKER_LIFETIME_S - cfg["call_s"]
+            self.assertEqual(self.api(RESOURCE + "/predict", "POST", {"inputs": {"state": [3, 0]}})[0], 200)
+            self.assertEqual(worker.call_count, 2)
+            proc.poll.return_value = 1
+            self.assertEqual(self.api(RESOURCE + "/predict", "POST", {"inputs": {"state": [4, 0]}})[0], 200)
+            self.assertEqual(worker.call_count, 3)
+            self.assertEqual(self.api(RESOURCE + "/archive", "POST", {})[0], 200)
+            self.assertEqual(self.api(RESOURCE + "/predict", "POST", {"inputs": {"state": [1, 0]}})[0], 409)
 
     def test_scene_holds_wheel_after_adapter_deletion_until_worker_exit(self):
         from contextlib import nullcontext

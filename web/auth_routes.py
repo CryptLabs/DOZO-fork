@@ -1,17 +1,15 @@
 """Same-origin session and directory HTTP routes for the research authority."""
 
-from http.cookies import CookieError, SimpleCookie
-import json
+from http.cookies import SimpleCookie
 import ssl
 import time
 
-from access_capabilities import effective_access
-from access_gateway import trusted_operator_client
+from session import COOKIE, _body, _reply, session_token, trusted_operator_client
 from accounts import PolicyConflict, RateLimited
 from auth_factors import FactorRequired, FactorUnavailable
 from lab_tls import request_origin
+from workbench_http import SYSTEM_FAILURES, fault_reply, UnfinishedLimit, anonymous_body
 
-COOKIE = "dozo_session"
 MUTATIONS = {
     "/api/auth/login",
     "/api/auth/factory-policy",
@@ -24,18 +22,6 @@ MUTATIONS = {
     "/api/auth/mfa/confirm",
     "/api/auth/mfa/disable",
 }
-
-
-def session_token(handler):
-    raw = handler.headers.get("Cookie", "")
-    if len(raw) > 8192:
-        return ""
-    cookie = SimpleCookie()
-    try:
-        cookie.load(raw)
-    except CookieError:
-        return ""
-    return cookie[COOKIE].value if COOKIE in cookie else ""
 
 
 def _secure(handler):
@@ -60,51 +46,7 @@ def _cookie(handler, token, lifetime=None):
     return val.OutputString()
 
 
-def _reply(handler, status, data, *, cookie=None, retry=None):
-    if status == 200 and handler.command in ("GET", "HEAD") and handler.path == "/api/admin/directory":
-        # The caller has already checked the current administrator role. Only its
-        # directory view shares the ordinary JSON response validator.
-        handler.json_reply(status, data)
-        return True
-    if status == 200 and data.get("required") and data.get("user"):
-        limits = handler.server.accounts.policy
-        data = {
-            **data,
-            "access": effective_access(data),
-            "password_limits": {"min": limits["password_min_chars"], "max": limits["password_max_chars"]},
-        }
-    payload = json.dumps(data, separators=(",", ":")).encode()
-    handler.send_response(status)
-    handler.send_header("Content-Type", "application/json; charset=utf-8")
-    handler.send_header("Cache-Control", "no-store")
-    handler.send_header("X-Content-Type-Options", "nosniff")
-    handler.send_header("Content-Length", str(len(payload)))
-    if cookie is not None:
-        handler.send_header("Set-Cookie", cookie)
-    if retry is not None:
-        handler.send_header("Retry-After", str(retry))
-    handler.end_headers()
-    if handler.command != "HEAD":
-        handler.wfile.write(payload)
-    return True
-
-
-def _body(handler):
-    if handler.headers.get_content_type() != "application/json":
-        raise ValueError("Send a JSON object.")
-    length = handler.headers.get("Content-Length", "")
-    if not length.isascii() or not length.isdecimal() or len(length) > 6 or not 0 < int(length) <= 8192:
-        raise ValueError("Invalid JSON request size.")
-    try:
-        body = json.loads(handler.rfile.read(int(length)))
-    except (UnicodeError, ValueError, RecursionError):
-        raise ValueError("Invalid JSON request.") from None
-    if not isinstance(body, dict):
-        raise ValueError("Send a JSON object.")
-    return body
-
-
-def serve_auth(handler, path):
+def serve_auth(handler, path, actor):
     if not path.startswith("/api/auth/") and path != "/api/admin/directory":
         return False
     method = handler.command
@@ -129,7 +71,8 @@ def serve_auth(handler, path):
     client = handler.client_address[0]
     try:
         if path == "/api/auth/login":
-            body = _body(handler)
+            with anonymous_body(handler):
+                body = _body(handler)
             if (
                 not isinstance(body.get("user"), str)
                 or not isinstance(body.get("password"), str)
@@ -155,7 +98,8 @@ def serve_auth(handler, path):
                 cookie=_cookie(handler, new_token, result["expires"] - time.time() if remember else None),
             )
         if path == "/api/auth/logout":
-            _body(handler)
+            with anonymous_body(handler):
+                _body(handler)
             authority.sign_out(token)
             return _reply(handler, 200, {"signed_out": True}, cookie=_cookie(handler, "", 0))
         principal = authority.principal(token)
@@ -226,11 +170,13 @@ def serve_auth(handler, path):
         return _reply(handler, 503, {"error": str(e)})
     except FactorRequired as e:
         return _reply(handler, 401, {"mfa_required": True, "error": str(e)})
+    except UnfinishedLimit as e:
+        return _reply(handler, 503, {"error": str(e)}, retry=1)
     except RateLimited as e:
         return _reply(handler, 429, {"error": str(e)}, retry=e.retry_after)
-    except PermissionError as e:
-        return _reply(handler, 403, {"error": str(e)})
     except ValueError as e:
         # A field error names the form field it belongs to.
         field = {"field": e.field} if getattr(e, "field", None) else {}
         return _reply(handler, 400, {"error": str(e), **field})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "The account directory is unavailable.")

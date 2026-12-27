@@ -5,8 +5,9 @@ import { PasswordField, PasswordHint, verifyPasswordPair } from "./PasswordField
 import { useState } from "react";
 import { useAuth } from "../auth";
 import { Select } from "../ui/Select";
-import { Banner, EmptyState, Time, useToast } from "../ui";
-import { LoadingState, LoadingTableRow } from "../ui/LoadingState";
+import { ListState } from "../ui/ListState";
+import { Banner, Time, useToast } from "../ui";
+import { LoadingTableRow } from "../ui/LoadingState";
 import { ActionDialog, Field } from "./ActionDialog";
 import { errorText, type Account, type Directory, type Mutation, type WorkspaceRecord } from "./api";
 
@@ -80,6 +81,10 @@ export function DirectoryPanel({ tab, directory, save, currentUser, readOnly }: 
   const match = (...v: string[]) => v.join(" ").toLowerCase().includes(query.trim().toLowerCase());
   const noun = tab === "Accounts" ? "account" : tab === "Teams" ? "team" : "workspace";
   const rows = tab === "Teams" ? teams : workspaces;
+  const visible = rows.filter(row => match(row.name, row.id));
+  const emptyTeams = tab === "Teams" && !!directory && !teams.length && !query.trim();
+  const create = <button type="button" className="btn primary" disabled={!directory || readOnly}
+    onClick={() => open({ type: "create" })}>Create {noun}</button>;
   const selected = rows.find((row) => row.id === dialog?.id);
   const account = accounts.find((row) => row.user === dialog?.id);
   const team = teams.find((row) => row.id === dialog?.id);
@@ -111,7 +116,7 @@ export function DirectoryPanel({ tab, directory, save, currentUser, readOnly }: 
     <>
       <div className="access-tools">
         <input
-          className="input"
+          className="input compact"
           aria-label={"Search " + tab.toLowerCase()}
           placeholder={"Find " + noun + "…"}
           value={query}
@@ -121,9 +126,7 @@ export function DirectoryPanel({ tab, directory, save, currentUser, readOnly }: 
           <input type="checkbox" checked={deactivated} onChange={(e) => showDeactivated(e.target.checked)} />
           Show deactivated{hidden ? " (" + hidden + ")" : ""}
         </label>}
-        <button className="btn primary" disabled={!directory} onClick={() => open({ type: "create" })}>
-          Create {noun}
-        </button>
+        {!emptyTeams && create}
       </div>
       {tab === "Accounts" ? (
         <div className="table-scroll">
@@ -169,9 +172,7 @@ export function DirectoryPanel({ tab, directory, save, currentUser, readOnly }: 
         </div>
       ) : (
         <div className="access-list">
-          {rows
-            .filter((row) => match(row.name, row.id))
-            .map((row) => {
+          {visible.map((row) => {
               const isTeam = "members" in row;
               return (
                 <section className="access-card" key={row.id}>
@@ -224,7 +225,7 @@ export function DirectoryPanel({ tab, directory, save, currentUser, readOnly }: 
                                 {g.role}
                               </button>
                               <button
-                                className="text-btn tone-danger"
+                                className="btn sm danger-outline"
                                 aria-label={"Revoke " + g.who + " access"}
                                 onClick={() => open({ type: "withdraw", id: row.id, subject: g.who, subjectType: g.group })}
                               >
@@ -242,9 +243,10 @@ export function DirectoryPanel({ tab, directory, save, currentUser, readOnly }: 
                 </section>
               );
             })}
-          {!directory ? <LoadingState label="Loading directory…" /> : !rows.length && (
-            <EmptyState icon={tab === "Teams" ? "user" : "folder"} title={"No " + tab.toLowerCase() + " yet"} />
-          )}
+          <ListState label="Loading directory…" pending={!directory} total={rows.length} filtered={!!query.trim()}
+            shown={visible.length} clear={() => search("")}
+            empty={{icon:tab === "Teams" ? "user" : "folder", title:"No " + tab.toLowerCase() + " yet",
+              action:emptyTeams && create, children:emptyTeams && "Create a team to grant workspace access to several accounts at once."}} />
         </div>
       )}
 

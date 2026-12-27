@@ -69,7 +69,13 @@ class RosStationTest(unittest.TestCase):
         self.assertEqual(report["supported_handover_versions"], [2])
         self.assertEqual(report["commissioning_sha256"], digest_json(self.cfg))
         self.assertNotIn("namespace", report)
+        self.assertEqual((report["gripper_open_rad"], report["gripper_closed_rad"]), (.75, 0.))
         commissioned(self.cfg, self.package)
+        # A handover prepared from the report of an older receiver has no jaw endpoints.
+        older = dict(self.package, station_protocol={k: v for k, v in self.package["station_protocol"].items()
+                                                     if not k.startswith("gripper_")})
+        del older["package_sha256"]
+        commissioned(self.cfg, dict(older, package_sha256=digest_json(older)))
         changed = dict(self.cfg, deadman_timeout_s=self.cfg["deadman_timeout_s"]/2)
         with self.assertRaisesRegex(ValueError, "profile differs"):
             commissioned(changed, self.package)

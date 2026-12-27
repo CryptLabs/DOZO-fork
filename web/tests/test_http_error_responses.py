@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from io import BytesIO, StringIO
 import logging
+import sqlite3
 from functools import partial
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -54,6 +55,14 @@ class HTTPErrorResponses(unittest.TestCase):
             with conn.getresponse() as response:
                 return response.status, response.headers, response.read()
 
+    def test_busy_database_answers_503(self):
+        with patch("study_api.serve_studies", side_effect=sqlite3.OperationalError("database is locked")):
+            status, headers, body = self.request("GET", "/api/studies/catalog")
+        self.assertEqual((status, headers["Retry-After"]), (503, "1"))
+        self.assertEqual(headers.get_content_type(), "application/json")
+        self.assertIn("error", json.loads(body))
+        self.assertNotIn(b"locked", body)
+
     def test_access_log_keeps_the_status_and_omits_search_terms(self):
         def read(i):
             status, headers, _ = self.request("GET", f"/docs/en/private-{i}.html?search=unpublished",
@@ -75,8 +84,38 @@ class HTTPErrorResponses(unittest.TestCase):
             self.assertGreaterEqual(event["duration_ms"], event["handler_ms"])
             self.assertGreaterEqual(event["handler_ms"], 0)
 
+    def test_only_the_shipped_pages_may_run_scripts(self):
+        docs = self.server.launch_root / "workbench/docs/en"
+        docs.mkdir(parents=True)
+        (docs / "start.html").write_text("<!doctype html><title>Guide</title>")
+        (self.server.launch_root / "workbench/assets").mkdir()
+        (self.server.launch_root / "workbench/assets/reader.js").write_text("")
+        (self.server.launch_root / "mujoco.html").write_text("<!doctype html><title>Viewer</title>")
+        (self.server.launch_root / "status.json").write_text("{}")
+        html = {"Accept": "text/html"}
+        for path, status, media in (("/workbench/", 200, "text/html"), ("/docs/en/start.html", 200, "text/html"),
+                                    ("/mujoco.html", 200, "text/html"), ("/missing", 404, "text/html"),
+                                    ("/workbench/assets/reader.js", 200, "text/javascript"),
+                                    ("/workbench/site.js", 200, "text/javascript")):
+            with self.subTest(path=path):
+                code, headers, _ = self.request("GET", path, **html)
+                self.assertEqual((code, headers.get_content_type(), headers["Content-Disposition"]), (status, media, None))
+                self.assertNotIn("sandbox", headers["Content-Security-Policy"])
+        for path in ("/status.json", "/api/launch", "/api/unknown", "/api/studies/runs/none/files/page.html"):
+            with self.subTest(path=path):
+                policy = self.request("GET", path, **html)[1]["Content-Security-Policy"].split("; ")
+                self.assertIn("sandbox", policy)
+                self.assertIn("default-src 'none'", policy)
+        # The replay of a run opens in its own tab. Its player needs the media, and still runs no script.
+        (self.server.launch_root / "preview.mp4").write_bytes(b"video")
+        _, headers, _ = self.request("GET", "/preview.mp4", **html)
+        self.assertEqual(headers["Content-Type"], "video/mp4")
+        policy = headers["Content-Security-Policy"].split("; ")
+        self.assertEqual(policy[-2:], ["default-src 'none'", "media-src 'self'"])
+        self.assertNotIn("sandbox", policy)
+
     def test_early_disconnect_and_timeout_are_distinct_from_success(self):
-        def broken_reply(handler, path):
+        def broken_reply(handler, path, actor):
             handler.wfile.write = Mock(side_effect=[None, BrokenPipeError()])
             handler.json_reply(200, {"ok": True})
 
@@ -114,7 +153,7 @@ class HTTPErrorResponses(unittest.TestCase):
         self.server.telemetry = TelemetryArchive(self.server.launch_root, "research")
         data = {"samples": [{"time": i, "load": None} for i in range(500)]}
         with patch.object(self.server.telemetry, "snapshot", return_value=data), \
-                patch("study_api.serve_studies", side_effect=lambda h, path: h.json_reply(200, data)):
+                patch("study_api.serve_studies", side_effect=lambda h, path, actor: h.json_reply(200, data)):
             for path in ("/api/sim/telemetry", "/api/studies/catalog"):
                 status, headers, wire = self.request("GET", path, **{"Accept-Encoding": "gzip"})
                 self.assertEqual((status, headers["Content-Encoding"], headers["Vary"]), (200, "gzip", "Accept-Encoding"))
@@ -171,3 +210,78 @@ class HTTPErrorResponses(unittest.TestCase):
         self.assertTrue(all(e["frames"] for e in errors))
         self.assertCountEqual([e["request_id"] for e in errors],
                               [e["request_id"] for e in events if e.get("status") == 500])
+
+
+class SystemFailureTests(unittest.TestCase):
+    sentence = "Records are unavailable. See the service log."
+    busy = "The service is busy. Try again in a moment."
+
+    def failure(self, exc):
+        from workbench_http import fault_reply
+
+        handler = Mock()
+        handler.json_reply.side_effect = lambda status, data, **kw: (status, data, dict(kw.get("response_headers", ())))
+        return fault_reply(handler, exc, self.sentence)
+
+    def test_each_system_failure_has_one_status(self):
+        from subprocess import TimeoutExpired
+        cases = (
+            (sqlite3.OperationalError("database is locked"), 503, self.busy),
+            (sqlite3.DatabaseError("file is not a database"), 503, self.sentence),
+            (PermissionError(13, "Permission denied", "/srv/site/var/files.json"), 503, self.sentence),
+            (FileNotFoundError(2, "No such file", "/srv/site/var/files.json"), 503, self.sentence),
+            (IsADirectoryError(21, "Is a directory", "/srv/site/var/files.json"), 503, self.sentence),
+            (TimeoutExpired(["/srv/site/helper"], 30), 503, self.sentence),
+            (PermissionError("Editor access is required."), 403, "Editor access is required."),
+            (FileNotFoundError("Unknown scene."), 404, "Unknown scene."),
+            (TimeoutError("The simulator did not answer."), 503, "The simulator did not answer."),
+        )
+        for exc, status, message in cases:
+            with self.subTest(error=exc):
+                with patch.object(http_log, "exception"):
+                    code, reply, headers = self.failure(exc)
+                self.assertEqual((code, reply), (status, {"error": message}))
+                self.assertEqual(headers, {"Retry-After": "1"} if message == self.busy else {})
+
+    def test_host_paths_stay_on_the_host(self):
+        for err in (PermissionError, FileNotFoundError, IsADirectoryError):
+            with self.subTest(error=err), self.assertLogs("dozo.http", "ERROR") as logs:
+                _, reply, _ = self.failure(err(13, "Disk error", "/srv/site/file"))
+                self.assertNotIn("/srv", str(reply))
+            self.assertIn("/srv/site/file", "".join(logs.output))
+
+    def test_busy_database_asks_for_a_retry(self):
+        with self.assertLogs("dozo.http", "ERROR"):
+            self.assertEqual(self.failure(sqlite3.OperationalError("locked"))[2], {"Retry-After": "1"})
+
+
+class RequestBodyTests(unittest.TestCase):
+    def read(self, raw, optional=False, **headers):
+        from email.message import Message
+        from json_request import request_body
+        message = Message()
+        message["Content-Type"] = "application/json; charset=utf-8"
+        message["Content-Length"] = str(len(raw))
+        for name, value in headers.items():
+            message[name] = value
+        return request_body(Mock(headers=message, rfile=BytesIO(raw)), 100, optional=optional)
+
+    def test_rejects_duplicate_fields_at_every_depth(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate JSON field"):
+            self.read(b'{"x":{"a":1,"a":2}}')
+
+    def test_rejects_non_finite_numbers(self):
+        for literal in (b"NaN", b"Infinity", b"-Infinity", b"1e999"):
+            with self.subTest(literal=literal), self.assertRaisesRegex(ValueError, "finite"):
+                self.read(b'{"x":' + literal + b'}')
+
+    def test_only_optional_requests_may_be_empty(self):
+        self.assertEqual(self.read(b"", optional=True), {})
+        for payload in (b"", b"[]", b"null", b" ", b"{}" * 51):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                self.read(payload)
+
+    def test_rejects_ambiguous_framing(self):
+        for headers in ({"Content-Length":"2"}, {"Transfer-Encoding":"chunked"}):
+            with self.subTest(headers=headers), self.assertRaises(ValueError):
+                self.read(b"{}", **headers)

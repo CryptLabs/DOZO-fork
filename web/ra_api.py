@@ -10,7 +10,9 @@ import re
 from functools import partial
 from types import SimpleNamespace
 
-from auth_routes import session_token
+from json_request import request_body
+from session import ownership_write, session_token
+from workbench_http import SYSTEM_FAILURES, fault_reply
 from workspace_scope import Scope
 from ra_resources import workspace_operation
 from urllib.parse import parse_qs, urlsplit
@@ -18,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from dozo.assistant import conversations, local_servers, plans, registry, routes, runner, store, tools
 from dozo.assistant.config import validate_text
 
+assistant_write = partial(ownership_write, assistant=True)
 PREFIX = "/api/ra/"
 SESSION = re.compile(r"/api/ra/sessions/(ra-[0-9a-f]{24})(?:/(turns|stop|fork|rename|delete|approvals))?")
 
@@ -52,13 +55,7 @@ def _caller(handler):
 
 
 def _body(handler, limit=262144):
-    length = handler.headers.get("Content-Length", "0")
-    if not re.fullmatch(r"[0-9]{1,8}", length) or int(length) > limit:
-        raise ValueError("The request is too large.")
-    body = json.loads(handler.rfile.read(int(length)) or b"{}")
-    if not isinstance(body, dict):
-        raise ValueError("Expected a JSON object.")
-    return body
+    return request_body(handler, limit, optional=True)
 
 
 def _admin(handler):
@@ -80,7 +77,7 @@ def _public_settings(root, user, workspace, editor, admin):
             "agent": runner.status(), "spent_today_usd": round(store.spent_today(root, user, workspace), 4)}
 
 
-def _sources(root, user, workspace, kind=None):
+def _sources(root, user, workspace, kind, admission):
     """What this account can run beyond hosted keys: its plans and the approved local servers.
 
     A filtered request probes only the named group and returns just that field. In particular, checking
@@ -100,7 +97,8 @@ def _sources(root, user, workspace, kind=None):
         team = store.settings(root, user, workspace)["workspace"]["values"]
         default = team["providers"]["local"]["base_url"]
         endpoints = store.profile()["worker"]["local_endpoints"]
-        result["local"] = local_servers.scan(endpoints, lambda endpoint: store.local_key(root, workspace, endpoint, default))
+        result["local"] = local_servers.scan(endpoints, lambda endpoint: store.local_key(
+            root, workspace, endpoint, default, admission=admission))
     if kind == "local":
         return result
     out = {}
@@ -119,9 +117,26 @@ def _sources(root, user, workspace, kind=None):
     return result
 
 
-def _events(root, user, workspace, sid, after):
-    summary, events = conversations.events_since(root, user, workspace, sid, after)
+def _partial(turn, cursor):
+    # Take the text, thinking and generation from one segment, even across a reset.
+    part = dict(turn.partial)
+    seq = part.get("seq", 0)
+    text = thinking = 0
+    if cursor and re.fullmatch(r"[0-9]{1,16}:[0-9]{1,12}:[0-9]{1,12}", cursor):
+        expected, seen, thought = map(int, cursor.split(":"))
+        if expected == seq and seen <= len(part["text"]) and thought <= len(part["thinking"]):
+            text, thinking = seen, thought
+    return {"seq": seq, "text_from": text, "thinking_from": thinking,
+            "text": part["text"][text:], "thinking": part["thinking"][thinking:]}
+
+
+def _events(root, user, workspace, sid, after, cursor=None):
+    # A turn may end or start while the file is read. Asked before the read, a turn that ends meanwhile counts as
+    # running and the next poll gets its last rows. Asked again after it, a turn that has just started is found,
+    # and its question and reply are shown rather than those of the turn before it.
     turn = runner.live(sid)
+    summary, events = conversations.events_since(root, user, workspace, sid, after)
+    turn = runner.live(sid) or turn
     visible = [e for e in events if e["type"] != "agent" and e["seq"] > after]
     state = summary["state"]
     if turn is not None:
@@ -131,25 +146,37 @@ def _events(root, user, workspace, sid, after):
     return {"session": {**summary, "state": state}, "events": visible,
             "cursor": summary["cursor"], "state": state,
             "active_user_seq": turn.active_user_seq if turn else None,
-            "partial": dict(turn.partial) if turn else None}
+            "partial": _partial(turn, cursor) if turn else None}
 
 
-def serve(handler, url):
-    """GET routes."""
+def serve(handler, url, actor=None):
+    """Dispatch requests for the current member's conversations and tools."""
     root = handler.server.launch_root
     user, workspace, editor, _ = _scope(handler)
     try:
+        if getattr(handler, "resource_scope", None) is not None:
+            accounts = handler.server.accounts
+            with accounts.transaction(write=False) as db:
+                ready = accounts.assistant_allowed(db, workspace, user)
+            if not ready:
+                return handler.json_reply(503, {"error": "Assistant cleanup is pending. Retry after cleanup."},
+                                          response_headers=(("Retry-After", "1"),))
+        if handler.command == "POST":
+            return manage(handler, url)
         if url == PREFIX + "launcher":
             return handler.json_reply(200, store.personal_settings(root, user, workspace))
         if url == PREFIX + "settings":
             return handler.json_reply(200, _public_settings(root, user, workspace, editor, _admin(handler)))
         if url == PREFIX + "sources":
             kind = parse_qs(urlsplit(handler.path).query, keep_blank_values=True).get("kind", [None])[0]
-            return handler.json_reply(200, _sources(root, user, workspace, kind))
+            return handler.json_reply(200, _sources(root, user, workspace, kind, partial(assistant_write, handler, member=True)))
         if url == PREFIX + "sessions":
             retention = store.settings(root, user, workspace)["personal"]["values"]["retention_days"]
+            # Asked before and after the files are read, as in ``_events``. A turn that starts or ends meanwhile
+            # counts as running, and the next poll corrects it.
             running = {t.sid for t in runner.running(workspace, user)}
             sessions = conversations.sessions(root, user, workspace, retention)
+            running |= {t.sid for t in runner.running(workspace, user)}
             for session in sessions:
                 if session["state"] == "running" and session["id"] not in running:
                     session["state"] = "interrupted"
@@ -164,16 +191,18 @@ def serve(handler, url):
             since = int(query["since"][0]) if "since" in query else None
             if wait and since is None:
                 raise ValueError("Long polling requires the last seen revision.")
-            data = _events(root, user, workspace, match[1], after)
+            data = _events(root, user, workspace, match[1], after, query.get("partial", [None])[0])
             if wait and turn and not data["events"] and data["state"] == "running":
                 turn.updates.wait(since, wait)
                 revision = turn.updates.revision
-                data = _events(root, user, workspace, match[1], after)
+                data = _events(root, user, workspace, match[1], after, query.get("partial", [None])[0])
             return handler.json_reply(200, {**data, "revision": revision})
     except KeyError:
         return handler.json_reply(404, {"error": "Unknown conversation."})
     except ValueError as exc:
         return handler.json_reply(400, {"error": str(exc)})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "The assistant storage is unavailable. See the service log.")
     return handler.json_reply(404, {"error": "Unknown assistant resource."})
 
 
@@ -199,9 +228,14 @@ def _context(value, options):
         for table in tables[:3]:
             if not isinstance(table, dict) or not isinstance(table.get("rows"), list):
                 raise ValueError("The page table is invalid.")
-            result["tables"].append({"caption": validate_text(table.get("caption", "Table"), 120, "caption", empty=True),
-                                     "columns": strings(table.get("columns", []), 14, 60),
-                                     "rows": [strings(row, 14, 160) for row in table["rows"][:40]]})
+            sent = table["rows"]
+            kept = {"caption": validate_text(table.get("caption", "Table"), 120, "caption", empty=True),
+                    "columns": strings(table.get("columns", []), 14, 60), "rows": [strings(row, 14, 160) for row in sent[:40]]}
+            total = table.get("rows_total")
+            total = total if type(total) is int and len(sent) <= total <= 10**9 else len(sent)
+            if total > len(kept["rows"]):
+                kept["rows_total"] = total
+            result["tables"].append(kept)
     return result
 
 
@@ -219,7 +253,9 @@ def manage(handler, path):
             changes = body["changes"]
             if isinstance(changes, dict) and "workspace" in changes and not editor:
                 return handler.json_reply(403, {"error": "Workspace editor access is required to change these settings."})
-            store.save_batch(root, user, workspace, changes)
+            personal = not isinstance(changes, dict) or "workspace" not in changes
+            store.save_batch(root, user, workspace, changes, ownership=assistant_write(handler, member=personal),
+                             admission=partial(assistant_write, handler))
             return handler.json_reply(200, _public_settings(root, user, workspace, editor, _admin(handler)))
         if path == PREFIX + "plan-access":
             if not _admin(handler):
@@ -244,17 +280,19 @@ def manage(handler, path):
             if not editor:
                 return handler.json_reply(403, {"error": "Workspace editor access is required to change provider keys."})
             provider, key = body.get("provider"), body.get("key")
-            store.set_key(root, user, workspace, provider, key, body.get("endpoint"))
+            store.set_key(root, user, workspace, provider, key, body.get("endpoint"), ownership=assistant_write(handler))
             if key is not None and provider in store.hosted():
-                store.refresh_catalog(root, workspace, provider, expected_key=key.strip())
+                store.refresh_catalog(root, workspace, provider, expected_key=key.strip(), ownership=assistant_write(handler))
             return handler.json_reply(200, _public_settings(root, user, workspace, editor, _admin(handler)))
         if path == PREFIX + "models/refresh":
             if not editor:
                 return handler.json_reply(403, {"error": "Workspace editor access is required to refresh provider models."})
-            store.refresh_catalog(root, workspace, body.get("provider"))
+            store.refresh_catalog(root, workspace, body.get("provider"), ownership=assistant_write(handler))
             return handler.json_reply(200, _public_settings(root, user, workspace, editor, _admin(handler)))
         if path == PREFIX + "sessions":
-            return handler.json_reply(200, conversations.create(root, user, workspace, body.get("title"), body.get("origin", "page")))
+            with assistant_write(handler, member=True):
+                created = conversations.create(root, user, workspace, body.get("title"), body.get("origin", "page"))
+            return handler.json_reply(200, created)
         match = SESSION.fullmatch(path)
         if not match or match[2] is None:
             return handler.json_reply(404, {"error": "Unknown assistant action."})
@@ -262,33 +300,40 @@ def manage(handler, path):
         conversations.require_session(root, user, workspace, sid)
         if action == "turns":
             return _turn(handler, root, user, workspace, editor, sid, body)
+        # The remaining actions change the account's own conversation. Any active role in the workspace is enough.
         if action == "stop":
+            with assistant_write(handler, member=True):
+                pass  # A worker that hangs can delay the stop for seconds, so it must not hold the account authority.
             turn = runner.live(sid)
             if turn:
                 turn.stop()
             return handler.json_reply(200, {"stopping": bool(turn)})
-        if action == "approvals":
-            turn = runner.live(sid)
-            if turn is None:
-                raise KeyError("This approval is no longer waiting.")
-            turn.decide(body.get("id"), body.get("decision"))
-            return handler.json_reply(200, {"ok": True})
-        if action == "rename":
-            return handler.json_reply(200, conversations.rename(root, user, workspace, sid, body.get("title"), body.get("pinned")))
-        if action == "delete":
-            runner.remove_if_idle(root, user, workspace, sid)
-            return handler.json_reply(200, {"id": sid})
-        if action == "fork":
-            new, message = conversations.fork(root, user, workspace, sid, body.get("seq"))
-            return handler.json_reply(200, {"session": new, "text": message["text"]})
-    except (tools.ToolError, PermissionError) as exc:
-        return handler.json_reply(403, {"error": str(exc)})
+        with assistant_write(handler, member=True):
+            if action == "approvals":
+                turn = runner.live(sid)
+                if turn is None:
+                    raise KeyError("This approval is no longer waiting.")
+                turn.decide(body.get("id"), body.get("decision"))
+                reply = {"ok": True}
+            elif action == "rename":
+                reply = conversations.rename(root, user, workspace, sid, body.get("title"), body.get("pinned"))
+            elif action == "delete":
+                runner.remove_if_idle(root, user, workspace, sid)
+                reply = {"id": sid}
+            else:
+                new, message = conversations.fork(root, user, workspace, sid, body.get("seq"))
+                reply = {"session": new, "text": message["text"]}
+        return handler.json_reply(200, reply)
     except KeyError as exc:
         return handler.json_reply(404, {"error": str(exc).strip("'") or "Unknown conversation."})
     except RuntimeError as exc:
         return handler.json_reply(409, {"error": str(exc)})
     except (ValueError, TypeError) as exc:
         return handler.json_reply(400, {"error": str(exc) or "Invalid request."})
+    except tools.ToolError as exc:
+        return handler.json_reply(403, {"error": str(exc)})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "The assistant storage is unavailable. See the service log.")
     return handler.json_reply(404, {"error": "Unknown assistant action."})
 
 
@@ -297,7 +342,8 @@ def _turn(handler, root, user, workspace, editor, sid, body):
     place = body.get("place", "chat")
     if place not in ("chat", "window"):
         raise ValueError("Unknown place.")
-    team, personal, route = routes.turn(root, user, workspace, place, scripted=bool(os.environ.get("DOZO_RA_FAUX")))
+    team, personal, route = routes.turn(root, user, workspace, place, scripted=bool(os.environ.get("DOZO_RA_FAUX")),
+                                        admission=partial(assistant_write, handler, member=True))
     context = _context(body.get("context"), personal["page_context"])
     runtime = runner.status()
     if not runtime["ready"]:
@@ -305,5 +351,10 @@ def _turn(handler, root, user, workspace, editor, sid, body):
     limits = team["limits"]
     if limits["spend_per_day_usd"] and store.spent_today(root, user, workspace) >= limits["spend_per_day_usd"]:
         raise RuntimeError(f"Today's spend limit of ${limits['spend_per_day_usd']} is reached.")
-    runner.start(_caller(handler), sid, team, personal, place, text, context, route)
+    caller = _caller(handler)
+    # Register the turn before retirement can drain workers and remove their transcripts.
+    with assistant_write(handler, member=True) as allowed:
+        if route is not None:
+            route.recheck_key(root, workspace, allowed)
+        runner.start(caller, sid, team, personal, place, text, context, route)
     return handler.json_reply(202, {"id": sid})

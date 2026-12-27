@@ -5,6 +5,7 @@
 // for recipes, readiness and runs, the recording's episodes from GET /api/scenes/runs/{id}, and the progress
 // of a running fine-tune from GET /api/training/vla/runs/{id}. A finished checkpoint can be handed back to
 // the panel for a policy test.
+import { editorCan } from "../ui/copy";
 import { useState } from "react";
 import { useComputeAllocation } from "../research/ComputeAllocation";
 import { usePoll } from "../data";
@@ -14,7 +15,7 @@ import { Select } from "../ui/Select";
 import { recordHref } from "../research/api";
 import { submitVlaRun } from "../research/VlaLaunch";
 import { vlaPath, vlaRunsPath, type VlaDetail, type VlaIndex, type VlaRun } from "../research/vlaApi";
-import { liveRun, sceneApi, sceneRequest, type SceneRun } from "./sceneApi";
+import { sceneApi, sceneRequest, type SceneRun } from "./sceneApi";
 import { plural } from "../ui/plural";
 
 // A completed demonstration run with a manifest: usable as training data.
@@ -27,8 +28,8 @@ function isRecording(r: SceneRun) {
  *
  * The Fine-tune button stays disabled with the first blocking reason as its title and the label under it:
  * an archived or unsaved scene, no recording, missing editor access, a read error, a recording without
- * nonempty training and validation episodes, no scene recipe, an unready trainer, an invalid GPU allocation,
- * or a busy GPU (any running training run or live scene run).
+ * nonempty training and validation episodes, no scene recipe, an unready trainer,
+ * or an invalid compute allocation. The server reserves the selected GPUs.
  *
  * @param props.sceneId The saved scene revision ID, or "" for a draft.
  * @param props.runs The workspace's scene runs from the panel's list read.
@@ -40,6 +41,7 @@ function isRecording(r: SceneRun) {
  * @param props.testCheckpoint Called with a finished fine-tune's run ID to start a policy test with it.
  */
 export function SceneTraining({
+  requested, requestedRecipe, choose, setRecipe,
   sceneId,
   runs,
   selected,
@@ -49,6 +51,10 @@ export function SceneTraining({
   selectRun,
   testCheckpoint,
 }: {
+  requested: string;
+  requestedRecipe: string;
+  choose: (recording: string) => void;
+  setRecipe: (recipe: string) => void;
   sceneId: string;
   runs: SceneRun[];
   selected: SceneRun | null;
@@ -58,8 +64,7 @@ export function SceneTraining({
   selectRun: (id: string) => void;
   testCheckpoint: (id: string) => void;
 }) {
-  const [requested, choose] = useState(""),
-    [submitting, submit] = useState(false);
+  const [submitting, submit] = useState(false);
   const toast = useToast();
   const time = useTimeFormat();
   const [newJob, setNewJob] = useState<{ source: string; run: VlaRun } | null>(null);
@@ -86,7 +91,6 @@ export function SceneTraining({
   const episodes = viewedEpisodes ?? info.data?.episodes;
   const index = usePoll<VlaIndex>(id ? vlaPath : null, site.ui.tasks_poll_ms, tick);
   const recipes = index.data?.recipes.filter((r) => r.input === "scene_demonstrations") ?? [];
-  const [requestedRecipe, setRecipe] = useState("");
   const recipe = recipes.find((r) => r.id === requestedRecipe) ?? recipes[0];
   const compute = useComputeAllocation(index.data?.execution, recipe?.multi_gpu ?? true);
   // Fine-tunes of this recording. A just-submitted one is shown until the index lists it.
@@ -99,16 +103,13 @@ export function SceneTraining({
   const eligibleSplits =
     episodes?.some((e) => e.split === "train" && e.frames > 0) &&
     episodes.some((e) => e.split === "validation" && e.frames > 0);
-  // Any running training run or live scene run is taken to hold the GPU, so training waits for it.
-  const activeGpu =
-    index.data?.runs.some((r) => r.state === "running" || r.state === "starting") || runs.some(liveRun);
   // The first reason training cannot start, or "".
   let hold = "";
   if (archived) hold = "Restore the scene file before starting training.";
   else if (draft || !sceneId) hold = "Save the scene before choosing its demonstrations.";
   else if (!source) hold = "Run Demonstrations on this scene revision to create its training data.";
   else if (!operator || (index.data && !index.data.operator))
-    hold = "Workspace editor access is required to start training.";
+    hold = editorCan("start training");
   else if (info.error || index.error) hold = info.error || index.error;
   else if (info.data && !episodes)
     hold = "The recording's episode index is unavailable. Record a new demonstration.";
@@ -118,8 +119,6 @@ export function SceneTraining({
   else if (!index.data.readiness.ready || recipe.readiness?.ready === false)
     hold = recipe.readiness?.ready === false ? recipe.readiness.message : index.data.readiness.message;
   else if (!compute.valid) hold = "Review GPU allocation and the wall time limit.";
-  else if (activeGpu || running)
-    hold = "The GPU is running an experiment. Training will be available when it finishes.";
 
   // Submit the fine-tune. The request carries the site settings revision read just before the write and the
   // VLA index revision the form was built from, so the server can reject a launch against changed settings.
@@ -150,9 +149,7 @@ export function SceneTraining({
           <Select
             aria-label="Demonstration recording"
             value={id ?? ""}
-            onValueChange={(value) => {
-              choose(value);
-            }}
+            onValueChange={choose}
           >
             {recordings.map((r) => (
               <option key={r.id} value={r.id}>

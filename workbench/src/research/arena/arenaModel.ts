@@ -133,18 +133,6 @@ export const f1 = (v: number) => (Math.round(v * 10 + 1e-6) / 10).toFixed(1);
 export const labMagnitude = (value: number, unit?: string) => unit && unit !== "%" ? Number(value.toPrecision(5)).toString() : f1(value);
 /** A lab value with its unit: "87.5%" for percent, "0.012345 controller units" for another unit. */
 export const labValue = (value: number, unit?: string) => labMagnitude(value, unit) + (unit && unit !== "%" ? " " + unit : "%");
-/** A difference with an explicit sign and one decimal; negatives use the typographic minus (U+2212). */
-export const signed = (v: number) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1);
-
-/**
- * Ours against published: within 2 points, 2–4 lower, more than 4 lower.
- * @param gap Our score minus the published score, in percentage points; a positive gap is "ok".
- * @returns The `.ar-gap` modifier class: "ok", "warn" or "bad".
- */
-export function gapTone(gap: number) {
-  return gap >= -2 ? "ok" : gap >= -4 ? "warn" : "bad";
-}
-
 /** A position from rankWithTies: `rank` starts at 1; `tied` is true when a neighbor has the identical value. */
 export type Ranked = { rank: number; tied: boolean };
 /**

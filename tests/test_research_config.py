@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 from dozo.data import DatasetStore
 from dozo.core.research_config import CONFIG_PATH, ArchivedConfigError, ConfigChanged, ConfigError, archived_config, research_config
-from dozo.core.research_config import save_research_defaults
-from dozo.training import TrainingQueue
+from dozo.core.research_config import check_overrides, save_research_defaults
+from dozo.training.queue import TrainingQueue
 from numerical_gpu_fixture import gpu_double
 from dozo.training.worker import run_once
 
@@ -71,6 +71,23 @@ class ResearchSettingsTests(unittest.TestCase):
         self.assertEqual(archived_config(self.root, cfg.revision)["training"]["default_epochs"], 2)
         self.assertEqual(fresh.enqueue(version["id"])["epochs"], 1)
 
+    def test_kept_overrides_that_a_release_no_longer_accepts_are_named(self):
+        saved = self.root / "saved.json"
+        check_overrides(saved)
+        saved.write_text('{"training": {"default_epochs": 3, "jobs_per_page": 2}, "ui": {"jobs_poll_ms": 900}}')
+        check_overrides(saved)
+        self.doc["training"].update(default_epochs=1, max_epochs=2)
+        self.write()
+        with self.assertRaisesRegex(ConfigError, "training.default_epochs = 3") as refused:
+            check_overrides(saved)
+        self.assertNotRegex(str(refused.exception), "jobs_per_page|jobs_poll_ms")
+        saved.write_text('{"training": {"default_recipe": "retired"}, "ui": {"retired_ms": 5}}')
+        with self.assertRaisesRegex(ConfigError, "training.default_recipe = \"retired\", ui.retired_ms = 5"):
+            check_overrides(saved)
+        saved.write_text("[")
+        with self.assertRaisesRegex(ConfigError, "saved.json"):
+            check_overrides(saved)
+
     def test_missing_revision_blocks_direct_reads_claims_and_resubmission(self):
         store, queue = DatasetStore(self.root), TrainingQueue(self.root)
         version = store.create("Source", [self.source(1)])
@@ -112,7 +129,9 @@ class ResearchSettingsTests(unittest.TestCase):
                 self.assertEqual((failed["state"], failed["attempts"], failed["worker_id"]), ("failed", 1, None))
                 self.assertIn("recorded research settings", failed["error"])
             self.assertIn("missing", by_id[original["id"]]["archive_error"])
-            self.assertEqual(by_id[healthy["id"]], reopened.get(healthy["id"]))
+            # Compute also reports when each run started.
+            self.assertEqual({k: v for k, v in by_id[healthy["id"]].items() if k not in ("meter_start", "start_unknown")},
+                             reopened.get(healthy["id"]))
         self.assertEqual(reopened.overview((True, [healthy["id"]]))["jobs"], [reopened.get(healthy["id"])])
         with self.assertRaises(ArchivedConfigError):
             reopened.detail(original["id"])

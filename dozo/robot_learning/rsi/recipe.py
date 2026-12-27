@@ -7,7 +7,7 @@ RUN/request.json``, whose parameters are ``line``, ``generation`` and ``input_sh
 
 ``input.json`` (``dozo.rsi.input.v1``) holds ``schema``, ``replay`` (``records.REPLAY``), ``line``,
 ``workspace``, ``generation``, ``seed``, ``stream_key``, ``plugin`` (the profile entry), ``plugin_digest``
-(``records.digest`` of the entry), ``settings`` (exactly the fields of :class:`loop.Settings`),
+(``digest_json`` of the entry), ``settings`` (exactly the fields of :class:`loop.Settings`),
 ``incumbent`` (``{"revision", "sha256"}`` or null), ``carried`` (``{"sha256"}`` or null) and ``previous``
 (``{"decision_sha256", "verdict"}`` or null; the digest is null for a ``manual`` verdict without a record).
 The pinned files are ``incumbent.json`` (the canonical artifact, so its digest is the revision's
@@ -37,7 +37,7 @@ import heapq
 import json
 from pathlib import Path
 
-from dozo.core.records import write_json
+from dozo.core.records import digest_json, write_json
 from dozo.data.integrity import IntegrityError
 
 from . import loop, plugins, records
@@ -82,7 +82,7 @@ def inputs(*, line, workspace, generation, seed, stream_key, plugin, settings, i
 
     document = {
         "schema": INPUT, "replay": records.REPLAY, "line": line, "workspace": workspace, "generation": generation,
-        "seed": seed, "stream_key": stream_key, "plugin": plugin, "plugin_digest": records.digest(plugin),
+        "seed": seed, "stream_key": stream_key, "plugin": plugin, "plugin_digest": digest_json(plugin),
         "settings": chosen,
         "incumbent": None if incumbent is None else {"revision": incumbent[0],
                                                      "sha256": pin("incumbent.json", incumbent[1])},
@@ -116,7 +116,7 @@ def _input(folder, params):
         raise SystemExit("input.json names another line or generation than this run.")
     if type(document["seed"]) is not int or type(document["stream_key"]) is not int:
         raise SystemExit("input.json: seed and stream_key are integers.")
-    if not isinstance(document["plugin"], dict) or records.digest(document["plugin"]) != document["plugin_digest"]:
+    if not isinstance(document["plugin"], dict) or digest_json(document["plugin"]) != document["plugin_digest"]:
         raise SystemExit("input.json: the plug-in entry does not match plugin_digest.")
     if not isinstance(document["settings"], dict) or set(document["settings"]) != set(SETTINGS):
         raise SystemExit("input.json: settings need exactly the fields " + ", ".join(SETTINGS) + ".")
@@ -140,7 +140,7 @@ def _credit_table(scores, limitations):
     for rule, score in heapq.nsmallest(MAX_CREDIT_ROWS, scores.items(), key=lambda item: (-item[1], item[0])):
         label = rule[:400].translate(UNSUPPORTED_CONTROLS)
         if label != rule:
-            label = f"{label[:380]}... ({records.digest(rule)[:12]})"
+            label = f"{label[:380]}... ({digest_json(rule)[:12]})"
         row = [label, score]
         remaining -= len(records.canonical(row)) + bool(rows)
         if remaining < 0:

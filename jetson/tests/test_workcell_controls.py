@@ -48,6 +48,9 @@ class ControlRequestsTest(unittest.TestCase):
             )
         with store(self.root) as db:
             state = snapshot(self.root, db)
+            # The page shows this command, so it has to follow the release root of the station.
+            self.assertEqual(state["review_command"], str(self.root / "bin/dozo-review-wrist"))
+            self.assertTrue((Path(__file__).resolve().parents[1] / "bin/dozo-review-wrist").is_file())
             row = next(r for r in state["requests"] if r["id"] == TWO)
             self.assertTrue(row["has_feedback"])
             self.assertNotIn("private-file", json.dumps(state))

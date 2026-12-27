@@ -1,13 +1,15 @@
 # 数据与训练工作台配置
 
+底部会显示有改动的分区名或分区数量，每个改动过的分区旁都有圆点。选择 Save all changes 保存全部改动，或选择 Save workspace defaults 和 Save node policy 分别保存对应的设置。
 
-在侧栏或手机菜单点击 **Settings**。弹窗会保留当前场景或训练工作区。管理员在 **Site administration** 下进入 **Site defaults**，调整训练、数据集、加载器或刷新默认值，点 **Save changes** 手动保存。工作区编辑者在 **Research defaults** 中设置本工作区的训练默认值。Simulation Computer 返回此次保存的配置版本。另一位操作员先保存时，当前草稿保留，并提示冲突；**Reload shared defaults** 会用服务器最新值替换共享配置草稿。既有记录保留原始配置版本。在打开较早的工作区中，点 **Reload workspace defaults** 可加载最新默认值后再发起作业。
 
-同一窗口可以同时修改工作区和站点默认值。**Save changes** 先按打开时的站点版本保存工作区覆盖项。若后续分区保存失败，请按提示核对已保存的分区，仅重试尚未保存的修改。普通账号目录更新会重新验证权限，并保留无关草稿。会话或权限变更仍可能关闭受保护的编辑器。
+在桌面端打开头像菜单，或在手机上打开 **Menu**，然后选择 **Settings**。弹窗会保留当前场景或训练工作区。管理员在 **Site administration** 下进入 **Site defaults**，调整训练、数据集、加载器或刷新默认值，点 **Save all changes** 手动保存。工作区编辑者在 **Research defaults** 中设置本工作区的训练默认值。Simulation Computer 返回此次保存的配置版本。另一位操作员先保存时，当前草稿保留，并提示冲突；**Reload shared defaults** 会用服务器最新值替换共享配置草稿。既有记录保留原始配置版本。在打开较早的工作区中，点 **Reload workspace defaults** 可加载最新默认值后再发起作业。
+
+同一窗口可以同时修改工作区和站点默认值。**Save all changes** 先按打开时的站点版本保存工作区覆盖项。若后续分区保存失败，请按提示核对已保存的分区，仅重试尚未保存的修改。普通账号目录更新会重新验证权限，并保留无关草稿。会话或权限变更仍可能关闭受保护的编辑器。
 
 工作台统一使用深色界面和紧凑表格，旧版保存的主题和行距选择不再生效。**Preferences → Time zone**（默认 UTC，可选 Local）决定当前浏览器中工作台所有时间的写法，同样需要手动保存。通知在 Notifications 页面设置。从关闭按钮、遮罩、Escape 或浏览器返回键退出时，有未保存修改会提示 **Keep editing** 或 **Discard changes**。**Devices & access** 显示连接地址和标定信息，机器和设备的实时硬件状态以及设备接入设置请打开其中链接的 **Hardware → Status**。
 
-研究服务根据部署上限校验修改，然后原子替换 `configs/research/workbench.overrides.json`。该文件只记录与 `workbench.json` 的差异，代码重新部署后继续生效。HTTP 写入使用 `PUT /api/research/config`、动作头 `settings` 和当前 `X-Dozo-Config` 版本。获授权的浏览器可从任一工作台入口操作。
+研究服务根据部署上限校验修改，然后原子替换 `configs/research/workbench.overrides.json`。该文件只记录与 `workbench.json` 的差异，代码重新部署后继续生效。部署在停止任何服务之前，会按新版本的上限和配方检查这些差异，并列出不再适用的设置。HTTP 写入使用 `PUT /api/research/config`、动作头 `settings` 和当前 `X-Dozo-Config` 版本。获授权的浏览器可从任一工作台入口操作。保存设置不会结束等待中的研究运行。之后启动的运行读取新值，并[记录其版本](studies.zh-CN.md)。
 
 ## 修改示例
 
@@ -25,7 +27,7 @@
 | `dataset.max_sources`、`max_name_length` | `256`、`100` | 一个版本最多纳入多少条不同实验，名称最多包含多少个可打印字符。 |
 | `dataset.preview_page_size`、`max_preview_page_size` | `8`、`64` | 检查器默认每页样本数，以及接口允许的一次预览上限。 |
 | `dataset.capture_threads` | `4` | 一个网页服务进程中所有数据发布请求共享的采集线程数。 |
-| `dataset.validation_fraction` | `0.2` | 对唯一轨迹内容的哈希排序，按此比例向下取整，取靠前的组作为验证集。只有一组时全部用于训练。有两组及以上至少保留一组验证。 |
+| `dataset.validation_fraction` | `0.2` | 独立组中用于验证的目标比例，向下取整，有两组及以上时至少为一组。一个采集会话或一条内容唯一的轨迹算作一组。拆分方案已分配的组保持原划分。新组按拆分种子与组标识的 SHA-256 摘要排序，靠前的组依次补足验证集，直到达到目标。训练集至少保留一组，因此只有一组时全部用于训练。没有拆分方案的旧版本则按唯一轨迹内容的哈希排序，取靠前的部分作为验证集。 |
 | `training.default_recipe` | `state-transition-linear` | 工作台仅在配方可用且兼容所选数据集时采用该默认值，其他情况请自行选择。直接调用训练 API 并省略配方时，系统会回退到第一个兼容的数值配方。微调沿用父运行的配方。 |
 | `training.default_epochs`、`max_epochs` | `12`、`500` | 新训练运行的默认更新轮数和最大可用轮数。 |
 | `training.default_learning_rate`、`finetune_learning_rate`、`max_learning_rate` | `0.03`、`0.01`、`1` | 从头训练和微调的默认学习率，以及允许的最大正学习率。 |
@@ -52,6 +54,8 @@ Simulation Computer 把生效的 `ui` 刷新间隔（包括管理员保存的覆
 
 [数据与训练操作手册](data-training.zh-CN.md) · [English configuration reference](research-config.en.md)
 
+新建场景评估矩阵记录 `dozo.scene.evaluator.v3`。在锁定的 Python 版本下，评估器修订覆盖任务、证据、执行、采集和引擎模块的可执行语法。仅修改排版、注释和开头的文档字符串时，修订保持不变。旧矩阵沿用原来的文件校验规则。修订不符时，请切换到相符的代码版本或新建矩阵。
+
 ## 已注册的研究
 
 `configs/robot_learning/studies.json` 保存运行限制和 RSI 内部执行条目。新工作区没有预注册的用户研究。请先安装研究模块，再到需要它的各个工作区[注册研究](studies.zh-CN.md#在页面上注册研究)。网关将修订保存到 `var/dozo/studies/registry/<workspace>.json`。启动或取消运行时，将当前工作区返回的目录版本填入 `X-Dozo-Study-Config`，它涵盖发布配置和工作区登记内容。注册表格式错误时需要先修正。
@@ -61,8 +65,8 @@ Simulation Computer 把生效的 `ui` 刷新间隔（包括管理员保存的覆
 | 字段 | 单位与范围 | 出厂值 | 作用 |
 | --- | --- | --- | --- |
 | `schema_version` | `1` | `1` | 已安装服务能够识别的注册表格式。 |
-| `limits.max_active_runs_per_study` | 次，至少为 1 | `1` | 同一工作区内同一项研究允许的排队或运行中的运行数。超出时启动请求返回冲突。 |
-| `limits.run_timeout_s` | 秒，至少为 1 | `86400` | 从准入开始计算的墙钟时间上限。监督进程会停止方案并记录 `timeout`。例如 `7200` 会在两小时后停止运行。 |
+| `limits.max_active_runs_per_study` | 次，至少为 1 | `1` | 同一工作区内同一项研究允许的排队或运行中的运行数。超出时启动请求返回冲突；选择排队的运行则会等待。批量实验（sweep）和 RSI 研究线的运行不计入。 |
+| `limits.run_timeout_s` | 秒，至少为 1 | `86400` | 从运行启动时开始计算的墙钟时间上限。分配到已注册机器的运行从分配时开始计算，等待代理启动的时间也计入，此前的排队时间不计入。监督进程会停止方案并记录 `timeout`。例如 `7200` 会在两小时后停止运行。 |
 | `limits.max_request_bytes` | 字节，至少为 1 | `65536` | 启动请求体的最大长度。 |
 | `limits.max_report_bytes` | 字节，至少为 1 | `4194304` | 会被校验和显示的 `report.json` 的最大长度。超出时运行以 `invalid_report` 失败。 |
 | `limits.max_artifact_files` | 个，至少为 1 | `512` | 一次运行可以在其目录中留下的文件数上限。超出时运行失败。 |
@@ -72,9 +76,9 @@ Simulation Computer 把生效的 `ui` 刷新间隔（包括管理员保存的覆
 | `limits.max_workspace_studies` | 研究数，至少为 1 | `64` | 一个工作区在页面上可注册的有效研究上限。已归档的不计入。调低后已有研究保留。 |
 | `studies[].id` | 小写短标识，1 到 48 个字符 | — | 保存在每次运行中的稳定标识。编辑条目时请保持不变。 |
 | `studies[].title`、`description` | 文本，分别最多 120 和 1200 个字符 | — | 显示在页面上。 |
-| `studies[].module` | 以点分隔的 Python 模块路径 | — | 带有 `__main__` 入口、能被研究解释器导入的模块。 |
+| `studies[].module` | 以点分隔的 Python 模块路径 | — | 带有 `__main__` 入口的模块，位于网关和研究解释器都能读取的 Python 路径上。 |
 | `studies[].needs_gpu` | `true` 或 `false` | — | `true` 为运行保留研究 GPU 并暴露一张显卡。`false` 对方案隐藏所有显卡。 |
-| `studies[].gpu_memory_gb` | 数值，大于 0 且不超过 1024 | 不设置 | 可选，仅用于 GPU 研究。方案在单块 GPU 上需要的可用显存（GB），例如 `18`。分配到已注册机器时，扣除该机器的预留显存后仍需满足这一数值。已有运行不受影响。 |
+| `studies[].gpu_memory_gb` | 数值，大于 0 且不超过 1024 | 不设置 | 可选，仅用于 GPU 研究。方案在单块 GPU 上需要的可用显存（GB），例如 `18`。分配到已注册机器时，扣除该机器的预留显存和已分配运行的显存后，仍需满足这一数值。方案启动前 agent 会再次检查。已有运行不受影响。 |
 | `studies[].phases[]` | `id`、`title`、`description`、`requires` | — | 运行顺序。`requires` 列出前置阶段 ID，启动时必须为每个前置阶段选择一次已完成的运行作为父运行。 |
 | `studies[].parameters[]` | `name`、`type`、`default`、`doc`，可选 `unit` 和 `phases` | — | 一个表单字段。`type` 为 `int`、`float`、`string`、`choice`，安装 RSI 后还可使用 `rsi_revision`。修订参数的默认值为空，不设置范围、选项或单位。数值需要 `min` 和 `max`。选项需要 `choices`。`phases` 把字段限制在列出的阶段内。省略时每个阶段都提供该字段。 |
 

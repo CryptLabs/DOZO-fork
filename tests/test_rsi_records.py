@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from dozo.core.records import digest_json
 from dozo.data.integrity import IntegrityError
 from dozo.robot_learning.rsi import records
 
@@ -25,11 +26,13 @@ class RecordsTest(unittest.TestCase):
         self.assertTrue(records.REVISION_ID.fullmatch(records.new_revision_id()))
         self.assertNotEqual(records.new_line_id(), records.new_line_id())
 
-    def test_stream_seeds_from_the_sha256_of_its_parts(self):
+    def test_stream_is_keyed_by_the_joined_parts(self):
         parts = (7, "ledger", 3, 2, "case", 5)
         expected = random.Random(int.from_bytes(
             hashlib.sha256(":".join(map(str, parts)).encode()).digest()[:8], "big"))
         self.assertEqual(records.stream(*parts).random(), expected.random())
+        # A recorded draw. Another value would make every stored line replay differently.
+        self.assertEqual(records.unit(*parts), 0.6896996171271822)
 
     def test_unit_in_range_and_deterministic(self):
         value = records.unit(1, "p", 2, 3, "x")
@@ -37,7 +40,7 @@ class RecordsTest(unittest.TestCase):
         self.assertEqual(value, records.unit(1, "p", 2, 3, "x"))
 
     def test_digest_is_key_order_independent(self):
-        self.assertEqual(records.digest({"a": 1, "b": [1, 2]}), records.digest({"b": [1, 2], "a": 1}))
+        self.assertEqual(digest_json({"a": 1, "b": [1, 2]}), digest_json({"b": [1, 2], "a": 1}))
         with self.assertRaises(ValueError):
             records.canonical({"a": float("nan")})
 

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from dozo.scenes import SceneStore, runtime
 from dozo.scenes.library import FileConflict
 from dozo.scenes.store import CONFIG, publish
-from dozo.scenes.assets import digest
+from dozo.core.records import digest_json as digest
 
 
 class SceneFilesTest(unittest.TestCase):
@@ -68,6 +68,26 @@ class SceneFilesTest(unittest.TestCase):
         self.assertEqual(restored['folder'], 'Grasping')
         self.assertTrue(restored['favorite'])
         self.assertEqual(restored['revisions'][0]['id'],changed['id'])
+
+    def test_an_edit_can_be_repeated_after_its_reply_was_lost(self):
+        original, head = self.create('Bench')
+        edit = dict(name='Bench 2', objects=[], base_scene=original['id'], file_version=head['version'])
+        saved, file = self.library.save(edit, workspace='lab')
+        self.assertEqual(self.library.save(edit, workspace='lab'), (saved, file))
+        self.assertEqual(self.library.file(original['id'])['revision_count'], 2)
+        # Another edit of the same base, invalid content included, is still a conflict.
+        for changes in (dict(name='Bench 3'), dict(name='Bench'), dict(name='')):
+            with self.assertRaises(FileConflict):
+                self.library.save({**edit, **changes}, workspace='lab')
+        with self.assertRaises(FileConflict):
+            self.library.save(edit, workspace='other')
+        later, _ = self.library.save(dict(name='Bench 4', objects=[], base_scene=saved['id']), workspace='lab')
+        with self.assertRaises(FileConflict):
+            self.library.save(edit, workspace='lab')
+        self.library.update(original['id'], dict(action='trash', version=self.library.file(original['id'])['version']))
+        with self.assertRaises(FileConflict):
+            self.library.save(dict(name='Bench 4', objects=[], base_scene=saved['id']), workspace='lab')
+        self.assertEqual(self.library.file(original['id'])['revision_ids'], [original['id'], saved['id'], later['id']])
 
     def test_concurrent_edit_and_interrupted_publication(self):
         original, file = self.create()

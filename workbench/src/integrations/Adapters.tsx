@@ -6,7 +6,9 @@ import { Select } from "../ui/Select";
 import { useAuth } from "../auth";
 import { usePoll } from "../data";
 import { site } from "../site";
-import { Banner, Dialog, EmptyState, PanelPending, Segmented } from "../ui";
+import { ListState, ReadWarning } from "../ui/ListState";
+import { editorCan } from "../ui/copy";
+import { Banner, Dialog, Segmented } from "../ui";
 import {
   adaptersPath,
   change,
@@ -59,10 +61,11 @@ function AdapterInspector({
 }) {
   const path = entryPath(entry);
   const { admin } = useAuth();
-  const { data, error, delayed } = usePoll<AdapterDetail>(
+  const [revision, retry] = useState(0);
+  const { data, error, delayed, lastRead } = usePoll<AdapterDetail>(
     path,
     site.ui.library_poll_ms,
-    0,
+    revision,
     false,
   );
   const [inputs, setInputs] = useState(() =>
@@ -115,7 +118,9 @@ function AdapterInspector({
       setBusy(false);
     }
   }
-  if (error && !data) return <Dialog open title="Adapter unavailable" onClose={close}><Banner tone="warn">{error}</Banner></Dialog>;
+  if ((error || delayed) && !data) return <Dialog open title="Adapter unavailable" onClose={close}>
+    <ReadWarning source="Adapter details" retry={() => retry(n => n + 1)} />
+  </Dialog>;
   return (
     <Dialog
       open
@@ -125,7 +130,7 @@ function AdapterInspector({
       onClose={close}
     >
       <div className="int-stack">
-        {(error || delayed) && <Banner tone="warn">{data ? "Showing the last verified adapter data." : error}</Banner>}
+        {(error || delayed) && <ReadWarning source="Adapter details" lastRead={lastRead} retry={() => retry(n => n + 1)} />}
         <div className="int-spec">
           <TensorList title="Inputs" tensors={entry.inputs} />
           <TensorList title="Outputs" tensors={entry.outputs} />
@@ -202,28 +207,59 @@ function AdapterInspector({
   );
 }
 
+function ManifestFields({template}: {template: Adapters["example"]}) {
+  const [text, edit] = useState(() => pretty(template));
+  let manifest: Record<string, unknown> | null = null;
+  try {
+    const value = JSON.parse(text);
+    if (value && typeof value === "object" && !Array.isArray(value)) manifest = value;
+  } catch { /* Keep an incomplete JSON draft while the operator types. */ }
+  return <>
+    {(["id", "name", "version"] as const).map(field => (
+      <Field key={field} label={{id:"Adapter ID", name:"Display name", version:"Version"}[field]}>
+        <input className="input" name={field} required disabled={!manifest} value={String(manifest?.[field] ?? "")}
+          onChange={event => edit(pretty({...manifest, [field]: event.target.value}))} />
+      </Field>
+    ))}
+    <details>
+      <summary>Edit as JSON</summary>
+      <Field label="Adapter manifest (JSON)">
+        <textarea name="manifest" rows={16} value={text} onChange={event => edit(event.target.value)} />
+      </Field>
+    </details>
+    {!manifest && <p role="alert">Enter a JSON object in Edit as JSON.</p>}
+  </>;
+}
+
 export function AdapterList({
+  requested, dismiss,
   revision,
   refresh,
 }: {
+  requested: string | null;
+  dismiss: () => void;
   revision: number;
   refresh: () => void;
 }) {
-  const { data, error, delayed } = usePoll<Adapters>(
+  const { data, error, delayed, lastRead } = usePoll<Adapters>(
     adaptersPath,
     site.ui.library_poll_ms,
     revision,
   );
-  const [kind, setKind] = useState("all"),
-    [picked, pick] = useState<Entry | null>(null);
+  const [kind, setKind] = useState("all");
   const [register, setRegister] = useState(false),
     [archived, showArchived] = useState(false);
   const [templateId, chooseTemplate] = useState("");
   const template =
     data?.templates?.find((item) => item.id === templateId) ?? data?.example;
   const [query, search] = useState("");
-  const selected = data?.entries.find(entry => entry.id === picked?.id && entry.version === picked.version);
+  // A row click is transient. Only a deep link should reopen the inspector on reload.
+  const [picked, pick] = useState<string | null>(null);
+  const selected = data?.entries.find(entry => entry.id + "/" + entry.version === (requested ?? picked));
   const mayEdit = !!data?.can_edit && !error && !delayed;
+  const hasFilters = !!query.trim() || kind !== "all";
+  const registerButton = data?.can_edit && <button className="btn primary" disabled={!mayEdit}
+    onClick={() => { chooseTemplate(""); setRegister(true); }}>Register adapter</button>;
   const filtered = (data?.entries ?? []).filter(
     (e) =>
       (kind === "all" || kind === e.kind) &&
@@ -246,7 +282,7 @@ export function AdapterList({
           onChange={setKind}
         />
         <input
-          className="input"
+          className="input compact"
           aria-label="Find an adapter"
           placeholder="Find a name, ID or version"
           value={query}
@@ -260,35 +296,28 @@ export function AdapterList({
           />{" "}
           Include archived
         </label>
-        {data?.can_edit && (
-          <button
-            className="btn primary"
-            disabled={!mayEdit}
-            onClick={() => {
-              chooseTemplate("");
-              setRegister(true);
-            }}
-          >
-            Register adapter
-          </button>
-        )}
+        {(hasFilters || !!data?.entries.length) && registerButton}
       </div>
       {data && data.max_wheel_bytes !== undefined && <WorkspaceWheels items={data.wheel_sets ?? []}
         editable={mayEdit} limit={data.max_wheel_bytes} refresh={refresh} />}
-      {(error || delayed) && data && <Banner tone="warn">Showing the last verified adapter data.</Banner>}
-      {!data ? (
-        <div className="int-list"><PanelPending label="Loading adapters…" error={error} retry={refresh} /></div>
-      ) : !filtered.length ? (
-        <EmptyState icon="branch" title="No matching adapters">
-          Register a versioned inference manifest or select another filter.
-        </EmptyState>
+      {(error || delayed) && data && <ReadWarning source="Adapters" lastRead={lastRead} retry={refresh} />}
+      {!data || !filtered.length ? (
+        <ListState label="Loading adapters…" error={!data && (error || delayed) ? "Adapters could not be read." : undefined} pending={!data} retry={refresh}
+          total={data?.entries.length ?? 0} filtered={hasFilters} shown={filtered.length}
+          clear={() => {search(""); setKind("all"); showArchived(!!data?.entries.length && data.entries.every(e => e.archived));}}
+          empty={{icon:"branch", title:"No adapters registered", action:registerButton, children:data?.can_edit ?
+            "Register a versioned inference manifest to run a model or algorithm." : editorCan("register an adapter")}} />
       ) : (
         <div className="int-list">
           {filtered.map((e) => (
             <button
               key={e.id + "/" + e.version}
               className="int-row"
-              onClick={() => pick(e)}
+              onClick={() => {
+                // A bookmarked version may have disappeared since the last poll.
+                if (requested !== null) dismiss();
+                pick(e.id + "/" + e.version);
+              }}
             >
               <span>
                 <strong>{e.name}</strong>
@@ -308,7 +337,7 @@ export function AdapterList({
           entry={selected}
           editable={!!data?.can_edit}
           registryDelayed={!!error || delayed}
-          close={() => pick(null)}
+          close={() => { pick(null); if (requested) dismiss(); }}
           refresh={refresh}
         />
       )}
@@ -354,15 +383,7 @@ export function AdapterList({
                 {w.distribution} {w.version} · {w.runtimes.join(", ")} · {w.digest.slice(0,12)}
               </option>)}
             </select></Field>}
-          <Field label="Adapter manifest (JSON)">
-            <textarea
-              name="manifest"
-              rows={16}
-              required
-              key={template?.id}
-              defaultValue={pretty(template)}
-            />
-          </Field>
+          {template && <ManifestFields key={template.id} template={template} />}
         </ActionDialog>
       )}
     </div>

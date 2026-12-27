@@ -8,6 +8,8 @@ import unittest
 from dozo.scenes import SceneStore, runtime
 from dozo.scenes.grasp_evidence import HoldWindow, verify_control
 from dozo.scenes.tasks import GraspYellowCube, SweepLeftReturn
+from dozo.simulation.grasp_settings import grasp_result, hold_metrics
+from dozo.simulation.recording import outcome
 
 
 class GraspEvidenceTests(unittest.TestCase):
@@ -41,6 +43,30 @@ class GraspEvidenceTests(unittest.TestCase):
                 runtime.plan_run(self.root, {**self.body,**options})
         self.assertEqual(self.plan["target_id"],"a")
         self.assertEqual(self.plan["settings"]["physics_hz"], self.plan["grasp"]["isaac"]["physics_hz"])
+
+    def test_complete_hold_matches_existing_simulation_scores_and_fields(self):
+        # Synthetic evidence verifies the existing arithmetic independently of renderer or model behavior.
+        for engine in ("isaac", "mujoco"):
+            plan = runtime.plan_run(self.root, {**self.body, "engine": engine, "target_id": "a"})
+            initial = .01
+            for z, pads, table, status in ((.09, 2, False, "grasp_passed"), (.09, 1, False, "grasp_failed"),
+                                          (.01, 2, False, "grasp_failed"), (.09, 2, True, "grasp_failed")):
+                with self.subTest(engine=engine, z=z, pads=pads, table=table):
+                    window = HoldWindow(plan, [initial, 0, True])
+                    with self.assertRaisesRegex(ValueError, "incomplete"):
+                        grasp_result(window.metrics())
+                    for _ in range(window.window.maxlen // window.interval_steps):
+                        window.extend([[z, pads, table]] * window.interval_steps)
+                    steps = len(window.window)
+                    lift = 1000 * (z - initial)
+                    measured = [(lift, pads, table)] * steps
+                    expected = dict(status=status, minimum_hold_lift_mm=lift, bilateral_hold_fraction=float(pads == 2),
+                                    table_contact_steps=steps if table else 0, hold_steps=steps, hold_seconds=steps / window.hz)
+                    self.assertEqual(grasp_result(window.metrics()), expected)
+                    legacy = grasp_result(hold_metrics(plan["grasp"]["evaluation"], measured, steps * (1 / window.hz)))
+                    self.assertEqual(legacy, dict(expected, hold_seconds=steps * (1 / window.hz)))
+                    self.assertEqual(outcome(legacy), status)
+                    self.assertNotIn("error", legacy)
 
     def test_each_native_step_in_full_window_counts(self):
         window = HoldWindow(self.plan,[.01,0,True])

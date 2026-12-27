@@ -4,6 +4,7 @@
 // server; callers build the option from data they already hold.
 import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
 import type { ECharts, EChartsCoreOption } from "echarts/core";
+import { ChartData, type ChartRows } from "./ChartData";
 import { createPlot } from "./plotEngine";
 import { useUiScale } from "./useUiScale";
 
@@ -26,6 +27,8 @@ export type PlotProps = {
   /** The accessible name of the chart (the host is role="img" and the SVG is hidden): say what it shows and,
    *  where the reading matters, the key values. */
   label: string;
+  /** Read the visible series on demand. A chart with a dedicated accessible table supplies that instead. */
+  table?: () => ChartRows;
   /** The height in px at the base scale; the host is `height` times the interface scale. The width fills the
    *  container. */
   height: number;
@@ -52,7 +55,7 @@ export type PlotProps = {
  * option (notMerge), so a series the report drops disappears, and animation stays off so a poll never replays a
  * transition. The SVG is aria-hidden: the labeled host stands for the whole graphic.
  */
-export function ResearchPlot({ label, className, height, option, onClick, onInspect, chartRef }: PlotProps) {
+export function ResearchPlot({ label, table, className, height, option, onClick, onInspect, chartRef }: PlotProps) {
   const scale = useUiScale();
   const host = useRef<HTMLDivElement>(null);
   const chart = useRef<ECharts | null>(null);
@@ -129,6 +132,9 @@ export function ResearchPlot({ label, className, height, option, onClick, onInsp
   // Redraw for a new option or interface scale.
   useEffect(() => { draw(); }, [option, scale]);
 
-  return <div ref={host} className={className} role="img" aria-label={label}
-    style={{ width: "100%", minWidth: 0, height: Math.round(height * scale) }} />;
+  return <>
+    <div ref={host} className={className} role="img" aria-label={label}
+      style={{ width: "100%", minWidth: 0, height: Math.round(height * scale) }} />
+    {table && <ChartData label={label} read={table}/>}
+  </>;
 }

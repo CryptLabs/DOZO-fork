@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
+from dozo.core.records import file_hash
 from dozo.data.integrity import IntegrityError
 from dozo.core.research_config import ConfigChanged
 from dozo.scenes import SceneStore, policy_registry, runtime
@@ -95,7 +96,7 @@ class ScenePolicyTests(unittest.TestCase):
                 "instruction": SweepLeftReturn.instruction,
             },
         )
-        source["manifest_sha256"] = vla_runs.file_digest(
+        source["manifest_sha256"] = file_hash(
             folder / "inputs/demonstrations.json"
         )
         job = {"artifact_digest": "a" * 64, "scene_input": source}
@@ -188,8 +189,20 @@ class ScenePolicyTests(unittest.TestCase):
             policy_registry.dependencies(self.root), {self.id: folder.name}
         )
 
+    def test_finalization_accepts_a_registered_policy_without_action_tokens(self):
+        self.finalize({"id": "rgb_linear"}, {})
+
+    def test_finalization_requires_the_token_receipt_of_openvla(self):
+        for tokens in ({}, {"token_ids": [30000] * 6}):
+            with self.subTest(tokens), self.assertRaisesRegex(IntegrityError, "policy prediction"):
+                self.finalize(None, tokens)
+
     def test_finalization_cross_checks_the_renderer_against_the_policy_process(self):
-        folder = self.root / "native"
+        self.finalize(None, {"token_ids": [30000] * 7, "normalized": [0.0] * 7}, damage=True)
+
+    def finalize(self, robot_policy, decoder, damage=False):
+        """Finish one recorded step. ``decoder`` holds the optional outputs of the policy process."""
+        folder = Path(tempfile.mkdtemp(dir=self.root))
         exchange = folder / "policy-exchange"
         exchange.mkdir(parents=True)
         plan = runtime.plan_run(self.root, self.body)
@@ -201,6 +214,7 @@ class ScenePolicyTests(unittest.TestCase):
             "digest": "a" * 64,
             "task_id": SweepLeftReturn.id,
             "instruction": SweepLeftReturn.instruction,
+            **({"robot_policy": robot_policy} if robot_policy else {}),
         }
         plan["checkpoint"] = model
         rgb = np.zeros((2, 2, 3), dtype=np.uint8)
@@ -210,8 +224,7 @@ class ScenePolicyTests(unittest.TestCase):
             "step": 0,
             "rgb_sha256": hashlib.sha256(image.getvalue()).hexdigest(),
             "pixels_sha256": hashlib.sha256(rgb.tobytes()).hexdigest(),
-            "token_ids": [30000] * 7,
-            "normalized": [0.0] * 7,
+            **decoder,
             "action": [0.0] * 6 + [-1.0],
             "inference_ms": 1.2,
         }
@@ -276,7 +289,7 @@ class ScenePolicyTests(unittest.TestCase):
                     "image_size_px": [2, 2],
                     "metrics": row["metrics"],
                     "artifacts": {
-                        key: vla_runs.file_digest(folder / key)
+                        key: file_hash(folder / key)
                         for key in ("trace.jsonl", "rollout.npz", "replay.mp4")
                     },
                 },
@@ -287,6 +300,8 @@ class ScenePolicyTests(unittest.TestCase):
             os.environ, {"PATH": str(self.root) + os.pathsep + os.environ["PATH"]}
         ):
             self.assertIsNone(runtime.finish(folder, plan))
+            if not damage:
+                return
             for damaged in (
                 {**arrays, "rgb": np.ones_like(arrays["rgb"])},
                 {

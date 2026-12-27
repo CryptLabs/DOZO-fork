@@ -1,3 +1,4 @@
+import { formatBytes } from "../../ui/format";
 // One study run on the Studies page: state and live progress, the validated report (headline, summary metrics with
 // intervals, charts, tables and limitations), the editor's note and tags, pinned inputs, parameters, RSI inputs,
 // parent runs, pinned files with their digests, the log and provenance. Design: design/prototype/StudyRun.dc.html.
@@ -21,6 +22,8 @@ import {
   formatNumber,
   reasons,
   runPath,
+  sourcesMoved,
+  sourcesUnread,
   type Cell,
   type Report,
   type ReportChart,
@@ -39,13 +42,7 @@ const cell = (value: Cell) =>
 const lineColor = (index: number) => "--series-" + ((index % 6) + 1);
 /** A pinned input as text: strings as they are, anything else as JSON. */
 const pin = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
-/** A file size in B, KiB or MiB (1024-based), or "Size unavailable" when the server did not report it. */
-function bytes(size: number | null) {
-  if (size == null) return "Size unavailable";
-  if (size < 1024) return size + " B";
-  if (size < 1048576) return (size / 1024).toFixed(1) + " KiB";
-  return (size / 1048576).toFixed(1) + " MiB";
-}
+
 
 /**
  * An editor's note and tags on a run. They describe it; they are not part of its pinned files.
@@ -279,13 +276,10 @@ export function StudyRun({
   refresh: number;
   setNoteDirty: (dirty: boolean) => void;
 }) {
-  const [live, setLive] = useState(true);
-  const { data, error, delayed, unavailable } = usePoll<RunDetail>(runPath(id), live ? site.ui.run_poll_ms : site.ui.library_poll_ms, refresh);
+  const { data, error, delayed, unavailable } = usePoll<RunDetail>(runPath(id), site.ui.run_poll_ms, refresh, true, {active: pending});
   // A late reply for the run that was open before must not render under this ID.
   const run = data?.id === id ? data : null;
   const running = !!run && pending(run);
-  // Poll at the run cadence while the run is pending and at the library cadence once it ended.
-  if (run && running !== live) setLive(running);
   // A run an RSI line started, or one that pinned an RSI revision, names that line; its title comes from the line list.
   const owned = run?.owner?.kind === "rsi";
   const lineTitles = usePoll<{ lines: RsiLine[] }>(owned || run?.rsi_inputs ? linesPath : null, site.ui.library_poll_ms).data;
@@ -374,6 +368,8 @@ export function StudyRun({
             {run.exit_code != null && run.exit_code !== 0 ? " Exit status " + run.exit_code + "." : ""}
           </Banner>
         )}
+        {sourcesMoved(run) && <Banner tone="warn">The recipe sources changed while this run was active. Modules it imported after the change may differ from the recorded code revision.</Banner>}
+        {sourcesUnread(run) && <Banner tone="warn">The recipe sources could not be read again when this run ended, so a change during the run would not show here. {sourcesUnread(run)}</Banner>}
         {run.report && (
           <div className="card study-headline-card">
             <Icon name="ok" size={20} />
@@ -449,7 +445,7 @@ export function StudyRun({
                 <ul className="study-files">
                   {run.files.map((file) => (
                     <li key={file.name}><a className="mono" href={filePath(run.id, file.name)} download>{file.name}</a>
-                      <span className="mono label">{bytes(file.bytes)} · {short(file.sha256)}</span></li>))}
+                      <span className="mono label">{formatBytes(file.bytes, "Size unavailable")} · {short(file.sha256)}</span></li>))}
                 </ul>
               )}
             </section>
@@ -458,6 +454,7 @@ export function StudyRun({
               <Facts empty="" entries={[["Run ID", run.id], ["Module", run.module],
                 run.remote ? ["Machine", machineName(run.remote.machine)] : ["Interpreter", run.python],
                 ["Code revision", run.code_revision ? (run.code_revision.source === "release" ? "Legacy UI bundle" : run.code_revision.source) + " " + short(run.code_revision.revision) + (run.code_revision.dirty ? " with local changes" : "") : "Not recorded"],
+                ["Settings revision", run.settings_revision?.started ? short(run.settings_revision.started) : "Not recorded"],
                 ["Registry revision", short(run.registry_revision)], ["Study entry digest", short(run.entry_digest)]]} />
             </details>
           </aside>

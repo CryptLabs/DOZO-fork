@@ -2,13 +2,13 @@
    signed-in UI, so the LoadingState rules depend only on theme.css tokens; PageLoading, at the end, is signed-in only
    and builds on ui.css.
    LoadingState: a caption row (spinner, label and, when the total is known, "completed / total") over a 3px track. */
-.loading-state { display: grid; align-content: center; gap: 9px; padding: 14px 0; color: var(--muted); font-size: 13px; font-weight: 400; }
-.loading-caption { display: flex; align-items: center; gap: 8px; }
+.loading-state { display: grid; align-content: center; gap: var(--space-2); padding: 14px 0; color: var(--muted); font-size: var(--fs-13); font-weight: 400; }
+.loading-caption { display: flex; align-items: center; gap: var(--space-2); }
 .loading-spinner { flex: none; width: 13px; height: 13px; box-sizing: border-box; border: 2px solid var(--rule); border-top-color: var(--accent); border-radius: 50%; animation: loading-spin .9s linear infinite; }
 .loading-count { margin-left: auto; font-variant-numeric: tabular-nums; }
 /* The track is a progressbar. With a measured count its fill is the real fraction and grows over --dur-fast; without
    one (no aria-valuenow) a third-width bar slides across, which never suggests a fraction that was not measured. */
-.loading-track { height: 3px; border-radius: 4px; background: var(--rule); overflow: hidden; }
+.loading-track { height: 3px; border-radius: var(--radius-small); background: var(--rule); overflow: hidden; }
 .loading-track i { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width var(--dur-fast) var(--ease); }
 .loading-track:not([aria-valuenow]) i { width: 32%; animation: loading-slide 1.7s ease-in-out infinite; }
 /* LoadingTableRow: one cell across the real columns, about as tall as a few rows, so the table keeps its headings and

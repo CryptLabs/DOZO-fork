@@ -107,7 +107,8 @@ def snapshot(root, db):
         )
     except OSError:
         listening = False
-    return {"requests": rows, "arm_online": online, "supervisor_armed": listening}
+    return {"requests": rows, "arm_online": online, "supervisor_armed": listening,
+            "review_command": str(root / "bin/dozo-review-wrist")}
 
 
 def serve(handler, root, path):

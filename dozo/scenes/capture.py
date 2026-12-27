@@ -3,29 +3,15 @@ from contextlib import contextmanager
 import hashlib
 import json
 import math
-import os
 import subprocess
 
 import numpy as np
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
+from dozo.core.records import file_hash, write_json
 from .tasks import GraspYellowCube, configured_task
 from .grasp_evidence import HoldWindow
-
-
-def sha256(path):
-    h = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b''):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def write_json(path, value):
-    temp = path.with_suffix('.tmp')
-    temp.write_text(json.dumps(value, allow_nan=False, indent=2) + '\n')
-    os.replace(temp, path)
 
 
 def delta(before, after, grip):
@@ -205,7 +191,7 @@ def record(folder, plan, backend):
                     trace.flush()
                     total += 1
                     write_json(folder/'progress.json', {'stage':'Recording '+(episode['id'] if episode else 'physics preview'),
-                               'progress':total/(frames*len(episodes))})
+                               'progress':total/(frames*len(episodes))}, mode=0o644)
                 if episode:
                     travel = float(np.linalg.norm(np.array(actions)[:,:3],axis=1).sum())
                     if mode != 'method' and travel < cfg['min_observed_travel_m']:
@@ -225,13 +211,13 @@ def record(folder, plan, backend):
                     labels = np.ascontiguousarray(actions, dtype="<f4")
                     np.savez_compressed(path, rgb=np.stack(images), action=labels)
                     saved.append({**episode,'file':str(path.relative_to(folder)),'frames':frames,
-                                  'sha256':sha256(path), 'action_sha256':hashlib.sha256(labels.tobytes()).hexdigest(),
+                                  'sha256':file_hash(path), 'action_sha256':hashlib.sha256(labels.tobytes()).hexdigest(),
                                   'tcp_path_length_m':travel,
                                   **evidence})
     if saved:
         write_json(folder/'demonstrations.json', {'schema_version':2,'task_id':task.id,'scene_id':plan['scene']['id'],
                    'scene_revision':plan['scene']['id'][6:],'instruction':task.instruction,
-                   'action_schema':task.action_schema,'robot_id':plan['robot_id'],'episodes':saved})
+                   'action_schema':task.action_schema,'robot_id':plan['robot_id'],'episodes':saved}, mode=0o644)
     write_json(folder/'report.json', {'schema_version':1,'scene_id':plan['scene']['id'],'mode':mode,
                'engine':plan['engine'],'engine_version':backend.version,'physics_hz':cfg['physics_hz'],
                'render_fps':cfg['fps'],'frames':total,'image_size_px':[width,height],
@@ -240,4 +226,4 @@ def record(folder, plan, backend):
                **({'metrics': evidence, 'target_id': plan['target_id'], 'decision': decision, 'selected_center_m': center,
                    'method': {k: plan['method'][k] for k in ('id', 'digest')}} if mode == 'method' else {}),
                'episodes_recorded':len(saved),'physics_steps_in_intervals':total*(cfg['physics_hz']//cfg['fps']),
-               'camera':camera_report(plan)})
+               'camera':camera_report(plan)}, mode=0o644)

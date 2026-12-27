@@ -4,11 +4,13 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -21,8 +23,9 @@ import fixture_study_coin_flip as coin
 import test_compute_api as base
 import compute_api
 from dozo.compute import agent
+from dozo.core import research_config
 from dozo.core.paths import CONFIG_DIR
-from dozo.robot_learning.evaluation import study_registry, study_runs
+from dozo.robot_learning.evaluation import study_records, study_registry, study_runs
 from scripts.stage_modules import stage
 
 TESTS = Path(__file__).resolve().parents[2] / "tests"
@@ -43,10 +46,11 @@ class RemoteStudyTest(unittest.TestCase):
         source.write_text(json.dumps(coin.registry()))
         self.enterContext(patch.object(study_registry, "SOURCE", source))
         self.enterContext(patch.object(study_runs, "PACKAGE_ROOT", runtime))
+        self.enterContext(patch.object(study_records, "PACKAGE_ROOT", runtime))
         self.enterContext(patch.object(compute_api, "PACKAGE_ROOT", runtime))
         self.enterContext(patch.object(compute_api, "CONFIG_DIR", configs))
         self.enterContext(patch.object(sys, "path", [str(runtime), *sys.path]))
-        self.enterContext(patch.dict(os.environ, {"PYTHONPATH": str(runtime), study_runs.INTERPRETER_ENV: sys.executable}))
+        self.enterContext(patch.dict(os.environ, {"PYTHONPATH": str(runtime), study_records.INTERPRETER_ENV: sys.executable}))
         self.server = f"http://127.0.0.1:{self.research.server_port}"
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.key, self.id = self.join("Bench", "0.2.0")
@@ -68,7 +72,7 @@ class RemoteStudyTest(unittest.TestCase):
         return agent.Runner(self.server, key or self.key, None, run_id, self.work, sys.executable, interval=0.1)
 
     def state(self, run_id):
-        return study_runs.status(study_runs.run_folder(self.root, run_id))
+        return study_records.status(study_records.run_folder(self.root, run_id))
 
     def test_bundle_materializes_linked_profiles_and_excludes_operator_files(self):
         configs = self.root / "configs"
@@ -121,7 +125,7 @@ class RemoteStudyTest(unittest.TestCase):
         recipe = self.work / "outside_recipe.py"
         recipe.write_text("version = 1\n")
         with patch.dict(os.environ, {"PYTHONPATH": str(self.work)}):
-            admitted = study_runs.code_revision("outside_recipe")["revision"]
+            admitted = study_records.code_revision("outside_recipe")["revision"]
             bundle = compute_api.bundle(self.root, "outside_recipe", admitted)
             recipe.write_text("version = 2\n")
             with self.assertRaisesRegex(ValueError, "recipe sources changed"):
@@ -129,47 +133,59 @@ class RemoteStudyTest(unittest.TestCase):
         with tarfile.open(self.root / "var/dozo/compute/code" / (bundle["sha256"] + ".tar.gz")) as archive:
             self.assertEqual(archive.extractfile("outside_recipe.py").read(), b"version = 1\n")
 
+    def test_bundle_carries_the_modules_beside_a_single_file_recipe(self):
+        for name in ("flat_recipe.py", "helper.py", "parts/deep.py", "api_token.py", "odd name.py", "notes.local.py"):
+            path = self.work / "recipes" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("version = 1\n")
+        with patch.dict(os.environ, {"PYTHONPATH": str(self.work / "recipes")}):
+            bundle = compute_api.bundle(self.root, "flat_recipe")
+        with tarfile.open(self.root / "var/dozo/compute/code" / (bundle["sha256"] + ".tar.gz")) as archive:
+            names = {name for name in archive.getnames() if not name.startswith(("dozo/", "configs/"))}
+        # Names that look like credentials stay here.
+        self.assertEqual(names, {"flat_recipe.py", "helper.py", "parts/deep.py"})
+
     def test_machine_assignments_recover_old_records_and_recheck_native_ownership(self):
         second_key, second_id = self.join("Second", "0.2.0")
         identity = self.launch(self.id)["id"]
-        folder = study_runs.run_folder(self.root, identity)
-        marker = study_runs._assignment_path(folder, self.id)
+        folder = study_records.run_folder(self.root, identity)
+        marker = study_records._assignment_path(folder, self.id)
         shutil.rmtree(marker.parent.parent)  # Native runs restored from an older release.
         self.assertEqual(self.beat(self.key)["jobs"], [identity])
         self.assertTrue(marker.is_file())
-        with patch.object(study_runs, "_read", wraps=study_runs._read) as read:
+        with patch.object(study_records, "_read", wraps=study_records._read) as read:
             self.assertEqual(self.beat(second_key)["jobs"], [])
             self.assertEqual(read.call_count, 0)
-        study_runs._mark_assignment(folder, second_id)
+        study_records._mark_assignment(folder, second_id)
         self.assertEqual(self.beat(second_key)["jobs"], [])
-        self.assertFalse(study_runs._assignment_path(folder, second_id).exists())
+        self.assertFalse(study_records._assignment_path(folder, second_id).exists())
         marker.unlink()
         study_runs.dispatch(self.root)
         self.assertEqual(self.beat(self.key)["jobs"], [identity])
         study_runs.cancel(self.root, "lab", identity)
         self.assertFalse(marker.exists())
-        study_runs._mark_assignment(folder, self.id)  # Exit after the terminal native write, before unlink.
+        study_records._mark_assignment(folder, self.id)  # Exit after the terminal native write, before unlink.
         self.assertEqual(self.beat(self.key)["jobs"], [])
         self.assertFalse(marker.exists())
 
     def test_heartbeat_preserves_in_flight_marker_and_prunes_it_after_writer_exit(self):
         identity = "study-run-" + "1" * 32
-        folder = study_runs.run_folder(self.root, identity)
+        folder = study_records.run_folder(self.root, identity)
         folder.mkdir()
         study_runs.write_json(folder / "job.json", {"id": identity, "state": "waiting"})
         # Hold the production launch lock through the gap between index and native publication.
         command = """
 from pathlib import Path
 import json, os, sys
-from dozo.robot_learning.evaluation import study_runs
+from dozo.robot_learning.evaluation import study_records, study_runs
 root, identity, machine = json.loads(sys.stdin.readline())
 with study_runs._launch_lock(Path(root)):
-    study_runs._mark_assignment(study_runs.run_folder(root, identity), machine)
+    study_records._mark_assignment(study_records.run_folder(root, identity), machine)
     print('published', flush=True)
     sys.stdin.readline()
     os._exit(75)
 """
-        marker = study_runs._assignment_path(folder, self.id)
+        marker = study_records._assignment_path(folder, self.id)
         with subprocess.Popen([sys.executable, "-c", command], cwd=TESTS.parent, text=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             try:
@@ -202,14 +218,54 @@ with study_runs._launch_lock(Path(root)):
         self.assertEqual(done["remote"]["runtime"]["code_sha256"], done["remote"]["code_sha256"])
         self.assertEqual(done["remote"]["runtime"]["python"], sys.version.split()[0])
         self.assertIn("dependencies", done["remote"]["runtime"])
-        self.assertIn("coin flip pilot", (study_runs.run_folder(self.root, job["id"]) / "log.txt").read_text())
-        self.assertIn("cuda ''", (study_runs.run_folder(self.root, job["id"]) / "log.txt").read_text())  # CPU study: GPU hidden.
+        self.assertIn("coin flip pilot", (study_records.run_folder(self.root, job["id"]) / "log.txt").read_text())
+        self.assertIn("cuda ''", (study_records.run_folder(self.root, job["id"]) / "log.txt").read_text())  # CPU study: GPU hidden.
         self.assertEqual(self.beat(self.key)["jobs"], [])
         confirm = self.launch("auto", phase="confirm", parents={"pilot": job["id"]})
         self.assertEqual(confirm["remote"]["machine"], self.id)
         self.runner(confirm["id"]).run()
         self.assertEqual(self.state(confirm["id"])["state"], "completed", self.state(confirm["id"]))
         self.assertFalse((self.work / "runs").exists() and any((self.work / "runs").iterdir()))
+
+    def test_a_remote_run_records_the_released_settings_of_its_bundle(self):
+        configs = self.root / "configs/research"
+        self.enterContext(patch.object(research_config, "CONFIG_PATH", configs / "workbench.json"))
+        released = research_config.settings_revision()
+        saved = research_config.save_research_defaults(released, {"training": {"default_epochs": 7}}).revision
+        job = self.launch(self.id)
+        self.assertEqual(job["settings_revision"], {"admitted": saved, "started": None})
+        self.runner(job["id"]).run()
+        done = self.state(job["id"])
+        self.assertEqual(done["state"], "completed", done)
+        # The operator's saved values stay on the gateway, so the recipe read the released ones.
+        self.assertEqual(done["settings_revision"], {"admitted": saved, "started": released})
+
+    def test_bundle_names_the_settings_it_carries_when_the_profile_changes_meanwhile(self):
+        profile = self.root / "configs/research/workbench.json"
+        released, original = research_config.settings_revision(profile.read_bytes()), study_records.code_revision
+
+        def recheck(module):
+            revision = original(module)
+            values = json.loads(profile.read_bytes())
+            values["training"]["default_epochs"] += 1
+            profile.write_text(json.dumps(values))
+            return revision
+
+        admitted = original("dozo")["revision"]
+        with patch.object(compute_api, "_bundles", {}), patch.object(study_records, "code_revision", recheck):
+            bundle = compute_api.bundle(self.root, "dozo", admitted)
+        self.assertNotEqual(research_config.settings_revision(profile.read_bytes()), released)
+        self.assertEqual(bundle["settings_revision"], released)
+
+    def test_a_run_that_never_got_a_card_ends_at_its_time_limit(self):
+        job = self.launch(self.id)
+        runner = self.runner(job["id"])
+        with patch.object(runner, "_run_recipe", side_effect=agent.OutOfTime("No GPU became free before the time limit of this run.")):
+            runner.run()
+        done = self.state(job["id"])
+        self.assertEqual((done["state"], done["reason"]), ("failed", "timeout"), done)
+        self.assertEqual(done["message"], "The run reached the configured wall-time limit. "
+                                          "No GPU became free before the time limit of this run.")
 
     def test_agent_clock_ahead_of_gateway_keeps_the_run_budget(self):
         job = self.launch(self.id)
@@ -218,6 +274,27 @@ with study_runs._launch_lock(Path(root)):
             self.runner(job["id"]).run()
         done = self.state(job["id"])
         self.assertEqual(done["state"], "completed", done)
+
+    def test_refused_delivery_fails_the_run(self):
+        for code, name in ((400, "notes.json"), (409, "result.txt")):
+            with self.subTest(code=code):
+                identity = self.launch(self.id)["id"]
+                runner = self.runner(identity)
+
+                def recipe(*args):
+                    if code == 409:
+                        (study_records.run_folder(self.root, identity) / name).write_text("already received")
+                    (runner.base / "out" / name).write_text("unexpected")
+                    return 0, None
+
+                with patch.object(runner, "_run_recipe", side_effect=recipe):
+                    runner.run()
+                done = self.state(identity)
+                self.assertEqual((done["state"], done["reason"]), ("failed", "supervisor_error"), done)
+                self.assertIn(f"HTTP {code}", done["message"])
+                self.assertIn("blocked", json.loads(runner.journal.read_bytes()))
+                self.assertEqual(self.beat(self.key)["jobs"], [])
+                self.assertEqual((runner.base / "out" / name).read_text(), "unexpected")
 
     def test_blocked_runs_do_not_pause_new_assignments(self):
         run = self.work / "runs" / ("study-run-" + "a" * 32)
@@ -232,7 +309,7 @@ with study_runs._launch_lock(Path(root)):
             with self.subTest(fault=fault):
                 job = self.launch(self.id, flips=15)
                 runner = self.runner(job["id"])
-                folder = study_runs.run_folder(self.root, job["id"])
+                folder = study_records.run_folder(self.root, job["id"])
                 original_open, occurred = agent._open, []
 
                 def interrupt(server, path, key=None, ca=None, method="GET", *args, **kwargs):
@@ -340,7 +417,7 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
                                       text=True, capture_output=True)
                 self.assertEqual(proc.returncode, 75, proc.stderr)
                 previous = self.state(identity)
-                folder = study_runs.run_folder(self.root, identity)
+                folder = study_records.run_folder(self.root, identity)
                 log = (folder / "log.txt").read_bytes()
                 self.assertTrue(log)
                 if fault == "during_cleanup":
@@ -364,6 +441,51 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
                 else:
                     self.assertEqual(previous["remote"]["delivery_receipt"], final["remote"]["delivery_receipt"])
                     self.assertEqual(previous["finished_at"], final["finished_at"])
+
+    def test_result_of_a_recipe_that_ended_before_its_agent_recorded_it_is_delivered(self):
+        identity = self.launch(self.id)["id"]
+        command = """
+import json, os, sys
+from pathlib import Path
+from dozo.compute import agent
+server, key, work, identity = json.load(sys.stdin)
+agent.Runner._queue_delivery = lambda *args: os._exit(75)
+agent.Runner(server, key, None, identity, Path(work), sys.executable, interval=.1).run()
+"""
+        proc = subprocess.run([sys.executable, "-c", command], cwd=TESTS.parent, timeout=20, text=True, capture_output=True,
+                              input=json.dumps([self.server, self.key, str(self.work), identity]))
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertEqual(self.state(identity)["state"], "running")
+        self.assertEqual(agent._pending(self.work, self.server, self.key), [identity])
+        self.runner(identity).run()
+        final = self.state(identity)
+        self.assertEqual((final["state"], final["exit_code"]), ("completed", 0), final)
+
+    def test_removing_a_machine_ends_its_agent_and_the_recipe(self):
+        identity = self.launch(self.id, behavior="slow")["id"]
+        keyfile = self.work / "key.json"
+        keyfile.write_text(json.dumps({"server": self.server, "key": self.key}))
+        with subprocess.Popen([sys.executable, agent.__file__, "--server", self.server, "--key-file", str(keyfile),
+                               "--work", str(self.work)], stderr=subprocess.PIPE, text=True) as process:
+            try:
+                deadline = time.monotonic() + 20
+                while not study_records.read_progress(study_records.run_folder(self.root, identity)) and time.monotonic() < deadline:
+                    time.sleep(.05)
+                ending = self.work / "runs" / identity / "exit.json"
+                recipe = json.loads(ending.read_bytes())["pid"]
+                self.assertEqual(self.manage({"action": "remove", "id": self.id, "confirmation": self.id})[0], 200)
+                self.assertIn("no longer accepts this machine", process.communicate(timeout=20)[1])
+            finally:
+                process.kill()
+        with self.assertRaises(ProcessLookupError):
+            while time.monotonic() < deadline + 10:
+                os.kill(recipe, 0)
+                time.sleep(.05)
+        self.assertEqual(self.state(identity)["reason"], "machine_removed")
+        # The guard still records how the recipe ended. Let it leave the disposable folder first.
+        while "exit_code" not in json.loads(ending.read_bytes()):
+            self.assertLess(time.monotonic(), deadline + 10)
+            time.sleep(.05)
 
     def test_disk_full_preserves_acknowledged_artifacts_and_pauses_only_new_jobs(self):
         identity = self.launch(self.id)["id"]
@@ -407,12 +529,12 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
         self.assertEqual(self.state(identity)["state"], "completed")
         self.assertTrue(restarted.result["delivery_receipt"])
 
-    @patch.object(study_runs, "MAX_REMOTE_LOG", 32)
+    @patch.object(study_records, "MAX_REMOTE_LOG", 32)
     def test_large_log_keeps_the_failure_tail_and_private_original_across_lost_replies(self):
         identity = self.launch(self.id)["id"]
         runner = self.runner(identity)
         original = b"first bytes here" + b"middle" * 30 + b"final failure!\xff\n"
-        folder = study_runs.run_folder(self.root, identity)
+        folder = study_records.run_folder(self.root, identity)
         archive = self.work / "retained-logs" / (identity + ".log")
 
         def execute(spec, state, _lock):
@@ -448,7 +570,7 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
         self.assertEqual(archive.read_bytes(), original)
         self.assertEqual(agent._pending(self.work, self.server, self.key), [])
         self.assertEqual((folder / "log.txt").read_bytes(), original[:16] + original[-16:])
-        view = study_runs.detail(self.root, "lab", identity)
+        view = study_records.detail(self.root, "lab", identity)
         self.assertEqual(view["state"], "failed")
         self.assertEqual(view["log_tail"], original[-16:].decode("utf-8", "replace"))
         self.assertEqual(view["remote"]["log_capture"], {"original_bytes": len(original), "stored_bytes": 32,
@@ -457,7 +579,7 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
         with self.assertRaises(study_runs.ConfigChanged):
             study_runs.remote_finish(self.root, self.id, identity, 3, artifacts={}, log_bytes=len(original) + 1)
 
-    @patch.object(study_runs, "MAX_REMOTE_LOG", 32)
+    @patch.object(study_records, "MAX_REMOTE_LOG", 32)
     def test_log_boundary_and_legacy_delivery(self):
         for size, legacy in ((0, False), (32, False), (33, True)):
             with self.subTest(size=size, legacy=legacy):
@@ -480,7 +602,7 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
                 with patch.object(study_runs, "remote_start", side_effect=spec), patch.object(runner, "_execute", side_effect=execute):
                     runner.run()
                 self.assertTrue(runner.result["delivery_receipt"])
-                self.assertEqual((study_runs.run_folder(self.root, identity) / "log.txt").read_bytes(), original[:32])
+                self.assertEqual((study_records.run_folder(self.root, identity) / "log.txt").read_bytes(), original[:32])
                 remote = self.state(identity)["remote"]
                 archive = self.work / "retained-logs" / (identity + ".log")
                 if legacy:
@@ -508,7 +630,7 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
         report = {"log_b64": "AP/DqQ==", "log_offset": 0}
         for _ in range(2):
             self.assertEqual(runner._call("report", report)["log_offset"], 4)
-        folder = study_runs.run_folder(self.root, job["id"])
+        folder = study_records.run_folder(self.root, job["id"])
         self.assertEqual((folder / "log.txt").read_bytes(), b"\0\xff\xc3\xa9")
         path = f"/api/compute/agent/jobs/{job['id']}/files/trace.txt"
         def put(data):
@@ -522,11 +644,64 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
         self.assertEqual(caught.exception.code, 409)
         self.assertEqual((folder / "trace.txt").read_bytes(), b"measurement")
 
+    def test_a_removal_that_stopped_halfway_can_be_repeated(self):
+        job = self.launch(self.id)
+        self.runner(job["id"])._call("start", {"claim": "0" * 32})
+        request = {"action": "remove", "id": self.id, "confirmation": self.id}
+        with patch.object(study_records, "_save", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.manage(request)[0], 503)
+        self.assertEqual(self.state(job["id"])["state"], "running")
+        self.assertEqual(self.manage({**request, "confirmation": "other"})[0], 400)
+        self.assertEqual(self.manage(request)[0], 200)
+        self.assertEqual(self.state(job["id"])["reason"], "machine_removed")
+        self.assertIn("compute_remove", [r["action"] for r in self.research.accounts.directory("admin")["audit"]])
+        for unknown in ("simulation", "never-registered", "bench-000000", self.id):
+            self.assertEqual(self.manage({"action": "remove", "id": unknown, "confirmation": unknown})[0], 404)
+        self.assertEqual(self.removals(), 1)
+
+    def removals(self):
+        return [r["action"] for r in self.research.accounts.directory("admin")["audit"]].count("compute_remove")
+
+    def test_a_removal_stays_open_until_its_audit_entry_is_written(self):
+        self.launch(self.id)
+        request = {"action": "remove", "id": self.id, "confirmation": self.id}
+        # The gateway stops after the runs are released and before the entry is written.
+        self.research.compute_registry.remove(self.id, self.id)
+        study_runs.remote_removed(self.root, self.id)
+        with patch.object(type(self.research.accounts), "_audit", side_effect=sqlite3.OperationalError("database is locked")):
+            status, reply = self.manage(request)
+        self.assertEqual((status, reply["audit_recorded"], self.removals()), (200, False, 0))
+        self.assertEqual((self.manage(request)[0], self.removals()), (200, 1))
+        self.assertEqual((self.manage(request)[0], self.removals()), (404, 1))
+
+    def test_a_run_that_chose_the_machine_before_its_removal_is_released(self):
+        place, launch_lock, replies, removal_waits = compute_api.place, study_runs._launch_lock, [], threading.Event()
+        request = {"action": "remove", "id": self.id, "confirmation": self.id}
+        removal = threading.Thread(target=lambda: replies.append(self.manage(request)[0]))
+
+        def observed_lock(root, stop=None):
+            # The launch below runs in the main thread, and a dispatcher passes its stop event.
+            if stop is None and threading.current_thread() is not threading.main_thread():
+                removal_waits.set()
+            return launch_lock(root, stop)
+
+        def removed_meanwhile(*args):
+            chosen = place(*args)
+            removal.start()
+            self.assertTrue(removal_waits.wait(10), "The removal did not wait for the launch.")
+            return chosen
+
+        with patch.object(study_runs, "_launch_lock", observed_lock), patch.object(compute_api, "place", removed_meanwhile):
+            job = self.launch(self.id)
+            removal.join(10)
+        self.assertEqual((job["state"], replies), ("queued", [200]))
+        self.assertEqual(self.state(job["id"])["reason"], "machine_removed")
+
     def test_disconnected_cancellation_and_revocation_close_reservations(self):
         for revoke in (False, True):
             job = self.launch(self.id)
             self.runner(job["id"])._call("start", {"claim": "0" * 32})
-            folder = study_runs.run_folder(self.root, job["id"])
+            folder = study_records.run_folder(self.root, job["id"])
             record = self.state(job["id"])
             record["remote"]["reported_at"] -= record["remote"]["silence_s"] + 5
             study_runs.write_json(folder / "job.json", record)
@@ -567,7 +742,7 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
             agent._open(self.server, f"/api/compute/agent/jobs/{job['id']}/files/out.txt", self.key, None, "PUT", b"x",
                         {"X-Content-SHA256": "0" * 64}).close()
         self.assertEqual(caught.exception.code, 409)  # Digest mismatch.
-        self.assertFalse(list(study_runs.run_folder(self.root, job["id"]).glob(".*part")))
+        self.assertFalse(list(study_records.run_folder(self.root, job["id"]).glob(".*part")))
 
     def test_cancel_queued_and_running_and_lost_machine(self):
         queued = self.launch(self.id)
@@ -578,7 +753,7 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
         worker = self.runner(slow["id"])
         worker.start()
         deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and not study_runs.read_progress(study_runs.run_folder(self.root, slow["id"])):
+        while time.monotonic() < deadline and not study_records.read_progress(study_records.run_folder(self.root, slow["id"])):
             time.sleep(0.1)
         self.assertEqual(self.state(slow["id"])["state"], "running")
         study_runs.cancel(self.root, "lab", slow["id"])
@@ -587,7 +762,7 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
         self.assertEqual(self.state(slow["id"])["state"], "cancelled")
         lost = self.launch(self.id, behavior="slow")
         self.runner(lost["id"])._call("start", {})
-        folder = study_runs.run_folder(self.root, lost["id"])
+        folder = study_records.run_folder(self.root, lost["id"])
         job = json.loads((folder / "job.json").read_text())
         job["remote"]["reported_at"] -= 1000
         (folder / "job.json").write_text(json.dumps(job))
@@ -635,6 +810,84 @@ Interrupted(server, key, None, identity, Path(work), sys.executable, interval=.1
         with patch.object(compute_api, "in_night_window", return_value=True):
             row = next(r for r in compute_api.candidates(self.research, "lab", False) if r["id"] == night)
             self.assertTrue(row["auto"])
+
+    def gpu_machine(self, name, *cards, version="0.3.4", max_jobs=4):
+        """A machine whose cards are (used GB, held), or only used GB for an agent that does not say who holds them."""
+        document = coin.registry({"max_active_runs_per_study": 4})
+        document["studies"][0].update(needs_gpu=True, gpu_memory_gb=18)
+        study_registry.SOURCE.write_text(json.dumps(document))
+        key, identity = self.join(name, version, dict(STUDIES, max_jobs=max_jobs))
+        def report(*cards):
+            gpus = [{"index": i, "memory_total": 24 * 2**30, "memory_used": (c[0] if isinstance(c, tuple) else c) * 2**30,
+                     **({"held": c[1]} if isinstance(c, tuple) else {})} for i, c in enumerate(cards)]
+            self.machine("/api/compute/agent/heartbeat", {"sample": {"gpus": gpus}}, key)
+        report(*cards)
+        return key, identity, report
+
+    def test_start_charges_bundle_creation_to_the_deadline_and_accepts_lease_reports(self):
+        key, machine, _ = self.gpu_machine("Timed agent", (0, False), version="0.3.5")
+        identity = self.launch(machine)["id"]
+        runner = self.runner(identity, key)
+        built = []
+        bundle = compute_api.bundle
+
+        def slow(*args):
+            result = bundle(*args)
+            time.sleep(.04)
+            built.append(time.time())
+            return result
+
+        with patch.object(compute_api, "bundle", side_effect=slow):
+            spec = runner._call("start", {"claim": "0" * 32, "gpu_timing": True})
+        self.assertTrue(spec["gpu_timing"])
+        self.assertLessEqual(spec["timeout_s"], spec["deadline"] - built[0])
+        self.assertEqual(self.state(identity)["remote"]["gpu_lease"], {})
+        runner._call("report", {"gpu_lease": {"remaining_s": spec["timeout_s"]}})
+        runner._call("report", {"gpu_lease": {"remaining_s": spec["timeout_s"], "held_s": 0}})
+        lease = self.state(identity)["remote"]["gpu_lease"]
+        self.assertEqual(lease["start"], spec["deadline"] - spec["timeout_s"])
+        self.assertEqual(lease["end"], lease["start"])
+
+    def test_placed_runs_reserve_their_declared_memory_until_a_sample_shows_it(self):
+        key, machine, report = self.gpu_machine("Old agent", 0, version="0.3.3")
+        first = self.launch(machine)["id"]
+        with self.assertRaisesRegex(ValueError, r"Needs 18 GB free on one GPU; 6.0 GB is free after the 0 GB reserve and the runs already placed"):
+            self.launch(machine)
+        self.assertEqual(self.runner(first, key)._call("start", {"claim": "0" * 32})["gpu_memory_gb"], 18)
+        with self.assertRaisesRegex(ValueError, "6.0 GB is free"):
+            self.launch(machine)  # Started after the last sample.
+        report(18)
+        with self.assertRaisesRegex(ValueError, r"6.0 GB is free after the 0 GB reserve\."):
+            self.launch(machine)  # The sample shows the memory, which counts once.
+        report(18, 0)
+        self.launch(machine)
+
+    def test_each_card_of_an_agent_that_reports_held_cards_takes_one_run(self):
+        key, machine, report = self.gpu_machine("Two cards", (0, False), (0, False))
+        runs = [self.launch(machine)["id"] for _ in range(2)]
+        with self.assertRaisesRegex(ValueError, "A study run holds every GPU"):
+            self.launch(machine)
+        for run in runs:
+            self.runner(run, key)._call("start", {"claim": "0" * 32})
+        # Both recipes hold a card and still load. Neither has allocated memory.
+        report((0, True), (0, True))
+        with self.assertRaisesRegex(ValueError, "A study run holds every GPU"):
+            self.launch(machine)
+        study_runs.remote_finish(self.root, machine, runs[0], 1)
+        report((0, False), (18, True))
+        self.launch(machine)
+        with self.assertRaisesRegex(ValueError, "A study run holds every GPU"):
+            self.launch(machine)
+        # A helper of a finished run can keep its card. The run placed next still needs the other one.
+        for run in study_records.runs(self.root, "lab"):
+            if run["state"] == "running":
+                study_runs.remote_finish(self.root, machine, run["id"], 1)
+        placed = next(run["id"] for run in study_records.runs(self.root, "lab") if run["state"] == "queued")
+        with self.assertRaisesRegex(ValueError, "A study run holds every GPU"):
+            self.launch(machine)
+        self.runner(placed, key)._call("start", {"claim": "1" * 32})
+        with self.assertRaisesRegex(ValueError, "A study run holds every GPU"):
+            self.launch(machine)
 
     def test_night_window_crosses_midnight_and_covers_weekends(self):
         config = {"night_window": {"start_hour": 20, "end_hour": 8, "weekends": True}}

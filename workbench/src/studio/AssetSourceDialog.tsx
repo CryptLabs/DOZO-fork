@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { askToDiscard } from "../navigationDecision";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
 import { useToast, Dialog, FieldError, invalidProps, Icon } from "../ui";
 import { sceneApi, sceneRequest, type Catalog, type Vec3 } from "./sceneApi";
 import { OnlineAssets } from "./OnlineAssets";
@@ -27,10 +27,12 @@ const discardQuestion = "Discard unsaved package details?";
 
 export function AssetSourceDialog({
   catalog,
+  narrow,
   close,
   registered,
 }: {
   catalog: Catalog;
+  narrow: boolean;
   close: () => void;
   registered: (id: string) => Promise<void>;
 }) {
@@ -54,7 +56,8 @@ export function AssetSourceDialog({
   const [busy, setBusy] = useState(false);
   const toast = useToast();
   const [edited, setEdited] = useState(false);
-  const dirty = catalog.can_manage_assets && edited;
+  // A narrow viewport temporarily hides editing. Keep a modified form mounted until the user discards it.
+  const dirty = edited && (catalog.can_manage_assets || narrow);
   const waiting = !dirty && selection === undefined;
   useDraftNavigationGuard(dirty, discardQuestion, undefined, busy);
   async function requestClose() {
@@ -143,6 +146,7 @@ export function AssetSourceDialog({
             Package details
           </button>
         )}
+        {narrow && <span className="label">Open on a wider screen to edit.</span>}
         {!manual && dirty && <span className="label">Draft · {prefill?.label ?? "Manual entry"}</span>}
       </div>
       <OnlineAssets
@@ -154,7 +158,7 @@ export function AssetSourceDialog({
         edit={openDetails}
         close={requestClose}
       />
-      {catalog.can_manage_assets && (
+      {(catalog.can_manage_assets || dirty) && (
         <form
           hidden={!manual}
           key={formKey(prefill)}

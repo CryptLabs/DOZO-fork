@@ -160,7 +160,7 @@ export function AssetModelPreview({ meshUrl, materialUrl, geometryFirst, thumbna
       {photo && status === "ready" && <button className="btn sm" type="button" onClick={() => showOriginal("")}>
         <Icon size={14} name="spatial" />3D view
       </button>}
-      {interactive && <button className="icon-btn" aria-label="Reset preview view" title="Reset preview view"
+      {interactive && <button className="icon-btn sm" aria-label="Reset preview view" title="Reset preview view"
         onClick={() => renderer.current?.fit()}><Icon size={15} name="expand" /></button>}
     </div>
     {interactive && current?.loadingMaterials && <div className="asset-material-note" role="status">

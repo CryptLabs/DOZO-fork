@@ -4,9 +4,10 @@
 // chart.bar, metrics, code, diff, plan and ref have fixed shapes, any other kind is opaque JSON. Chat.tsx renders the
 // Transcript; ResultPanel.tsx shows one PartView large. Nothing here sends a request: links and downloads point at
 // workbench routes and /api/access/files, which check access when followed.
-import { Component, createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { copyText } from "../write";
+import { Component, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RAMark, type RAFigure } from "./RAMark";
-import { Icon, ResearchPlot, type IconName, type PlotTheme } from "../ui";
+import { Icon, ResearchPlot, useToast, type IconName, type PlotTheme } from "../ui";
 import "./charts.css";
 import { usageTotals, type Part, type RAEvent } from "./raApi";
 import { plural } from "../ui/plural";
@@ -15,9 +16,14 @@ import { plural } from "../ui/plural";
 // The server allows up to eight series per line chart, so the last two can share `--series-base`.
 const SERIES = ["--series-1", "--series-2", "--series-3", "--series-4", "--series-5", "--series-6"];
 const seriesVar = (i: number) => SERIES[i] ?? "--series-base";
-const num = (v: unknown) => typeof v === "number" && Number.isFinite(v);
-// Six significant digits, without trailing zeros; null and undefined read as "—".
-const fmt = (v: unknown) => num(v) ? String(Number((v as number).toPrecision(6))) : v == null ? "—" : String(v);
+const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) || typeof v === "bigint";
+// A written plain decimal number as a value to sort by. A long whole number, such as a seed, stays exact.
+const written = (text: string) => !/^-?\d+(\.\d+)?$/.test(text) ? text : /^-?\d{16,}$/.test(text) ? BigInt(text) : Number(text);
+// The recorded value; null and undefined read as "—".
+const full = (v: unknown) => v == null ? "—" : String(v);
+// A fraction in six significant digits, without trailing zeros. An integer can be a seed, an ID or a count, so it is
+// never rounded.
+const fmt = (v: unknown) => num(v) && !Number.isInteger(v) ? String(Number((v as number).toPrecision(6))) : full(v);
 
 // Save text through a temporary object URL. The URL is revoked a second later, after the browser has started the save.
 function download(name: string, text: string, type = "text/csv") {
@@ -42,9 +48,12 @@ const tex = (s: string) => s.replace(/\\([A-Za-z]+)/g, (m, w) => TEX[w] ?? m).re
 
 // Inline Markdown: code spans, bold, italic, links and $math$. Links accept only http(s), "#" and "/" targets, so a
 // reply cannot produce a javascript: or data: link. Bold and italic recurse for nested markup.
+// A mark counts only at the edge of a word, so train_loss_curve.py, 3*4*5 and x**2 keep their characters. "*" uses
+// ASCII letters for that edge, because Chinese text puts emphasis between characters without spaces. A "$" pair is
+// math only when it encloses its text without spaces and no digit follows, so "$5 and $7" stays an amount.
 function inline(text: string, key = 0): ReactNode[] {
   const out: ReactNode[] = [];
-  const pattern = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\((?:https?:\/\/|#|\/)[^)\s]+\))|(\$[^$\n]+\$)/g;
+  const pattern = /(`[^`]+`)|((?<!\w)\*\*(?!\s)(?:[^*]+|\*[^*]+\*)(?<!\s)\*\*)|((?<![\w*])\*(?!\s)[^*]+(?<!\s)\*(?![\w*])|(?<![\p{L}\p{N}_])_(?!\s)[^_]+(?<!\s)_(?![\p{L}\p{N}_]))|(\[[^\]]+\]\((?:https?:\/\/|#|\/)[^)\s]+\))|(\$(?!\s)[^$\n]+(?<!\s)\$(?!\d))/gu;
   let last = 0, m: RegExpExecArray | null;
   while ((m = pattern.exec(text))) {
     if (m.index > last) out.push(text.slice(last, m.index));
@@ -61,6 +70,12 @@ function inline(text: string, key = 0): ReactNode[] {
   }
   if (last < text.length) out.push(text.slice(last));
   return out;
+}
+
+// The text a reader sees in rendered inline Markdown.
+function textOf(node: ReactNode): string {
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  return isValidElement<{ children?: ReactNode }>(node) ? textOf(node.props.children) : String(node ?? "");
 }
 
 /**
@@ -93,14 +108,26 @@ export function Markdown({ text }: { text: string }) {
         const columns = cells(line);
         const rows: string[][] = [];
         for (i += 2; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) rows.push(cells(lines[i]));
-        // Cells that are plain decimal numbers become numbers so the column sorts and aligns numerically.
-        out.push(<TablePart key={i} data={{ columns, rows: rows.map(r => r.map(c => (/^-?\d+(\.\d+)?$/.test(c) ? Number(c) : c))) }} markdown />);
+        out.push(<TablePart key={i} data={{ columns, rows }} markdown />);
       } else if (/^\s*([-*]|\d+\.)\s/.test(line)) {
-        const ordered = /^\s*\d+\./.test(line);
+        // One list goes on across blank lines. A code block or the other kind of list ends it. So does a number that
+        // neither follows the one before nor repeats it, or that has another indent. The next list then starts at its
+        // written number, so every step keeps the number the reply refers to.
+        const number = /^(\s*)(\d+)\./.exec(line);
+        const marker = number ? new RegExp("^" + number[1] + "(\\d+)\\.\\s") : /^\s*[-*]\s/;
         const items: string[] = [];
-        for (; i < lines.length && /^\s*([-*]|\d+\.)\s/.test(lines[i]); i++) items.push(lines[i].replace(/^\s*([-*]|\d+\.)\s/, ""));
-        const L = ordered ? "ol" : "ul";
-        out.push(<L key={i}>{items.map((t, n) => <li key={n}>{inline(t)}</li>)}</L>);
+        for (let last = NaN; i < lines.length;) {
+          let next = i;
+          while (next < lines.length && !lines[next].trim()) next++;
+          const found = marker.exec(lines[next] ?? "");
+          if (!found || Number(found[1]) - last > 1 || Number(found[1]) < last) break;
+          last = Number(found[1]);
+          items.push(lines[next].slice(found[0].length));
+          i = next + 1;
+        }
+        const children = items.map((t, n) => <li key={n}>{inline(t)}</li>);
+        const start = Number(number?.[2] ?? 1);
+        out.push(number ? <ol key={i} start={start === 1 ? undefined : start}>{children}</ol> : <ul key={i}>{children}</ul>);
       } else if (/^>\s?/.test(line)) {
         const quote: string[] = [];
         for (; i < lines.length && /^>\s?/.test(lines[i]); i++) quote.push(lines[i].replace(/^>\s?/, ""));
@@ -144,25 +171,31 @@ function Card({ icon, title, kind, children, tools }: { icon: IconName; title?: 
 }
 
 // A sortable table. The first click on a numeric column sorts descending, on a text column ascending. CSV exports every
-// row in the recorded order, whatever the sort.
+// row in the recorded order, whatever the sort. A Markdown table holds the written cells: they are shown as written,
+// and a plain decimal number is read only to sort and align its column.
 function TablePart({ data, title, markdown }: { data: Record<string, unknown>; title?: string | null; markdown?: boolean }) {
   const columns = data.columns as string[], rows = data.rows as unknown[][];
   const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
   const [all, setAll] = useState(false);
   const { panel } = useContext(ViewContext);
-  const sorted = sort ? [...rows].sort((a, b) => {
-    const x = a[sort.col], y = b[sort.col];
-    return (num(x) && num(y) ? (x as number) - (y as number) : String(x ?? "").localeCompare(String(y ?? ""))) * sort.dir;
-  }) : rows;
+  const values = useMemo(() => !markdown ? rows : rows.map(r => r.map(c => {
+    return written(textOf(inline(String(c))));
+  })), [rows, markdown]);
+  const order = rows.map((_, i) => i);
+  if (sort) order.sort((a, b) => {
+    const x = values[a][sort.col], y = values[b][sort.col];
+    if (num(x) && num(y)) return ((x as number) < (y as number) ? -1 : (x as number) > (y as number) ? 1 : 0) * sort.dir;
+    return String(x ?? "").localeCompare(String(y ?? "")) * sort.dir;
+  });
   // Inline, a result table shows ten rows until asked for the rest; a Markdown table and the panel show every row.
-  const shown = markdown || panel || all ? sorted : sorted.slice(0, 10);
-  const numeric = columns.map((_, c) => rows.length > 0 && rows.every(r => r[c] == null || r[c] === "" || num(r[c])));
+  const shown = markdown || panel || all ? order : order.slice(0, 10);
+  const numeric = columns.map((_, c) => rows.length > 0 && values.every(r => r[c] == null || r[c] === "" || num(r[c])));
   const table = <div className="ra-table-scroll"><table className="ra-table">
     <thead><tr>{columns.map((c, n) => <th key={n} className={numeric[n] ? "num" : undefined} aria-sort={sort?.col === n ? (sort.dir > 0 ? "ascending" : "descending") : undefined}>
       <button type="button" onClick={() => setSort(sort?.col === n ? { col: n, dir: sort.dir > 0 ? -1 : 1 } : { col: n, dir: numeric[n] ? -1 : 1 })}>{c}{sort?.col === n ? (sort.dir > 0 ? " ↑" : " ↓") : ""}</button></th>)}</tr></thead>
-    <tbody>{shown.map((r, i) => <tr key={i}>{r.map((v, n) => {
-      const text = fmt(v);
-      return <td key={n} className={numeric[n] ? "num" : undefined}>{text.length > 60 ? <span className="ra-clamp" title={text}>{text}</span> : text}</td>;
+    <tbody>{shown.map((row, i) => <tr key={i}>{rows[row].map((v, n) => {
+      const cell = markdown ? inline(String(v)) : fmt(v), text = textOf(cell);
+      return <td key={n} className={numeric[n] ? "num" : undefined}>{text.length > 60 ? <span className="ra-clamp" title={text}>{cell}</span> : cell}</td>;
     })}</tr>)}</tbody>
   </table></div>;
   if (markdown) return table;
@@ -202,7 +235,10 @@ function LinePart({ data, title }: { data: Record<string, unknown>; title?: stri
   const xBounds = bounds(0), yBounds = bounds(1);
   const label = [title || "Line chart", xLabel, yLabel, ...series.map(s => s.name)].filter(Boolean).join(", ");
   return <Card icon="curve" title={title} kind="chart.line" tools={<button type="button" className="ra-mini" onClick={exportCsv}>CSV</button>}>
-    <ResearchPlot className="ra-chart" label={label} height={panel ? 420 : 240} option={theme => {
+    <ResearchPlot className="ra-chart" label={label} height={panel ? 420 : 240}
+      table={() => ({headers:["Series", xLabel || "X", yLabel || "Y"],
+        rows:series.flatMap((s, i) => hidden.includes(i) ? [] : s.points.map(([x, y]) => [s.name, x, y]))})}
+      option={theme => {
       const { color, scale, width } = theme;
       const axis = {
         type: "value", axisTick: { show: false }, axisLine: { show: false },
@@ -218,7 +254,7 @@ function LinePart({ data, title }: { data: Record<string, unknown>; title?: stri
         tooltip: { ...chartTooltip(theme), formatter: (items: { seriesIndex: number; dataIndex: number }[]) =>
           items.map(({ seriesIndex, dataIndex }) => {
             const s = series[seriesIndex], [x, y] = s.points[dataIndex];
-            return s.name + ": " + fmt(x) + ", " + fmt(y);
+            return s.name + ": " + full(x) + ", " + full(y);
           }).join("\n") },
         // Markers show only on short series, where each point is still distinguishable.
         series: series.map((s, i) => ({
@@ -244,10 +280,12 @@ function BarPart({ data, title }: { data: Record<string, unknown>; title?: strin
   const bars = data.bars as { label: string; value: number }[];
   if (!bars.length) return <Card icon="bars" title={title} kind="chart.bar"><p className="ra-foot">No bars.</p></Card>;
   const unit = data.unit ? " " + String(data.unit) : "";
-  const describe = (i: number) => bars[i].label + ": " + fmt(bars[i].value) + unit;
+  const describe = (i: number) => bars[i].label + ": " + full(bars[i].value) + unit;
   const label = [title || "Bar chart", ...bars.map((_, i) => describe(i))].join(", ");
   return <Card icon="bars" title={title} kind="chart.bar">
-    <ResearchPlot className="ra-bars" label={label} height={bars.length * 30 + 18} option={theme => {
+    <ResearchPlot className="ra-bars" label={label} height={bars.length * 30 + 18}
+      table={() => ({headers:["Label", "Value" + unit], rows:bars.map(b => [b.label, b.value])})}
+      option={theme => {
       const { color, scale, width } = theme;
       // Index categories keep duplicate labels distinct. Values stay aligned outside both signs of bar.
       const category = { type: "category", inverse: true, data: bars.map((_, i) => String(i)), axisTick: { show: false } };
@@ -289,13 +327,19 @@ function JsonNode({ name, value, depth }: { name?: string; value: unknown; depth
   const entries = Array.isArray(value) ? value.map((v, i) => [String(i), v] as const) : Object.entries(value as object);
   return <details open={depth < 2} className="ra-json-node"><summary>{name !== undefined && <span className="k">{name}: </span>}
     {Array.isArray(value) ? `[ ${plural(entries.length, "item")} ]` : `{ ${plural(entries.length, "key")} }`}</summary>
-    {entries.slice(0, 200).map(([k, v]) => <JsonNode key={k} name={k} value={v} depth={depth + 1} />)}</details>;
+    {entries.slice(0, 200).map(([k, v]) => <JsonNode key={k} name={k} value={v} depth={depth + 1} />)}
+    {entries.length > 200 && <div className="ra-json-leaf">First 200 of {entries.length.toLocaleString("en")} shown</div>}</details>;
 }
 
 function CodePart({ data, title, markdown }: { data: Record<string, unknown>; title?: string | null; markdown?: boolean }) {
   const [copied, setCopied] = useState(false);
   const code = String(data.code ?? "");
-  const copy = <button type="button" className="ra-mini" onClick={() => navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); })}>{copied ? "Copied" : "Copy"}</button>;
+  const toast = useToast();
+  const copy = <button type="button" className="ra-mini" onClick={async () => {
+    if (await copyText(code, "Code", toast, "Select the code and copy it manually.")) {
+      setCopied(true); setTimeout(() => setCopied(false), 1500);
+    }
+  }}>{copied ? "Copied" : "Copy"}</button>;
   // A code block inside a reply is part of the text: a strip with the language and Copy, no result header.
   if (markdown) return <section className="ra-card ra-code"><header><Icon name="terminal" size={16} /><b>{String(data.language)}</b>{copy}</header><pre><code>{code}</code></pre></section>;
   return <Card icon="terminal" title={title || String(data.language || "code")} kind="code" tools={copy}><div className="ra-code"><pre><code>{code}</code></pre></div></Card>;
@@ -372,9 +416,9 @@ function TypedPart({ part }: { part: Part }) {
 // A part whose data does not match its kind's shape throws while rendering; show its recorded JSON instead of
 // breaking the transcript.
 class PartBoundary extends Component<{ part: Part; children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
+  override state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
-  render() { return this.state.failed ? <RawPart part={this.props.part} /> : this.props.children; }
+  override render() { return this.state.failed ? <RawPart part={this.props.part} /> : this.props.children; }
 }
 
 /**
@@ -397,7 +441,7 @@ function RawPart({ part }: { part: Part }) {
   const text = JSON.stringify(part.data ?? null, null, 2);
   return <Card icon="file" title={title} kind={kind}
     tools={<button type="button" className="ra-mini" onClick={() => download(kind.replace(/\W/g, "_") + ".json", text, "application/json")}>Download</button>}>
-    <p className="ra-foot">Showing the recorded data for <span className="mono">{kind}</span>.</p>
+    <p className="ra-foot">Showing {text.length > 4000 ? `the first 4,000 of ${text.length.toLocaleString("en")} characters of ` : ""}the recorded data for <span className="mono">{kind}</span>.</p>
     <pre className="ra-pre">{text.slice(0, 4000)}</pre>
   </Card>;
 }
@@ -574,6 +618,8 @@ export function Transcript({ events, liveFrom, partial, running, onDecide, onFor
       if (e.thinking && run && !e.text) (run as { thoughts: { seq: number; text: string }[] }).thoughts.push({ seq: e.seq, text: e.thinking });
       else if (e.thinking) blocks.push(<details key={e.seq + "th"} className="ra-thinking"><summary>Thinking</summary><p>{e.thinking}</p></details>);
       if (e.text) blocks.push(<Reply key={e.seq} figure={figure} text={e.text} failed={!!e.error} />);
+      // The turn row that follows gives the reason.
+      if (e.text && e.stop === "aborted") blocks.push(<p key={e.seq + "c"} className="ra-cut">This reply stopped before its end.</p>);
       if (e.error) blocks.push(<div key={e.seq + "e"} className="ra-notice bad"><Icon name="fail" size={16} />{e.error}</div>);
     } else if (e.type === "part") blocks.push(<PartView key={e.seq} part={e} seq={e.seq} onExpand={onExpand} />);
     else if (e.type === "approval") blocks.push(<Approval key={e.seq} approval={e} onDecide={onDecide} />);

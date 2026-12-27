@@ -6,8 +6,8 @@ import { go, Rail } from "./Rail";
 import { usePoll } from "../data";
 import { useAuth } from "../auth";
 import { site } from "../site";
-import { Banner, Icon } from "../ui";
-import { useWorkbenchPrompt } from "../ui/useWorkbenchPrompt";
+import { Banner, Icon, useToast } from "../ui";
+import { useWorkbenchPrompt } from "../useWorkbenchPrompt";
 import { Conversation, Ideas } from "./Chat";
 import { ResultPanel, type PanelTarget } from "./ResultPanel";
 import { ra, useConversation, useSettings, type SessionSummary } from "./raApi";
@@ -68,7 +68,7 @@ function AssistantWorkspace() {
       return;
     }
     wasOpen.current = true;
-    const phone = matchMedia("(max-width: 760px)");
+    const phone = matchMedia("(width < 720px)");
     const resize = () => { if (!phone.matches) setDrawer(false); };
     const rail = document.querySelector<HTMLElement>(".ra-page .ra-rail.open");
     rail?.querySelector<HTMLElement>(".ra-rail-toggle")?.focus();
@@ -102,9 +102,9 @@ function AssistantWorkspace() {
     if (from && from.of === id && view === "chat")
       (from.element?.isConnected ? from.element : document.querySelector<HTMLElement>(".ra-page .ra-composer textarea"))?.focus();
   }, [shown, id, view]);
-  const [covers, setCovers] = useState(() => matchMedia("(max-width: 1179px)").matches);
+  const [covers, setCovers] = useState(() => matchMedia("(width < 1280px)").matches);
   useEffect(() => {
-    const narrow = matchMedia("(max-width: 1179px)"), read = () => setCovers(narrow.matches);
+    const narrow = matchMedia("(width < 1280px)"), read = () => setCovers(narrow.matches);
     narrow.addEventListener("change", read);
     return () => narrow.removeEventListener("change", read);
   }, []);
@@ -146,11 +146,19 @@ const IDEAS = ["Compare π0.5 and OpenVLA-OFT on LIBERO with intervals", "Which 
 function ConversationHead({ session, onChanged, readOnly, details, onDetails, rail }: {
   rail: ReactNode; readOnly: boolean; session: SessionSummary; onChanged: () => void; details: boolean; onDetails: () => void }) {
   const [busy, setBusy] = useState(false);
+  const toast = useToast();
   const { ask, prompt } = useWorkbenchPrompt();
-  async function act(fn: () => Promise<unknown>) { if (readOnly) return; setBusy(true); try { await fn(); onChanged(); } finally { setBusy(false); } }
+  // The list is read again after a refusal too: another window may have changed or removed the conversation.
+  async function act(fn: () => Promise<unknown>) {
+    if (readOnly) return;
+    setBusy(true);
+    try { await fn(); }
+    catch (cause) { toast({ tone: "danger", title: cause instanceof Error ? cause.message : "The conversation could not be changed." }); }
+    finally { setBusy(false); onChanged(); }
+  }
   return <div className="ra-convo-head">
     {rail}<h2>{session.title}</h2>
-    <button type="button" className="icon-btn" disabled={busy || readOnly} aria-pressed={session.pinned} title={session.pinned ? "Unpin" : "Pin"} aria-label={session.pinned ? "Unpin" : "Pin"}
+    <button type="button" className="icon-btn ra-pin" disabled={busy || readOnly} aria-pressed={session.pinned} title={session.pinned ? "Unpin" : "Pin"} aria-label={session.pinned ? "Unpin" : "Pin"}
       onClick={() => void act(() => ra.rename(session.id, { pinned: !session.pinned }))}><Icon name="star" size={16} /></button>
     <button type="button" className="icon-btn" disabled={busy || readOnly || session.state === "running"} title="Remove conversation" aria-label="Remove conversation"
       onClick={async () => { if (await ask({ title: "Remove this conversation and its results?", action: "Remove" })) void act(async () => { await ra.remove(session.id); go({ c: null }); }); }}><Icon name="trash" size={16} /></button>

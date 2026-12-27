@@ -4,6 +4,7 @@
 // in what they show. The markup pairs with the classes in ui.css (imported below) and the tokens in theme.css, and
 // follows the "Keep one visual system" rules in workbench/AGENTS.md. The sketches in design/prototype
 // (Components.dc.html, Feedback.dc.html) illustrate these controls; where they differ, this file and ui.css decide.
+import { useBackdrop } from "./useBackdrop";
 import {
   useEffect,
   useId,
@@ -18,6 +19,7 @@ import { LoadingState } from "./LoadingState";
 import { WindowResize } from "./WindowResize";
 import type { PlotProps } from "./ResearchPlot";
 import "./ui.css";
+import "./controls.css";
 
 export { Icon, type IconName } from "./Icon";
 export { Mark } from "./Mark";
@@ -84,12 +86,13 @@ const statusStyles: Record<string, [string, IconName, Tone]> = {
   waiting: ["Waiting", "queued", "neutral"],
   completed: ["Completed", "ok", "success"],
   complete: ["Completed", "ok", "success"],
-  finished: ["Finished", "ok", "success"],
+  finished: ["Completed", "ok", "success"],
   succeeded: ["Succeeded", "ok", "success"],
   failed: ["Failed", "fail", "danger"],
   cancelled: ["Cancelled", "ban", "neutral"],
   interrupted: ["Interrupted", "warn", "warn"],
   unfinalized: ["Unfinalized", "warn", "warn"],
+  unreadable: ["Unreadable", "warn", "warn"],
   preview: ["Preview", "eye", "neutral"],
   online: ["Online", "dot", "success"],
   ready: ["Ready", "ok", "success"],
@@ -267,15 +270,17 @@ export function PageHeader({
   back,
   children,
   titleRef,
+  compact,
 }: {
   title: ReactNode;
   description?: ReactNode;
   back?: { href?: string; onClick?: () => void; label: string };
   children?: ReactNode;
   titleRef?: Ref<HTMLHeadingElement>;
+  compact?: boolean;
 }) {
   return (
-    <header className="page-header">
+    <header className={compact ? "page-header compact" : "page-header"}>
       {back &&
         (back.href ? (
           <a className="icon-btn bordered btn" href={back.href} aria-label={back.label}>
@@ -386,7 +391,7 @@ export function PageTabs<T extends string>({
 // Where Dialog puts focus first: an enabled field, then any enabled control. Hidden inputs, disabled controls and
 // tabindex="-1" elements are skipped, and Dialog also skips elements that are not rendered (checkVisibility).
 const firstField = "input:not([type=hidden]):not(:disabled), select:not(:disabled):not([aria-hidden=true]), button[role=combobox]:not(:disabled), textarea:not(:disabled), [contenteditable=true]";
-const focusable = firstField + ", button:not(:disabled), a[href], [tabindex]:not([tabindex='-1'])";
+const focusable = firstField + ", button:not(:disabled), a[href], details > summary:first-of-type, [tabindex]:not([tabindex='-1'])";
 
 /**
  * A modal dialog on the native element, so focus and Escape behave. Focus starts on an `autoFocus` control,
@@ -453,6 +458,7 @@ export function Dialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
+  const backdrop = useBackdrop(onClose);
   // The content mounts after showModal(), so React's autoFocus reaches a rendered element.
   const [shown, setShown] = useState(false);
   useLayoutEffect(() => {
@@ -472,8 +478,42 @@ export function Dialog({
     const node = ref.current, active = document.activeElement;
     if (!shown || !node || (active !== node && node.contains(active) && !node.querySelector(".dialog-head")?.contains(active))) return;
     const first = (selector: string) => [...node.querySelectorAll<HTMLElement>(".dialog-body :is(" + selector + ")")]
-      .find(element => element.checkVisibility());
+      .find(element => element.tabIndex >= 0 && !element.closest("[inert]") && element.checkVisibility({visibilityProperty:true}));
     (first(firstField) ?? first(focusable) ?? node).focus();
+  }, [shown]);
+  // A live preview can replace or disable the control that received focus on mount.
+  // Only recover focus if it fell back to the document while this modal is on top.
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!shown || !node) return;
+    const recover = () => {
+      if (node.open && document.activeElement === document.body && !node.querySelector("dialog[open]")) {
+        node.focus({preventScroll:true});
+      }
+    };
+    // Connection notices can portal their actions into this modal from another React tree.
+    // Listen on the native dialog so these controls participate in the same tab cycle.
+    const wrapTab = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || event.defaultPrevented || !(event.target instanceof Element)
+          || event.target.closest("dialog") !== node) return;
+      const controls = [...node.querySelectorAll<HTMLElement>(focusable)].filter(control =>
+        control.tabIndex >= 0 && !control.matches(":disabled") && !control.closest("[inert]")
+        && control.checkVisibility({visibilityProperty:true}));
+      const index = controls.indexOf(document.activeElement as HTMLElement);
+      // Leave the browser in charge of unfamiliar controls inside the body.
+      if (index < 0 && document.activeElement !== node) return;
+      if (index < 0 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+        event.preventDefault();
+        (controls.at(event.shiftKey ? -1 : 0) ?? node).focus();
+      }
+    };
+    node.addEventListener("keydown", wrapTab);
+    const observer = new MutationObserver(recover);
+    observer.observe(node, {childList:true, subtree:true, attributes:true, attributeFilter:["disabled", "hidden"]});
+    return () => {
+      observer.disconnect();
+      node.removeEventListener("keydown", wrapTab);
+    };
   }, [shown]);
   return (
     <dialog
@@ -490,10 +530,7 @@ export function Dialog({
         event.preventDefault();
         onClose();
       }}
-      // A click on the backdrop targets the dialog element itself; clicks inside land on its content.
-      onClick={(event) => {
-        if (event.target === ref.current) onClose();
-      }}
+      {...backdrop}
     >
       {open && shown && (
         <>
@@ -553,7 +590,7 @@ export function invalidProps(id: string, error: ReactNode, describedBy?: string)
   };
 }
 
-export { ToastProvider, carryNotice, useToast, type ToastMessage } from "./Toasts";
+export { carryNotice, useToast, type ToastMessage } from "./toastState";
 
 /**
  * The body of one panel before its first read answers: the loading state, or the failure with a retry in that panel.

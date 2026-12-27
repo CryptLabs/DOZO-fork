@@ -13,6 +13,7 @@ from dozo.scenes.action_schema import ACTION_SCHEMA, POLICY_TCP
 from dozo.scenes.store import SceneStore
 from dozo.scenes.tasks import GraspYellowCube
 from dozo.scenes.world_camera import camera_spec
+from dozo.scenes.world_study_transfer import handover_blocker
 from dozo.scenes.worlds import WorldStore
 from test_world_families import placement, png
 
@@ -58,7 +59,16 @@ class HandoverLayoutTests(unittest.TestCase):
                          settings={"image_size_px": [3,2], "station_budget":profile()})
 
     def package(self):
-        return make_package(self.family, self.receipt, self.plan, self.model, self.arm, self.camera, self.cal, initial_joints=self.initial, independent=self.held)
+        blocker = handover_blocker(self.scenes, "lab", self.plan["scene"], self.family["target_id"])
+        return make_package(self.family, self.receipt, self.plan, self.model, self.arm, self.camera, self.cal, target_blocker=blocker,
+                            initial_joints=self.initial, independent=self.held)
+
+    def test_a_reconstructed_target_without_passing_views_blocks_the_package(self):
+        self.scene["reconstructed"] = {"target": {"sha256": "f"*64, "asset_id": "cube", "color": "#ffff00"}}
+        package = self.package()
+        self.assertIn("not in this workspace", package["execution_blockers"][0])
+        with self.assertRaisesRegex(ValueError, "commissioning evidence"):
+            check_package(package)
 
     def test_only_the_world_of_the_observed_reference_can_qualify(self):
         package = self.package()
@@ -122,6 +132,29 @@ class HandoverLayoutTests(unittest.TestCase):
         self.assertTrue(any("protocol is unknown" in r for r in draft["execution_blockers"]))
         with self.assertRaises(ValueError):
             check_package(draft)
+
+    def test_jaw_endpoints_in_a_report_stay_optional_for_older_stations_and_packages(self):
+        from dozo.hardware.deployment.station_protocol import current, validate
+        jaw = dict(gripper_open_rad=1.2, gripper_closed_rad=.5)
+        entry = next(e for e in self.family["events"] if e["event"] == "station_protocol")
+        older = self.package()
+        entry["receipt"]["protocol"] = validate(dict(self.protocol, **jaw, reported_at=self.protocol["reported_at"] + 1))
+        current(self.family, older)
+        newer = self.package()
+        check_package(newer)
+        self.assertEqual({k: newer["station_protocol"][k] for k in jaw}, jaw)
+        entry["receipt"]["protocol"] = dict(self.protocol, reported_at=self.protocol["reported_at"] + 2)
+        with self.assertRaisesRegex(ValueError, "older receiver"):
+            current(self.family, newer)
+        current(self.family, older)
+        current(self.family, self.package())
+        entry["receipt"]["protocol"] = dict(self.protocol, **dict(jaw, gripper_open_rad=1.1))
+        with self.assertRaisesRegex(ValueError, "commissioning profile changed"):
+            current(self.family, newer)
+        for bad in (dict(gripper_open_rad=1.2), dict(jaw, gripper_open_rad=.5), dict(jaw, gripper_closed_rad=True),
+                    dict(jaw, gripper_open_rad=float("nan"))):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                validate(dict(self.protocol, **bad))
 
     def test_later_failed_measurement_supersedes_old_package(self):
         from dozo.hardware.deployment.transfer import check_current_measurement

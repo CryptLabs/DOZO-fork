@@ -13,7 +13,22 @@ export async function checkTrainingReader(
       (url) => url.hash === "#training" && url.searchParams.get(key) === value,
     );
   await page.goto(address.href);
-  await page.getByRole("link", { name: "About training", exact: true }).focus();
+  const about = page.getByRole("link", { name: "About training", exact: true });
+  const viewport = page.viewportSize();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width, height:840});
+    assert.ok(await about.evaluate(link => {
+      const box = link.getBoundingClientRect();
+      const icon = link.querySelector("svg").getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(link.lastChild);
+      const text = range.getBoundingClientRect();
+      return icon.right <= text.left && icon.top >= box.top && icon.bottom <= box.bottom &&
+        text.top >= box.top && text.bottom <= box.bottom;
+    }), "About icon and text fit side by side at " + width + "px");
+  }
+  await page.setViewportSize(viewport);
+  await about.focus();
   await page.keyboard.press("Enter");
   await urlHas("view", "about");
   await page.goBack();
@@ -177,15 +192,15 @@ export async function checkTrainingReader(
     0,
   );
   await page.keyboard.press("Escape");
-  // On a phone the bottom bar's Training opens the overview; the other views are in the All pages menu.
-  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Training", exact: true }).click();
+  await page.getByRole("button", { name: "Menu", exact: true }).click();
+  await page.getByRole("dialog", { name: "All pages" }).getByRole("link", { name: "Training", exact: true }).click();
   await page.getByRole("heading", { level: 1, name: "Training" }).waitFor();
   const overview = new URL(page.url()).searchParams;
   assert.equal(overview.get("job"), parent);
   assert.equal(overview.get("compare"), comparison);
   assert.ok(!overview.has("group") && !overview.has("chart"));
   await page.setViewportSize({ width: 320, height: 740 });
-  await page.getByRole("button", {name: "Manage training runs", exact: true}).waitFor();
+  await page.getByRole("button", {name: "New training run", exact: true}).waitFor();
   await suite(sim.label).waitFor();
   assert.ok(await benchmarks.locator(".tc-path, .tc-caption, .to-suite-head .seg").evaluateAll(nodes =>
     nodes.length && nodes.every(el => el.scrollWidth <= el.clientWidth + 1)),
@@ -197,4 +212,33 @@ export async function checkTrainingReader(
     0,
   );
   await page.setViewportSize({ width: 1440, height: 900 });
+  // A run whose record is damaged is named in the notices and in Manage runs. It is not chosen as the primary run.
+  const damaged = { id: "vla-" + "f".repeat(32), state: "unreadable", label: "Unreadable record", kind: null, recipe: null, suite: null,
+    parent_id: null, created_at: null, updated_at: 200, has_checkpoint: false, cancel_requested: false, error: "Restore its job.json." };
+  let readable = false;
+  const catalog = (url) => url.pathname === "/api/training/vla";
+  const index = await page.evaluate(async () => (await fetch("/api/training/vla")).json());
+  await page.route(catalog, (route) =>
+    route.fulfill({ json: { ...index, operator:readable, runs: [...(readable ? index.runs : []), damaged] } }));
+  // Earlier parts of the whole flow leave numerical runs.
+  const numerical = (url) => url.pathname === "/api/training/jobs";
+  const jobs = await page.evaluate(async () => (await fetch("/api/training/jobs?view=registry")).json());
+  await page.route(numerical, (route) => readable ? route.continue() : route.fulfill({ json: { ...jobs, operator:false, jobs: [] } }));
+  await page.goto("about:blank");
+  await page.goto(address.href);
+  const notice = page.getByRole("region", { name: "Activity" }).getByText(/Restore its job\.json/);
+  await notice.waitFor();
+  await page.getByText("No training runs recorded", { exact: true }).waitFor();
+  const start = page.getByRole("button", {name:"New training run", exact:true});
+  assert.ok(await start.isDisabled());
+  assert.equal(await start.getAttribute("title"), "A workspace editor can start a run.");
+  assert.equal(await primary.count(), 0);
+  readable = true;
+  await page.goto("about:blank");
+  await page.goto(origin + "/workbench/?view=runs#training");
+  await page.getByRole("button", { name: /Unreadable record/ }).getByText("Unreadable", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /Unreadable record/ }).getAttribute("aria-pressed"), "false");
+  assert.ok(await page.getByRole("button", {name:/Unreadable record/}).isDisabled());
+  await page.unroute(catalog);
+  await page.unroute(numerical);
 }

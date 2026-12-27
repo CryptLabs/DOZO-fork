@@ -12,9 +12,11 @@ import tempfile
 import time
 
 try:
-    from .deploy_project import POLICY_PROFILE, RETIRED_POLICY_PROFILE, check_runtime_layout, maintenance, release_lock
+    from .deploy_project import (POLICY_PROFILE, RETIRED_POLICY_PROFILE, check_runtime_layout, edited_profiles, maintenance,
+                                 release_lock)
 except ImportError:
-    from deploy_project import POLICY_PROFILE, RETIRED_POLICY_PROFILE, check_runtime_layout, maintenance, release_lock
+    from deploy_project import (POLICY_PROFILE, RETIRED_POLICY_PROFILE, check_runtime_layout, edited_profiles, maintenance,
+                                release_lock)
 
 
 STATE = (
@@ -111,7 +113,7 @@ def unpublished(destination):
             shutil.rmtree(target)
 
 
-def verify(archive, expected=None):
+def read_manifest(archive, expected=None):
     if archive.is_symlink() or not (archive / "data").is_dir() or (archive / "data").is_symlink():
         raise ValueError("Expected a local backup directory with a data tree.")
     index = archive / "manifest.json"
@@ -125,6 +127,11 @@ def verify(archive, expected=None):
     roots = [safe_path(item) for item in manifest["roots"]]
     if len(set(roots)) != len(roots) or any(parent in roots for item in roots for parent in item.parents):
         raise ValueError("Backup roots must be distinct and disjoint.")
+    return manifest
+
+
+def verify(archive, expected=None):
+    manifest = read_manifest(archive, expected)
     actual = inventory(archive / "data", manifest["roots"])
     if actual != manifest["files"]:
         raise ValueError("Backup bytes, file modes or paths differ from the sealed inventory.")
@@ -136,7 +143,9 @@ def backup(root, destination, additional=(), *, locked=False):
     if destination.resolve().is_relative_to(root):
         raise ValueError("Choose a backup outside the installation directory.")
     check_runtime_layout(root)
-    requested = list(STATE) + list(additional)
+    receipt = root / "var/dozo/releases/simulation.json"
+    shipped = json.loads(receipt.read_bytes())["files"] if receipt.is_file() else {}
+    requested = [*STATE, *edited_profiles(root, shipped), *additional]
     names = []
     for name in sorted(set(requested)):
         path = root / safe_path(name)
@@ -206,12 +215,16 @@ def check_continuity(root, archive, managed, *, restored=None):
     return {"protected_entries": checked, "identity_tables": len(tables)}
 
 
-def restore(archive, destination, expected=None):
+def restore(archive, destination, expected=None, *, verified=False):
+    """Copy a backup to a new directory and compare the copy with the sealed inventory.
+
+    ``verified`` skips the first pass over an archive that the caller has just created and verified.
+    """
     start = time.time()
     archive = archive.resolve(strict=True)
     if destination.resolve().is_relative_to(archive):
         raise ValueError("Choose a restore destination outside the backup.")
-    manifest = verify(archive, expected)
+    manifest = (read_manifest if verified else verify)(archive, expected)
     with unpublished(destination.absolute()) as stage:
         copy_state(archive / "data", stage, manifest["roots"])
         if inventory(stage, manifest["roots"]) != manifest["files"]:

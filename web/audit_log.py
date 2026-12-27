@@ -47,10 +47,44 @@ LABELS = {
     "rename": "Renamed file",
     "purge": "Deleted file permanently",
     "publication_failed": "Publication failed",
+    "register_adapter": "Registered adapter",
+    "archive_adapter": "Archived adapter",
+    "restore_adapter": "Restored adapter",
+    "delete_adapter": "Deleted adapter",
+    "install_workspace_wheel": "Installed workspace wheel",
+    "remove_workspace_wheel": "Removed workspace wheel",
+    "hub_import": "Started Hugging Face import",
+    "hub_cancel": "Cancelled Hugging Face import",
+    "hub_delete": "Removed Hugging Face import",
+    "assistant_plan_access": "Changed assistant plan access",
+    "compute_create_join": "Created machine join code",
+    "compute_join": "Joined machine",
+    "compute_update": "Changed machine",
+    "compute_pause": "Paused or resumed machine",
+    "compute_hold": "Held or released new jobs",
+    "compute_remove": "Removed machine",
+    "compute_settings": "Changed Compute placement rules",
+    "workcell_device_admission": "Changed device participation",
+    "bind_site_inventory": "Registered the site hardware inventory",
+    "hardware_save_device": "Saved hardware device",
+    "hardware_remove_device": "Removed hardware device",
+    "hardware_save_model": "Saved hardware model",
+    "hardware_remove_model": "Removed hardware model",
+    "hardware_package_upload": "Uploaded hardware package",
+    "hardware_library_save_entry": "Saved hardware library entry",
+    "hardware_library_remove_entry": "Removed hardware library entry",
+    "hardware_library_link_source": "Linked hardware source",
+    "hardware_library_remove_source": "Removed hardware source",
+    "hardware_library_import": "Imported hardware package",
+    "wrist_prepare_request": "Prepared supervised wrist test",
+    "wrist_cancel_request": "Cancelled supervised wrist test",
 }
 ACCOUNT_TARGETS = ("create_account", "update_account", "delete_account", "revoke_sessions", "change_password",
                    "set_password", "bootstrap", "provision_admin", "local_reset_mfa", "admin_reset_mfa")
 WORKSPACE_TARGETS = ("create_workspace", "rename_workspace", "delete_workspace")
+# The target of these actions starts with "<workspace>/".
+IN_WORKSPACE = ("grant_workspace", "register_adapter", "archive_adapter", "restore_adapter", "delete_adapter",
+                "install_workspace_wheel", "remove_workspace_wheel")
 CURSOR = re.compile(r"(\d+(?:\.\d+)?)\|([ar])\|(\d+)\Z")
 
 
@@ -98,8 +132,8 @@ def _where(source, q):
             values += [account, *ACCOUNT_TARGETS, account, account, account]
         if workspace:
             sql.append(f"""((action IN ({",".join("?" * len(WORKSPACE_TARGETS))}) AND target=?)
-                OR (action='grant_workspace' AND substr(target,1,length(?)+1)=?||'/'))""")
-            values += [*WORKSPACE_TARGETS, workspace, workspace, workspace]
+                OR (action IN ({",".join("?" * len(IN_WORKSPACE))}) AND substr(target,1,length(?)+1)=?||'/'))""")
+            values += [*WORKSPACE_TARGETS, workspace, *IN_WORKSPACE, workspace, workspace]
     else:
         if account:
             sql.append("actor=?")
@@ -144,7 +178,7 @@ class Names:
     def account_event(self, row):
         action, target = row["action"], row["target"]
         parts = target.split("/")
-        workspace = None
+        workspace = parts[0] if action in IN_WORKSPACE else None
         if action == "grant_workspace" and len(parts) == 4:
             workspace, typ, subject, role = parts
             who = subject + (" (team)" if typ == "team" else "")
@@ -207,7 +241,7 @@ def page(catalog_file, q, size):
 
 def export(catalog_file, q):
     """CSV of every matching event. A cell a spreadsheet would read as a formula is quoted as text."""
-    # ponytail: the whole filtered log is built in memory; stream the response if logs reach millions of rows.
+    # The whole filtered log is built in memory; stream the response if logs reach millions of rows.
     text = lambda v: "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
     merged, connections = _streams(catalog_file, q)
     out = io.StringIO()

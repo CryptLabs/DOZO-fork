@@ -1,6 +1,6 @@
 # 评测机器人策略检查点
 
-打开 **Training → Manage runs**，选中已完成的 OpenVLA 微调，点击 **Run benchmark** 并选择套件。系统加载这次训练运行保存的基础模型、LoRA 适配器和归一化参数。每次评测生成独立编号，保留之前的成绩、轨迹和回放。
+打开 **Data & training → Manage runs**，选中已完成的 OpenVLA 微调，点击 **Run benchmark** 并选择套件。系统加载这次训练运行保存的基础模型、LoRA 适配器和归一化参数。每次评测生成独立编号，保留之前的成绩、轨迹和回放。
 
 原生 LIBERO 运行期间，**Task benchmarks** 面板在 **Live simulator camera** 中显示本次评测的 RGB 观测，同时显示任务、初始状态和步数。画面按 `progress_interval_steps` 采样，冒烟配置为每五条动作更新一次。结束后画面切换为 **Episode replay**，可以通过 **Recorded episode** 选择回合并拖动播放进度。离线动作评测使用已录制的示范帧。
 
@@ -68,7 +68,7 @@ out=$(mktemp -d)
 
 ## π0.5 留出轨迹的连续动作评测
 
-在 **Model arena → Lab · ours** 点击 **Run benchmark**，选择 π0.5 检查点和 **π0.5 · LIBERO held-out continuous actions**。**Training → Manage runs** 提供同一入口。工作区编辑者可选择一张 GPU 提交。OpenPI 公布的推理显存要求是大于 8 GB，平台按此下界检查所选卡。该套件已在一张 24 GiB RTX 3090 上验证，JAX 默认预留显存的 80%。在 Simulation Computer 上，评测使用父检查点固定的训练环境、代码版本和分词器。
+在 **Model arena → Lab · ours** 点击 **Run benchmark**，选择 π0.5 检查点和 **π0.5 · LIBERO held-out continuous actions**。**Data & training → Manage runs** 提供同一入口。工作区编辑者可选择一张 GPU 提交。OpenPI 公布的推理显存要求是大于 8 GB，平台按此下界检查所选卡。该套件已在一张 24 GiB RTX 3090 上验证，JAX 默认预留显存的 80%。在 Simulation Computer 上，评测使用父检查点固定的训练环境、代码版本和分词器。
 
 当前协议仅接收通过 DOZO 官方第 0 条示范子集微调的 π0.5 检查点。评测使用另一条 284 帧的官方示范，从第 1 条轨迹取第 0、141、283 帧。输入包括两张 RGB 图像、八维状态和任务指令。模型每次产生形状为 `[10,7]` 的动作序列，取第一个命令和该帧标注比较。平移与旋转 RMSE 均使用 LIBERO 控制器的原生坐标单位，越小表示误差越小。夹爪指标表示开闭符号一致的帧比例。单条留出轨迹测量本地模仿误差。闭环任务成功率及发布方预训练数据覆盖情况需要独立验证。
 

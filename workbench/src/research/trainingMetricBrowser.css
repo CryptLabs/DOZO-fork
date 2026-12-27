@@ -10,8 +10,8 @@
   padding: 18px 20px 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  font: 13px/18px var(--mono);
+  gap: var(--space-3);
+  font: var(--fs-13)/18px var(--mono);
   color: var(--text);
 }
 /* Bare: no card chrome, for a chart inside a dialog or the expanded view. */
@@ -25,24 +25,24 @@
   container-type: inline-size;
   display: flex;
   align-items: flex-start;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   flex-wrap: wrap;
   min-width: 0;
 }
 /* Metric name at the 16 px section size, with the path or caption stacked beneath it. */
 .tc-title {
-  font: 600 16px/20px var(--sans);
+  font: 600 var(--fs-16)/20px var(--sans);
   overflow-wrap: anywhere;
   flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
 }
 /* The group/key path: 12 px mono on one line, cut with an ellipsis. */
 .tc-path {
   margin: 0;
-  font: 12px/18px var(--mono);
+  font: var(--fs-12)/18px var(--mono);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -52,7 +52,7 @@
 }
 /* Unit or description line: muted text face on one line. */
 .tc-caption {
-  font: 12px/18px var(--sans);
+  font: var(--fs-12)/18px var(--sans);
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -64,7 +64,7 @@
   justify-content: flex-start;
   align-self: flex-start;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   max-width: 100%;
   padding: 0;
   color: var(--text);
@@ -101,7 +101,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 2px;
+  gap: var(--space-05);
 }
 /* A named legend (several traces with names) moves the readings to a full-width grid row under the header. */
 .tc-values.tc-legend {
@@ -109,7 +109,7 @@
   flex: 1 1 100%;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(218px, 100%), 1fr));
-  gap: 4px 18px;
+  gap: var(--space-1) var(--space-4);
 }
 .tc-legend .tc-value {
   min-width: 0;
@@ -133,7 +133,7 @@
 .tc-x {
   max-width: 100%;
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--faint);
 }
 .tc-head > .tc-x {
@@ -158,23 +158,23 @@
     flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 12px;
+    gap: var(--space-1) var(--space-3);
   }
 }
 /* One reading per trace. It is a toggle button: pressed shows the trace, unpressed strikes it through and dims its mark. */
 .tc-value {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   padding: 0;
-  font: 500 13px/18px var(--mono);
+  font: 500 var(--fs-13)/18px var(--mono);
   color: var(--text);
   max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
 }
 .tc-value .tc-faint {
-  font: 400 11px/16px var(--mono);
+  font: 400 var(--fs-11)/16px var(--mono);
 }
 .tc-value:hover .tc-name,
 .tc-value:focus-visible .tc-name {
@@ -200,13 +200,13 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
   cursor: crosshair;
 }
 /* Notes under a chart, and the empty note that takes the plot's place, in 12 px faint text. */
-.tc-empty,
+.empty-note.centered,
 .tc-note {
   margin: 0;
-  font: 12px/16px var(--sans);
+  font: var(--fs-12)/16px var(--sans);
   color: var(--faint);
 }
-.tc-empty {
+.empty-note.centered {
   padding: 28px 0;
   text-align: center;
 }
@@ -217,7 +217,7 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px 16px;
+  gap: var(--space-2) var(--space-4);
 }
 .tm-controls .seg > button:disabled {
   color: var(--disabled);
@@ -226,30 +226,30 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
 .tm-smoothing {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--fs-13);
   color: var(--muted);
 }
 .tm-smoothing input {
   width: 120px;
-  accent-color: var(--accent);
+
 }
 .tm-smoothing output {
   min-width: 32px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--text);
 }
 /* Run color key: a dot and the run label, truncated at 260 px. */
 .tm-key {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
-  font-size: 13px;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--fs-13);
 }
 .tm-key > span {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .tm-key .mono {
@@ -263,20 +263,20 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
 .tm-browser {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--space-5);
 }
 .tm-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 16px;
+  gap: var(--space-3) var(--space-4);
 }
 .tm-search {
   flex: 1 1 280px;
   max-width: 420px;
 }
 .tm-regex {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--faint);
 }
 /* Tree and main column side by side; the main column takes nearly all the free width (flex-grow 999) and the
@@ -284,7 +284,7 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
 .tm-layout {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: var(--space-4);
   align-items: flex-start;
 }
 /* The group tree stays in view while the chart grid scrolls. */
@@ -294,9 +294,9 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
   padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--space-05);
   position: sticky;
-  top: 16px;
+  top: calc(var(--sticky-top) + 16px);
 }
 /* Tree rows: a fold button and a group button with its count, then indented metric leaves. Hover tints with
    --rule-soft; the current group or chart takes --accent-dim. */
@@ -309,11 +309,11 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
 .tm-fold {
   height: 34px;
   border-radius: var(--radius-inner);
-  font: 13px var(--mono);
+  font: var(--fs-13) var(--mono);
   color: var(--muted);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   text-align: left;
 }
 .tm-node-row .tm-node { flex: 1 1 0; }
@@ -339,7 +339,7 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
   color: var(--faint);
 }
 .tm-node small {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--faint);
 }
 .tm-leaf {
@@ -360,17 +360,17 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
 }
 .tm-heading {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
 }
 .tm-heading h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--fs-16);
   line-height: 24px;
   font-weight: 500;
 }
@@ -378,32 +378,32 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
 .tm-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
-  gap: 18px;
+  gap: var(--space-4);
 }
 /* The expanded chart: heading with description and link actions, the chart, then the per-run statistics table. */
 .tm-expanded {
   padding: 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-3);
   min-width: 0;
 }
 .tm-expanded-head {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
 }
 .tm-expanded-title {
   flex: 1 1 320px;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .tm-expanded-title h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--fs-14);
   font-weight: 500;
 }
 /* Statistics table: monospace values on compact 38 px rows. */
@@ -425,13 +425,13 @@ button.tc-value[aria-pressed="false"] :is(.dot, .tc-swatch) {
   border-style: dashed;
 }
 /* Phone: tighter cards and grid, the tree in normal flow at full width, and a shorter smoothing slider. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .tc-card:not(.bare) {
     padding: 14px;
-    gap: 10px;
+    gap: var(--space-2);
   }
   .tm-grid {
-    gap: 12px;
+    gap: var(--space-3);
   }
   .tm-tree {
     position: static;

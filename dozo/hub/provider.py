@@ -16,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
-from dozo.scenes.assets import relative
+from dozo.core.records import relative
 
 
 # A full, lowercase 40-character Git commit ID. Only such a revision is immutable; a branch or
@@ -134,7 +134,7 @@ def permitted(name, allowed):
     """Whether a repository path may be imported.
 
     Args:
-        name: A relative POSIX path already checked by ``dozo.scenes.assets.relative``.
+        name: A repository path. The answer says nothing about whether the path is safe to store.
         allowed: Lowercase file suffixes, including the dot, such as ``.safetensors``.
 
     Returns:
@@ -167,7 +167,8 @@ def plan(record, requested, limits):
     Raises:
         ValueError: The metadata is too large or malformed, the commit does not match a pinned
             revision, a file identity is invalid, the selection exceeds the size or count
-            limit, or a selected file is missing at the revision.
+            limit, a file to import has a name DOZO cannot store (the message gives the name), or
+            a selected file is missing at the revision.
         KeyError: The metadata lacks an expected field. The worker reports it as a generic
             transfer failure.
     """
@@ -188,9 +189,17 @@ def plan(record, requested, limits):
     allowed, selected = set(limits["file_suffixes"]), set(requested)
     files, total = {}, 0
     for row in metadata["siblings"]:
-        name = relative(row["rfilename"])
-        if (selected and name not in selected) or not permitted(name, allowed):
+        name = row["rfilename"]
+        if isinstance(name, str) and ((selected and name not in selected) or not permitted(name, allowed)):
             continue
+        # Only a file that would be imported needs a name that is safe to store.
+        try:
+            relative(name)
+        except ValueError:
+            raise ValueError(
+                f"The repository has a file whose name can't be imported: {str(name)[:200]!r}. "
+                "Enter the files you need in File paths."
+            ) from None
         # LFS files are identified by the SHA-256 of their content, ordinary files by their Git blob ID.
         lfs = row.get("lfs")
         oid = lfs["sha256"] if lfs else row["blobId"]
@@ -212,6 +221,29 @@ def plan(record, requested, limits):
     if not files or (selected and selected != files.keys()):
         raise ValueError("One or more selected files are unavailable at this revision.")
     return commit, files
+
+
+def resume_file(path, name, spec, progress):
+    """Verify a completed file against the current publisher plan before reusing it."""
+    if not path.exists() and not path.is_symlink():
+        return None
+    size, expected = spec
+    stat = path.lstat()
+    if not path.is_symlink() and path.is_file() and stat.st_nlink == 1 and stat.st_size == size:
+        sha = hashlib.sha256()
+        git = hashlib.sha1(f"blob {size}\0".encode()) if len(expected) == 40 else None
+        count = 0
+        with path.open("rb") as stream:
+            while block := stream.read(1024 * 1024):
+                sha.update(block)
+                if git:
+                    git.update(block)
+                count += len(block)
+                progress(count)
+        if count == size and (git or sha).hexdigest() == expected:
+            return {"path": name, "size": size, "sha256": sha.hexdigest()}
+    path.unlink()
+    return None
 
 
 def download_file(record, name, spec, destination, timeout, progress):

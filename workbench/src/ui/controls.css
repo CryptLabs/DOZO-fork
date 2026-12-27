@@ -2,7 +2,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
   max-width: 100%;
   height: var(--control-md);
@@ -29,9 +29,9 @@
 .dozo-select:disabled { color: var(--disabled); }
 .dozo-select[data-state="open"] .dozo-select-arrow { transform: rotate(180deg); color: var(--accent); }
 .dozo-select[data-state="open"] { border-color: var(--accent); }
-.dozo-select-menu, .dozo-suggestions {
+.dozo-select-menu {
   box-sizing: border-box;
-  z-index: 100;
+  z-index: var(--z-popover);
   min-width: min(var(--radix-select-trigger-width), calc(100vw - 16px));
   max-width: calc(100vw - 16px);
   color: var(--text);
@@ -64,7 +64,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: var(--space-3);
   min-height: 32px;
   padding: 6px 8px;
   border-radius: var(--radius-inner);
@@ -78,30 +78,35 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  --media-primary-color: #fff;
-  --media-control-background: rgb(17 20 26 / .85);
-  --media-control-hover-background: rgb(50 54 65 / .98);
+  --media-primary-color: var(--media-paper);
+  --media-control-background: var(--media-overlay);
+  --media-control-hover-background: var(--media-overlay-hover);
   --media-range-track-height: 3px;
   --media-control-padding: 6px;
   --media-font-family: var(--sans);
-  background: #111;
+  background: var(--media-frame);
 }
 .dozo-player video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .dozo-player media-control-bar { width: 100%; }
 .dozo-player media-time-range { flex: 1; min-width: 35px; }
-.dozo-suggest-input { display: block; position: relative; min-width: 0; }
-.dozo-suggest-input > input { width: 100%; }
-.dozo-suggestions {
-  display: block;
-  position: absolute;
-  left: 0;
-  top: calc(100% + 3px);
-  min-width: 100%;
-  padding: 3px;
-  max-height: 200px;
-  overflow: auto;
-}
-.dozo-suggestions[hidden] { display: none; }
 @media (pointer: coarse) {
-  .dozo-select-menu[data-size] .dozo-select-item, .dozo-suggestions .dozo-select-item { min-height: 44px; }
+  .dozo-select-menu[data-size] .dozo-select-item { min-height: 44px; }
+}
+
+/* An on/off switch: a button with role="switch" and aria-checked, so its state is announced and not only drawn.
+   A 36px track with a 16px knob inside a 32px-tall hit area; on, the track takes the accent and the knob moves right.
+   Also used by Hardware status (monitor toggles) and the Notifications page (quiet hours, browser notices). */
+.switch { width:36px; height:var(--control-md); padding:0; flex:none; border-radius:var(--radius-inner); }
+.switch span { display:flex; width:36px; padding:2px; border-radius:999px; background:var(--stroke); }
+.switch span::after { content:""; width:16px; height:16px; border-radius:50%; background:var(--muted); }
+.switch[aria-checked=true] span { justify-content:flex-end; background:var(--accent); }
+.switch[aria-checked=true] span::after { background:var(--on-primary); }
+.switch:disabled { opacity: .5; cursor: default; }
+@media (pointer: coarse) {
+  .switch { width:40px; height:40px; }
+}
+@media (forced-colors: active) {
+  .switch span { outline: 1px solid ButtonText; }
+  .switch span::after { forced-color-adjust: none; background: ButtonText; }
+  .switch[aria-checked=true] span::after { background: Highlight; }
 }

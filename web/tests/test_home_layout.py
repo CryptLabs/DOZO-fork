@@ -54,6 +54,7 @@ class HomeLayoutTest(unittest.TestCase):
         from unittest.mock import patch
         # The decoder's recursion threshold depends on the Python build and thread stack.
         with patch("json_request.json") as decoder:
+            decoder.JSONDecodeError = json.JSONDecodeError
             decoder.loads.side_effect = RecursionError
             status, result = self.post("viewer", {"layout": None, "revision": 0})
         self.assertEqual(status, 400)

@@ -4,7 +4,8 @@
 /* Page frame: 16 px between sections, the Suite segmented control at its natural width, tool rows that wrap and
    the shared 20 px panel inset. .muted and .ev-link are the quiet text and link of task details. */
 .ev-page {
-  gap: 16px;
+  container: evaluation / inline-size;
+  gap: var(--space-4);
 }
 .ev-page > .seg {
   align-self: flex-start;
@@ -13,7 +14,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .ev-pad {
   padding: 0 20px 20px;
@@ -29,18 +30,18 @@
   color: var(--muted);
 }
 .ev-link {
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--muted);
   text-decoration: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .ev-link:hover {
   color: var(--text);
 }
 
-/* Summary cards: four equal columns between hairline rules (--rule), two columns below 1160 px. The value is
+/* Summary cards: four equal columns between hairline rules (--rule), two columns below 944 px of content width. The value is
    24 px (--fs-24) with tabular numerals so values line up as they update. .accent marks a suite that is
    evaluating now. */
 .ev-stats {
@@ -48,14 +49,14 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border-block: 1px solid var(--rule);
   padding-block: 16px;
-  row-gap: 20px;
+  row-gap: var(--space-5);
 }
 .ev-stat {
   padding-inline: 18px;
   overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .ev-stat:first-child {
@@ -64,7 +65,7 @@
 .ev-stat + .ev-stat {
   border-left: 1px solid var(--rule);
 }
-@media (max-width: 1159px) {
+@container evaluation (width < 944px) {
   .ev-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ev-stat:nth-child(odd) { border-left: 0; padding-left: 0; }
   .ev-stat:nth-child(even) { padding-right: 0; }
@@ -77,17 +78,17 @@
   color: var(--faint);
 }
 .ev-stat-title {
-  font-size: 16px;
+  font-size: var(--fs-16);
   line-height: 24px;
   font-weight: 600;
   padding: 6px 0;
 }
 .ev-stat-sub {
-  font: 400 12px/16px var(--sans);
+  font: 400 var(--fs-12)/16px var(--sans);
   color: var(--muted);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   flex-wrap: wrap;
 }
 .ev-stat-sub.accent {
@@ -99,12 +100,12 @@
 .ev-scale {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .ev-swatch {
   width: 22px;
   height: 12px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 .ev-matrix-panel > .card-head {
   padding: 4px 0 14px;
@@ -122,7 +123,7 @@
 .ev-matrix th {
   font-weight: 500;
   text-align: left;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .ev-matrix thead th {
@@ -136,7 +137,7 @@
 .ev-matrix .ev-rowhead {
   position: sticky;
   left: 0;
-  z-index: 1;
+  z-index: var(--z-raised);
   background: var(--bg);
   box-shadow: 1px 0 var(--rule);
 }
@@ -173,7 +174,7 @@
   display: flex;
   flex-direction: column;
   padding-left: 10px;
-  gap: 1px;
+  gap: var(--space-05);
 }
 .ev-rowname > * {
   white-space: nowrap;
@@ -181,17 +182,17 @@
   text-overflow: ellipsis;
 }
 .ev-checkpoint-name {
-  font-size: 14px;
+  font-size: var(--fs-14);
   font-weight: 600;
   color: var(--text);
 }
 /* Phone: names wrap instead of truncating, so a narrow row header still shows the whole checkpoint name. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .ev-matrix .ev-rowhead { padding-inline: 6px; }
   .ev-rowname > * { white-space: normal; overflow-wrap: anywhere; }
-  .ev-checkpoint-name { font-size: 13px; }
+  .ev-checkpoint-name { font-size: var(--fs-13); }
 }
-.ev-rowname .label {
+.ev-rowname .ev-row-detail {
   font-weight: 400;
 }
 /* Task column headers are buttons (T-number over the task name); the selected task's number takes the accent. */
@@ -199,7 +200,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-05);
   line-height: 16px;
   text-align: center;
   padding: 0;
@@ -209,7 +210,7 @@ button.ev-colhead:hover,
 .ev-colhead[aria-pressed="true"] {
   color: var(--text);
 }
-.ev-colhead[aria-pressed="true"] .label {
+.ev-colhead[aria-pressed="true"] .ev-task-no {
   color: var(--accent);
 }
 /* A cell fills its column at a 44 px touch height. Hover outlines it; the selected task's cells carry an accent
@@ -218,7 +219,7 @@ button.ev-colhead:hover,
   width: 100%;
   min-height: 44px;
   border-radius: var(--radius-inner);
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
   border: 1px solid transparent;
   overflow-wrap: anywhere;
@@ -277,7 +278,7 @@ button.ev-colhead:hover,
 /* The All tasks column: right-aligned monospace numbers in a cell shaded like the task cells. */
 .ev-matrix tbody .ev-avg {
   padding-right: 14px;
-  font: 500 13px/20px var(--mono);
+  font: 500 var(--fs-13)/20px var(--mono);
   overflow-wrap: anywhere;
   text-align: right;
 }
@@ -290,12 +291,12 @@ button.ev-colhead:hover,
 .ev-checklist {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .ev-checklist label {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   min-height: 36px;
   color: var(--text);
   cursor: pointer;
@@ -307,18 +308,18 @@ button.ev-colhead:hover,
   padding: 16px 20px 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-3);
 }
 .ev-detail-head {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
 }
 .ev-desc {
   margin: -8px 0 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 /* Numeric columns keep their headers in the text face; the values themselves are monospace. */
 .ev-metric-table th.num,
@@ -339,16 +340,16 @@ button.ev-colhead:hover,
 .ev-trials {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .ev-trial-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .ev-trial-name {
   flex: 0 0 160px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -358,7 +359,7 @@ button.ev-colhead:hover,
   flex: 1 1 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(16px, 1fr));
-  gap: 3px;
+  gap: var(--space-05);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -368,7 +369,7 @@ button.ev-colhead:hover,
   display: inline-block;
   height: 18px;
   min-width: 10px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   border: 1px solid var(--accent);
   background: var(--accent-dim);
 }
@@ -387,23 +388,23 @@ button.ev-colhead:hover,
 .ev-trial-sum {
   flex: 0 0 48px;
   text-align: right;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .ev-trial-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: var(--space-4);
 }
 .ev-trial-legend span {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .ev-trial-legend .ev-trial {
   width: 10px;
   height: 10px;
   min-width: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 
 /* Compare: selected-checkpoint chips in the header (32 px, the standard button height), and the summary as a size
@@ -412,16 +413,12 @@ button.ev-colhead:hover,
   height: 32px;
   padding: 0 4px 0 10px;
   border: 1px solid var(--stroke);
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   background: var(--surface);
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-.ev-chip .icon-btn {
-  width: 24px;
-  height: 24px;
+  gap: var(--space-2);
+  font-size: var(--fs-13);
 }
 .ev-compare-summary {
   container-type: inline-size;
@@ -434,7 +431,7 @@ button.ev-colhead:hover,
 .ev-source,
 .ev-protocol {
   display: block;
-  font: 400 12px/17px var(--sans);
+  font: 400 var(--fs-12)/17px var(--sans);
   overflow-wrap: anywhere;
 }
 .ev-source {
@@ -455,7 +452,7 @@ button.ev-colhead:hover,
   overflow-wrap: anywhere;
   display: grid;
   grid-template-columns: minmax(170px, 1.2fr) repeat(var(--n), minmax(120px, 1fr));
-  gap: 14px;
+  gap: var(--space-3);
   align-items: start;
   padding: 9px 20px;
   border-top: 1px solid var(--rule-soft);
@@ -465,7 +462,7 @@ button.ev-colhead:hover,
   padding: 14px 20px;
 }
 .ev-grid .val {
-  font: 400 14px/20px var(--mono);
+  font: 400 var(--fs-14)/20px var(--mono);
   color: var(--muted);
 }
 .ev-grid .val.best {
@@ -473,21 +470,21 @@ button.ev-colhead:hover,
   font-weight: 600;
 }
 .ev-grid .delta {
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding-left: 8px;
 }
 /* Column headers: the checkpoint name with its series dot over its state and sample count. */
 .ev-head-cell {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
   min-width: 0;
 }
 .ev-head-cell > span:first-child {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font: 400 13px/18px var(--mono);
+  gap: var(--space-2);
+  font: 400 var(--fs-13)/18px var(--mono);
 }
 /* A summary narrower than 680 px puts each row label on its own line above the values, which then need the short
    checkpoint ID to say whose value they are. */
@@ -499,7 +496,7 @@ button.ev-colhead:hover,
   .ev-grid:first-child {
     grid-template-columns: repeat(var(--n), minmax(0, 1fr));
     padding: 12px;
-    gap: 8px;
+    gap: var(--space-2);
   }
   .ev-grid > :first-child {
     grid-column: 1 / -1;
@@ -507,11 +504,11 @@ button.ev-colhead:hover,
     flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
-    gap: 4px;
+    gap: var(--space-1);
   }
   .ev-short-id {
     display: block;
-    font: 400 12px/16px var(--mono);
+    font: 400 var(--fs-12)/16px var(--mono);
     color: var(--muted);
   }
 }
@@ -525,11 +522,11 @@ button.ev-colhead:hover,
 .ev-bar-label {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--space-05);
   padding: 0 6px;
   text-align: center;
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 14px;
   color: var(--muted);
 }
@@ -537,7 +534,7 @@ button.ev-colhead:hover,
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 2px 8px;
+  gap: var(--space-05) var(--space-2);
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
@@ -545,7 +542,7 @@ button.ev-colhead:hover,
 .ev-split {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
-  gap: 12px;
+  gap: var(--space-3);
   align-items: start;
 }
 /* Configuration diff rows use the same --n columns as the summary; a changed setting is tinted with --accent-soft
@@ -553,10 +550,10 @@ button.ev-colhead:hover,
 .ev-diff-row {
   display: grid;
   grid-template-columns: minmax(120px, 1.1fr) repeat(var(--n), minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--space-3);
   padding: 9px 20px;
   border-top: 1px solid var(--rule-soft);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .ev-diff-row.changed {
   background: var(--accent-soft);
@@ -575,18 +572,18 @@ button.ev-colhead:hover,
 .ev-replays {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 10px;
+  gap: var(--space-2);
 }
 .ev-replay {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .ev-replay-frame {
   position: relative;
   aspect-ratio: 4 / 3;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   border: 1px solid var(--rule);
   background: repeating-linear-gradient(135deg, var(--surface-raised) 0 10px, var(--surface) 10px 20px);
   overflow: hidden;
@@ -594,7 +591,7 @@ button.ev-colhead:hover,
   align-items: center;
   justify-content: center;
   color: var(--faint);
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-align: center;
   padding: 8px;
 }
@@ -610,14 +607,14 @@ button.ev-colhead:hover,
   position: absolute;
   left: 6px;
   top: 6px;
-  z-index: 1;
-  font: 400 11px/18px var(--mono);
+  z-index: var(--z-raised);
+  font: 400 var(--fs-11)/18px var(--mono);
   padding: 0 7px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--bg) 80%, transparent);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
 }
 .ev-pill.success {
   color: var(--success);
@@ -630,7 +627,7 @@ button.ev-colhead:hover,
 .ev-scrub {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .ev-scrub input {
   flex: 1 1 0;
@@ -652,7 +649,7 @@ button.ev-colhead:hover,
   width: max-content;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .ev-tree {
   display: flex;
@@ -661,7 +658,7 @@ button.ev-colhead:hover,
 .ev-tree-children {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .ev-edge {
   display: flex;
@@ -689,7 +686,7 @@ button.ev-colhead:hover,
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .ev-node[aria-current="true"] {
@@ -702,7 +699,7 @@ button.ev-colhead:hover,
   white-space: nowrap;
 }
 .ev-node .score {
-  font: 400 16px/24px var(--mono);
+  font: 400 var(--fs-16)/24px var(--mono);
 }
 /* The table's name cell: the checkpoint link, its tags or kind, the reason it cannot be compared, and the
    dynamics actions (View in Training, Test predictions) as accent text buttons. */
@@ -715,7 +712,7 @@ button.ev-colhead:hover,
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0 14px;
+  gap: 0 var(--space-4);
 }
 .ck-actions a {
   display: inline-flex;
@@ -739,7 +736,7 @@ button.ev-colhead:hover,
   overflow-wrap: anywhere;
 }
 .ck-name > .text-btn {
-  font-size: 14px;
+  font-size: var(--fs-14);
   text-align: left;
 }
 .ck-name .text-btn:hover {
@@ -748,68 +745,28 @@ button.ev-colhead:hover,
 .ck-name .ck-actions .text-btn {
   color: var(--accent);
   font-weight: 500;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .ck-name .ck-actions .text-btn:hover {
   text-decoration: underline;
 }
-.ck-performance .label {
+.ck-performance > div {
   margin-top: 2px;
 }
-/* .ev-two, .ev-meter and .ev-actions: a truncated two-line cell, a progress meter with its value and a row of
-   outlined icon buttons. No page markup references these classes. */
-.ev-two {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.ev-two > span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ev-meter {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.ev-meter .progress {
-  flex: 1 1 0;
-}
-.ev-meter .mono {
-  flex: 0 0 52px;
-  text-align: right;
-}
-.ev-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
-.ev-actions .icon-btn {
-  width: 32px;
-  height: 32px;
-  border: 1px solid var(--rule);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.ev-actions .icon-btn[aria-disabled="true"] {
-  opacity: 0.4;
-  pointer-events: none;
-}
+
 /* Pagination under the checkpoint table: the range, then Previous and Next. */
 .ev-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 12px 20px;
   border-top: 1px solid var(--rule);
 }
 
 /* Phone: header tools take the full width and the Suite control drops below them; the search field takes its own
    toolbar row. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .ev-page .page-tools {
     flex: 1 1 100%;
     min-width: 0;
@@ -830,25 +787,23 @@ button.ev-colhead:hover,
 }
 
 /* Checkpoints and a checkpoint's page: the filter toolbar, the Manage dialog's fields, file rows, the measurement
-   grid, the lineage disclosure and the permanent-deletion box outlined in --danger. .ck-benchmark is not
-   referenced by any page markup. */
-.ck-toolbar, .ck-fields, .ck-file { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+   grid, the lineage disclosure and the permanent-deletion box outlined in --danger. */
+.ck-toolbar, .ck-fields, .ck-file { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 .ck-toolbar { padding-bottom: 16px; }
 .ck-toolbar .dozo-select { max-width: 220px; }
-.ck-fields { gap: 18px; }
+.ck-fields { gap: var(--space-4); }
 .ck-fields .field { flex: 1 1 220px; }
 .ck-file { justify-content: space-between; padding: 5px 0; }
-.ck-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(132px,1fr)); gap: 10px; }
-.ck-metrics dt { color: var(--muted); font-size: 12px; }
+.ck-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(132px,1fr)); gap: var(--space-2); }
+.ck-metrics dt { color: var(--muted); font-size: var(--fs-12); }
 .ck-metrics dd { margin: 3px 0; font-family: var(--mono); }
-.ck-benchmark { margin-top: 10px; padding: 10px; background: var(--surface-raised); }
 .ck-tree summary { cursor: pointer; margin-bottom: 8px; }
 .ck-purge { border: 1px solid var(--danger); border-radius: var(--radius-element); padding: 12px; }
 .ck-purge code { overflow-wrap: anywhere; }
 .ck-purge .ck-fields { margin-top: 10px; }
 
 /* Phone: filters wrap to fill each row and the lineage stacks vertically at full width. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .ck-toolbar .dozo-select { flex: 1 1 134px; max-width: 100%; }
   .ck-tree .ev-lineage { width: 100%; }
   .ck-tree .ev-tree { flex-direction: column; align-items: stretch; }
@@ -876,7 +831,7 @@ button.ev-colhead:hover,
   .ev-ck-table tbody tr[aria-selected] {
     display: grid;
     grid-template-columns: 24px minmax(0, 1fr) auto;
-    gap: 6px 10px;
+    gap: var(--space-1) var(--space-2);
     padding: 14px 16px;
   }
   .ev-ck-table tbody tr + tr { border-top: 1px solid var(--rule); }
@@ -888,34 +843,36 @@ button.ev-colhead:hover,
     background: transparent;
     overflow-wrap: anywhere;
   }
-  .ev-ck-table .ck-select input { width: 24px; height: 24px; margin: 0; }
+  .ev-ck-table .ck-select input { margin: 0; }
   .ev-ck-table .ck-name .text-btn {
     min-height: 32px;
     text-align: left;
     max-width: 100%;
   }
   .ev-ck-table .ck-manage { grid-area: 1 / 3; }
-  .ev-ck-table .ck-manage .btn { height: 36px; }
+  .ev-ck-table .ck-manage button { height: 36px; }
   .ev-ck-table [data-label],
   .ev-ck-table .ck-performance {
     grid-column: 1 / -1;
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 2px 8px;
+    gap: var(--space-05) var(--space-2);
   }
-  .ev-ck-table .ck-performance .mono { font-size: 16px; }
+  .ev-ck-table .ck-performance .mono { font-size: var(--fs-16); }
   .ev-ck-table [data-label]::before {
     content: attr(data-label);
     color: var(--muted);
-    font: 400 12px/16px var(--sans);
+    font: 400 var(--fs-12)/16px var(--sans);
   }
 }
 
 /* A checkbox that cannot be selected looks it, and its row says why. */
 .ck-select input:disabled { opacity: 0.35; cursor: not-allowed; }
 .ck-why { color: var(--faint); }
-.ev-ck-table td[data-label="Stored size"] .label { font-family: var(--sans); }
 /* A checkpoint's page: long origin names wrap, and the Latest chip sits apart from the suite name. */
 .ck-page .ev-stat-title { overflow-wrap: anywhere; }
 .ck-page .data-table .chip { margin-left: 8px; }
+
+.ev-tools .ev-suite-picker { width: min(210px, 100%); }
+.ev-lineage { min-width: max-content; }

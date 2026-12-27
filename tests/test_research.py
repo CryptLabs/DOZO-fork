@@ -1,6 +1,7 @@
 """Small CPU oracles for axis order, contact-free tools and deterministic control flow."""
 
 from copy import deepcopy
+from io import BytesIO
 import json
 import time
 import unittest
@@ -8,6 +9,7 @@ from unittest.mock import patch
 import numpy as np
 
 from dozo.robot_learning.policies.agentic_robotics.agentic_policy_base import run_agentic_policy_episode
+from dozo.robot_learning.policies.agentic_robotics.agentic_policy_base import agentic_policy_providers as providers
 from dozo.robot_learning.policies.agentic_robotics.agentic_policy_base.agentic_policy_example import PixelTask, TOOL, scripted
 from dozo.robot_learning.policies.agentic_robotics.agentic_policy_base.agentic_policy_providers import ToolAPI
 from dozo.robot_learning.policies.agentic_robotics.isaac_grasp import GraspEnvironment, SKILLS, skill_schemas
@@ -127,6 +129,62 @@ class ResearchContracts(unittest.TestCase):
             )
             self.assertEqual(messages[0]["content"][0]["text"], "demonstration")
             self.assertIn('"hit": false', messages[-1]["content"][0]["text"])
+
+    @patch.dict("os.environ", {"OPENAI_API_KEY": "fixture", "ANTHROPIC_API_KEY": "fixture"})
+    def test_provider_uses_current_episode_budget(self):
+        for provider, reply in [
+            ("openai", {"output": [{"type": "function_call", "name": "point", "arguments": "{}"}]}),
+            ("anthropic", {"content": [{"type": "tool_use", "name": "point", "input": {}}]}),
+        ]:
+            api = ToolAPI(provider, "fixture", "choose", [TOOL], timeout_s=12)
+            for turn, (remaining, limit) in enumerate([(0.75, 0.5), (20, 12), (None, 12)]):
+                with self.subTest(provider=provider, remaining=remaining):
+                    obs = PixelTask().observe()
+                    if remaining is not None:
+                        obs.state["remaining_wall_time_s"] = remaining
+                    response = BytesIO(json.dumps(reply).encode())
+                    with (
+                        patch.object(providers, "urlopen", return_value=response) as send,
+                        patch.object(providers, "monotonic", side_effect=[10, 10.25, 10.5]),
+                    ):
+                        api(obs, None, turn)
+                    send.assert_called_once()
+                    self.assertEqual(send.call_args.kwargs["timeout"], limit)
+
+            # A socket can keep receiving data past the episode deadline.
+            history = deepcopy(api.messages)
+            obs.state["remaining_wall_time_s"] = 1
+            with (
+                patch.object(providers, "urlopen", return_value=BytesIO(json.dumps(reply).encode())),
+                patch.object(providers, "monotonic", side_effect=[10, 10.25, 11]),
+                self.assertRaises(TimeoutError),
+            ):
+                api(obs, None, 3)
+            self.assertEqual(api.messages, history)
+
+    @patch.dict("os.environ", {"OPENAI_API_KEY": "fixture", "ANTHROPIC_API_KEY": "fixture"})
+    def test_provider_rejects_invalid_or_exhausted_budget_before_send(self):
+        for provider in ("openai", "anthropic"):
+            for limit in (0, -1, True, float("nan"), float("inf")):
+                with self.subTest(provider=provider, limit=limit), self.assertRaises(ValueError):
+                    ToolAPI(provider, "fixture", "choose", [TOOL], timeout_s=limit)
+            api = ToolAPI(provider, "fixture", "choose", [TOOL])
+            for remaining, error in (
+                (0, TimeoutError), (-1, TimeoutError), (0.1, TimeoutError),
+                (False, ValueError), ("10", ValueError), (None, ValueError),
+                (float("nan"), ValueError), (float("inf"), ValueError),
+            ):
+                with self.subTest(provider=provider, remaining=remaining):
+                    obs = PixelTask().observe()
+                    obs.state["remaining_wall_time_s"] = remaining
+                    with (
+                        patch.object(providers, "urlopen") as send,
+                        patch.object(providers, "monotonic", side_effect=[10, 10.25]),
+                        self.assertRaises(error),
+                    ):
+                        api(obs, None, 0)
+                    send.assert_not_called()
+                    self.assertEqual(api.messages, [])
 
     def test_calibrated_stereo(self):
         # Cameras at x=0 and x=0.1 observe point [0,0,1] at u=50 and u=40.

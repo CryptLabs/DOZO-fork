@@ -309,11 +309,25 @@ try {
     assert.deepEqual(bounds, { fits: true, visible: true }, `Publisher image at ${width}px`);
   }
   await page.setViewportSize({ width: 320, height: 568 });
+  await dialog.getByText("Open on a wider screen to edit.").waitFor();
+  assert.ok(await button("Download to library").isDisabled());
+  assert.equal(await button("Edit package details").count(), 0);
+  assert.equal(await button("Package details").count(), 0);
+  await page.setViewportSize({ width: 720, height: 568 });
   await button("Edit package details").click();
   assert.ok(await dialog.locator(".source-heading").evaluate(el =>
     document.activeElement === el && el.getBoundingClientRect().top >= el.closest(".dialog-body").getBoundingClientRect().top
       && el.closest(".dialog-body").scrollTop === 0), "Open at the start of the form after scrolling to a package");
   assert.equal(await displayName.inputValue(), "crate");
+  await displayName.fill("Draft crate");
+  await page.setViewportSize({width: 390, height: 844});
+  await dialog.getByText("Open on a wider screen to edit.").waitFor();
+  assert.equal(await button("Register source").count(), 0);
+  assert.ok(await button("Download to library").isDisabled());
+  await page.setViewportSize({width: 720, height: 568});
+  await displayName.waitFor();
+  assert.equal(await displayName.inputValue(), "Draft crate");
+  await displayName.fill("crate");
   await button("Browse dataset").click();
   await page.setViewportSize({ width: 1400, height: 900 });
   assert.equal(downloads, 0);

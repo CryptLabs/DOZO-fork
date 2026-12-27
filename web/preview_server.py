@@ -1,24 +1,28 @@
-"""Serve preview files and optional fixed simulation presets on the lab 3090."""
-from contextlib import ExitStack
+"""Serve the research gateway: sign-in, the workbench and the research APIs under ``--launch-root``.
+
+Without ``--launch-root`` it runs as the camera preview service, which redirects page requests to the
+research gateway and answers 404 to API requests.
+"""
 import argparse
-import fcntl
 import gzip
 import json
-import os
 import re
-import subprocess
-import sys
+import sqlite3
+import ssl
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
-from workbench_http import (PRIVATE_REVALIDATE, PUBLIC_GUIDE, VENDOR_MODEL, WorkbenchHTTPServer,
-                            is_document_navigation, send_http_error, wants_error_page)
+from workbench_http import (PRIVATE_REVALIDATE, PUBLIC_GUIDE, VENDOR_MODEL, BoundedHeaders, WorkbenchHTTPServer,
+                            copy_body, is_document_navigation, send_http_error, wants_error_page)
 import access_gateway
+import api_routes
+from session import research_can_edit
 from workbench_project import load_project
 
 load_project()
@@ -26,19 +30,13 @@ load_project()
 from dozo.core.service_logging import configure, http_log, request_id
 
 # Only fixed route families enter the service journal. Never copy user-supplied path segments.
-ROUTES = frozenset((
-    "admin", "auth", "compute", "data", "hardware", "home", "hub", "integrations", "notifications",
-    "ra", "research", "rsi", "runs", "scenes", "sim", "studies", "training", "workcell", "workspaces",
-))
-
-
 def request_route(path):
     path = path.partition("?")[0]
     if path in ("/api/sim/telemetry", "/api/studies/catalog", "/api/compute/state"):
         return path
     parts = path.split("/", 3)
     if len(parts) > 2 and parts[1] == "api":
-        return "/api/" + (parts[2] if parts[2] in ROUTES else "other")
+        return "/api/" + (parts[2] if parts[2] in access_gateway.RESEARCH_API_FAMILIES else "other")
     return "/" + parts[1] if len(parts) > 1 and parts[1] in ("workbench", "docs") else "/"
 
 HARDWARE_PACKAGE_MEDIA = re.compile(r"/api/hardware/library/(?:packages/[a-f0-9]{64}/files/.+|sources/[a-z0-9][a-z0-9-]{0,63}/image)\Z")
@@ -64,21 +62,11 @@ def json_encoding(header, size):
     return "identity" if identity_weight else None
 
 
-def publish_submission(logs, run):
-    """Keep each accepted run's chosen task even if its child never starts."""
-    from dozo.core.records import write_json
-    for path in (logs / (run['id'] + '.json'), logs / 'web-simulation.json'):
-        write_json(path, run)
-
-
-def arena_view_access(handler):
-    scope = getattr(handler, "resource_scope", None)
-    return {"operator": access_gateway.research_can_edit(handler),
-            "include": partial(scope.visible, "vla") if scope else None}
-
-
-class RequestTrace:
+class RequestTrace(BoundedHeaders):
     """Share request correlation and safe diagnostics with the sealed release entry."""
+
+    # Headers and short JSON bodies are separate writes. Send both without waiting for a delayed ACK.
+    disable_nagle_algorithm = True
 
     def log_error(self, fmt, *args):
         # BaseHTTPRequestHandler catches socket timeouts internally.
@@ -87,7 +75,44 @@ class RequestTrace:
         else:
             http_log.warning("HTTP protocol error")
 
+    def handle_expect_100(self):
+        # An interim response has neither a body nor a connection decision.
+        self.send_response_only(100)
+        BaseHTTPRequestHandler.end_headers(self)
+        return True
+
+    def send_response(self, code, message=None):
+        # A domain error after headers cannot be reported as a second reply on this connection.
+        if self.response_started:
+            self.close_connection = True
+            raise ConnectionAbortedError("Response already started")
+        super().send_response(code, message)
+
+    def send_header(self, keyword, value):
+        if keyword.lower() == "content-length":
+            if self.response_length is not None or not re.fullmatch(r"[0-9]{1,20}", value):
+                self.close_connection = True
+            else:
+                self.response_length = int(value)
+        elif keyword.lower() == "transfer-encoding":
+            self.close_connection = True
+        super().send_header(keyword, value)
+
+    def _may_reuse(self):
+        # Only requests known to have no body can safely leave the next byte to the parser.
+        return (not self.close_connection and self.request_version == "HTTP/1.1"
+                and self.command in ("GET", "HEAD") and not self.headers.defects
+                and not self.workbench_error_document
+                and self.headers.get_all("Content-Length", []) in ([], ["0"])
+                and "Transfer-Encoding" not in self.headers
+                and not any(token.strip().lower() == "close"
+                            for value in self.headers.get_all("Connection", []) for token in value.split(","))
+                and (self.response_length is not None or self.response_status in (204, 304))
+                and hasattr(self.server, "keep") and self.server.keep(self.client_address))
+
     def end_headers(self):
+        if not self._may_reuse():
+            self.send_header("Connection", "close")
         if identity := request_id.get():
             self.send_header("X-Request-ID", identity)
         self.response_started = True
@@ -104,26 +129,36 @@ class RequestTrace:
         self.response_ready = time.monotonic()
 
     def handle_one_request(self):
+        if not self.close_connection and not self.await_next_request():
+            self.close_connection = True
+            return
+        # The same handler serves the whole connection. Keep only socket/setup state between requests.
+        connection_state = vars(self).copy()
         token = request_id.set(uuid.uuid4().hex)
         started = time.monotonic()
-        self.response_status = None
+        self.response_status = self.response_length = None
         self.dispatch_started = self.response_ready = None
         self.response_outcome = "complete"
         self.response_started = False
         self.workbench_error_document = False
         try:
             super().handle_one_request()
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError):
             self.response_outcome = "disconnected"
             self.close_connection = True
-        except Exception:
+        except Exception as exc:
             self.response_outcome = "failed"
             http_log.exception("Request failed")
             self.close_connection = True
             if not self.response_started and getattr(self, "headers", None) is not None:
                 self._headers_buffer = []
                 self.cache_header_set = False
-                self.send_error(500)
+                self.response_length = None
+                if isinstance(exc, sqlite3.Error):
+                    from workbench_http import fault_reply
+                    fault_reply(self, exc, "Storage is unavailable.")
+                else:
+                    self.send_error(500)
         finally:
             try:
                 if self.response_status is not None or self.response_outcome != "complete":
@@ -140,9 +175,23 @@ class RequestTrace:
                     })
             finally:
                 request_id.reset(token)
+                if not self.response_started or self.response_outcome != "complete":
+                    self.close_connection = True
+                if not self.close_connection:
+                    vars(self).clear()
+                    vars(self).update(connection_state)
+                    self.close_connection = False
 
 
 class Handler(RequestTrace, SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def copyfile(self, source, outputfile):
+        # Legacy preview paths also use SimpleHTTPRequestHandler on files that can change.
+        if self.response_length is None:
+            return super().copyfile(source, outputfile)
+        copy_body(self, source, self.response_length)
+
     def send_error(self, code, message=None, explain=None):
         self.close_connection = True
         send_http_error(self, code)
@@ -150,161 +199,57 @@ class Handler(RequestTrace, SimpleHTTPRequestHandler):
     def do_GET(self):
         if not access_gateway.allow(self):
             return
-        url = urlsplit(self.path).path
-        if self.server.launch_root is not None:
-            if url == "/api/scenes" or url.startswith("/api/scenes/"):
-                from scene_api import serve_scenes
-                return serve_scenes(self, url)
-            if url.startswith(("/api/research/", "/api/data/", "/api/training/")):
-                from research_api import serve_research
-                return serve_research(self, url)
-            if url.startswith("/api/studies/"):
-                from study_api import serve_studies
-                return serve_studies(self, url)
-            if url.startswith("/api/rsi/"):
-                from rsi_api import serve_rsi
-                return serve_rsi(self, url)
-            if url == "/api/arena":
-                return self.arena_overview()
-            if url.startswith("/api/ra/"):
-                from ra_api import serve as serve_assistant
-                return serve_assistant(self, url)
-            if url.startswith("/api/arena/imports/"):
-                from arena_exchange import READ, browser
-                if READ.fullmatch(url):
-                    return browser(self,url)
-                from arena_api import SNAPSHOT, download
-                if match := SNAPSHOT.fullmatch(url):
-                    return download(self, match)
-                return self.json_reply(404, {"error": "Unknown leaderboard resource."})
-            if url == "/api/sim/telemetry":
-                if not hasattr(self.server, "telemetry"):
-                    return self.json_reply(503, {"error": "Telemetry recorder unavailable."})
-                return self.server.telemetry.serve(self)
-            if url == "/api/runs/insights":
-                from workbench_runs import current_job, library
-                from workbench_insights import run_insights
-                root = self.server.launch_root
-                try:
-                    rows = library(root, current_job(root), operator=False)
-                    if hasattr(self, "actor"):
-                        from workspace_scope import visible_rows
-                        rows = visible_rows(self, "run", rows)
-                    return self.json_reply(200, run_insights(root, rows))
-                except OSError:
-                    return self.json_reply(503, {"error": "Run archive unavailable"})
-            stream = re.fullmatch(r"/api/runs/(web-(mujoco|isaac-grasp)-[a-f0-9]{12})/events", url)
-            if stream:
-                return self.grasp_events(stream[2], run_id=stream[1])
+        path = urlsplit(self.path).path
+        root = self.server.launch_root
+        if root is not None:
+            route = api_routes.match(path)
+            if route and route.scoped:
+                return api_routes.handler(route)(self, path, getattr(self, "actor", None))
             from workbench_http import serve_build
-            from workbench_runs import serve_run
-            if serve_build(self, url, self.server.launch_root / "workbench") or serve_run(self, url):
+            if serve_build(self, path, root / "workbench"):
                 return
-        if self.path in ('/api/mujoco/events', '/api/isaac-grasp/events') and self.server.launch_root is not None:
-            return self.grasp_events(self.path.split('/')[2])
-        if self.path == '/api/sim/catalog' and self.server.launch_root is not None:
-            from simulation_catalog import get_catalog
-            return self.json_reply(200, get_catalog())
-        if self.path == '/api/launch':
-            if self.server.launch_root is None:
-                return self.send_error(404)
-            return self.json_reply(200, self.launch_status())
-        if url not in access_gateway.LEGACY_PREVIEW_PATHS:
-            self.send_error(404)
-            return
+        if path not in access_gateway.LEGACY_PREVIEW_PATHS:
+            return self.send_error(404)
         if self.command == "HEAD":
             return super().do_HEAD()
         return super().do_GET()
+
+    def do_POST(self):
+        if not access_gateway.allow(self):
+            return
+        path = urlsplit(self.path).path
+        route = api_routes.match(path)
+        if self.server.launch_root is None or not route or not route.scoped:
+            return self.send_error(404)
+        # Also enforce registered writes on the explicitly unsecured loopback fixture.
+        from write_routes import match
+        if not match(self.command, path):
+            return self.send_error(404)
+        return api_routes.handler(route)(self, path, getattr(self, "actor", None))
+
+    do_PUT = do_POST
 
     def do_HEAD(self):
         # Capability checks and resource metadata must match a GET for the same URL.
         return self.do_GET()
 
-    def grasp_events(self, preset, run_id=None):
-        root = Path(self.directory)
-        event = root / f'{preset}-event.json'
-        legacy = root / f'{preset}-status.json'
-        self.connection.settimeout(8)
-        self.send_response(200)
-        self.send_header('Content-Type', 'text/event-stream')
-        self.send_header('X-Accel-Buffering', 'no')
-        self.end_headers()
-        if self.command == 'HEAD':
-            return
-        last = None
-        heartbeat = 0
-        checked = time.monotonic()
-        try:
-            while True:
-                if hasattr(self, "actor") and time.monotonic() - checked >= 2:
-                    current = access_gateway.principal(self)
-                    if not current or self.actor.get("workspace") != current.get("workspace"):
-                        return
-                    if current["admin"] != self.actor["admin"]:
-                        return
-                    if run_id and not self.resource_scope.allowed("run", run_id):
-                        return
-                    if run_id is None and not current["admin"]:
-                        return
-                    checked = time.monotonic()
-                path = event if event.exists() else legacy
-                try:
-                    stamp = path.stat().st_mtime_ns
-                except FileNotFoundError:
-                    stamp = None
-                now = time.monotonic()
-                if (path, stamp) != last:
-                    if stamp is None:
-                        payload = b'null'
-                    else:
-                        with path.open('rb') as src:
-                            stamp = os.fstat(src.fileno()).st_mtime_ns
-                            # Old status files contain pretty-printed JSON.
-                            payload = src.read().replace(b'\n', b' ')
-                    # The publisher reuses a file across runs. A new run may belong to another workspace.
-                    if stamp is not None and (run_id or getattr(self, "resource_scope", None)):
-                        try:
-                            row = json.loads(payload)
-                        except (ValueError, UnicodeDecodeError):
-                            row = None
-                        source = row.get("run") if isinstance(row, dict) else None
-                        if (not isinstance(source, str) or (run_id is not None and source != run_id)
-                                or (run_id is None and not self.resource_scope.allowed("run", source))):
-                            payload = b'null'
-                    self.wfile.write(b'data: ' + payload + b'\n\n')
-                    self.wfile.flush()
-                    last = (path, stamp)
-                    heartbeat = now
-                elif now - heartbeat >= 2:
-                    self.wfile.write(b'event: heartbeat\ndata: {}\n\n')
-                    self.wfile.flush()
-                    heartbeat = now
-                time.sleep(0.025)
-        except (ConnectionError, TimeoutError) as exc:
-            self.response_outcome = "timeout" if isinstance(exc, TimeoutError) else "disconnected"
-            self.close_connection = True
-
-    def json_reply(self, status, data, *, etag=None):
+    def json_reply(self, status, data, *, etag=None, response_headers=()):
         if status >= 400 and wants_error_page(self):
-            return send_http_error(self, status)
+            return send_http_error(self, status, response_headers=response_headers)
         if hasattr(self, "actor") and not self.path.startswith(("/api/auth/", "/api/admin/", "/api/access/")):
             from workspace_scope import response
             data = response(self, status, data)
         payload = None
         tag = etag
         path = urlsplit(self.path).path
-        cacheable = path.startswith(("/api/arena", "/api/data/", "/api/scenes", "/api/training/",
-                                     "/api/runs", "/api/sim/catalog", "/api/research/", "/api/admin/directory",
-                                     "/api/access/resources", "/api/access/audit", "/api/hub/imports",
-                                     "/api/integrations/adapters", "/api/studies/", "/api/rsi/")) or path in ("/api/ra/sessions", "/api/hardware/library")
-        if tag is None and status == 200 and self.command in ("GET", "HEAD") and cacheable:
+        route = api_routes.match(path)
+        if tag is None and status == 200 and self.command in ("GET", "HEAD") and api_routes.has(route, "etag", path):
             import hashlib
             payload = json.dumps(data).encode()
             tag = '"' + hashlib.sha256(payload).hexdigest() + '"'
         if path == "/api/sim/telemetry":
             payload = json.dumps(data, allow_nan=False, separators=(",", ":")).encode()
-        negotiates = (path in ("/api/arena", "/api/studies/catalog", "/api/sim/telemetry")
-                      and status == 200 and self.command in ("GET", "HEAD"))
+        negotiates = status == 200 and self.command in ("GET", "HEAD") and api_routes.has(route, "gzip", path)
         encoding = None
         if negotiates:
             if payload is None:
@@ -338,6 +283,8 @@ class Handler(RequestTrace, SimpleHTTPRequestHandler):
         if compressed:
             payload = gzip.compress(payload, compresslevel=4, mtime=0)
         self.send_response(status)
+        for name, value in response_headers:
+            self.send_header(name, value)
         if negotiates:
             self.send_header("Vary", "Accept-Encoding")
         if compressed:
@@ -350,7 +297,7 @@ class Handler(RequestTrace, SimpleHTTPRequestHandler):
         if self.command != "HEAD":
             try:
                 self.wfile.write(payload)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError):
                 # Domain handlers must not retry a response after its headers are sent.
                 self.response_outcome = "disconnected"
                 self.close_connection = True
@@ -366,202 +313,6 @@ class Handler(RequestTrace, SimpleHTTPRequestHandler):
             server.gpu_state, server.gpu_expires = state, time.monotonic() + 4
             return state
 
-    def launch_status(self):
-        from workbench_runs import current_job
-        data, _, _ = current_job(self.server.launch_root)
-        from workspace_scope import can_publish_observations, workcell_capture_enabled
-        edit = access_gateway.research_can_edit(self)
-        may_record = edit and can_publish_observations(self)
-        # Scene runs reserve the GPU unless MuJoCo renders on the CPU (dozo.scenes.runtime).
-        cpu_mujoco = os.environ.get("MUJOCO_GL", "egl").lower() == "osmesa"
-        return dict(run=data, gpu=self.gpu_status(), operator=edit, can_record_workcell=may_record,
-                    workcell_capture_enabled=workcell_capture_enabled(self) if may_record else None,
-                    mujoco_cpu_render=cpu_mujoco)
-
-    def arena_overview(self):
-        """Published results are lab-wide; lab results show only runs the active workspace may read."""
-        from dozo.model_arena import overview
-        snap = getattr(self.server, "arena_snapshot", None)
-        access = arena_view_access(self)
-        data = snap.view(**access) if snap else overview(self.server.launch_root, **access)
-        from arena_api import personalize
-        data["can_review"] = access_gateway.research_can_edit(self, admin_only=True)
-        part = parse_qs(urlsplit(self.path).query).get("part", [""])[0]
-        try:
-            return self.json_reply(200, personalize(self, data, part))
-        except ValueError as exc:
-            return self.json_reply(400, {"error": str(exc)})
-
-    def arena_write(self):
-        """Pull sources again (editors) or decide on changed values (administrators)."""
-        if not self.operator_request("arena"):
-            return self.json_reply(403, {'error': 'This change requires an authorized workspace role and a same-origin request.'})
-        reviewing = self.path == "/api/arena/review"
-        if reviewing and not access_gateway.research_can_edit(self, admin_only=True):
-            return self.json_reply(403, {'error': 'Confirming published values requires administrator access.'})
-        from dozo.model_arena import leaderboards as arena
-        length = self.headers.get('Content-Length', '0')
-        if not re.fullmatch(r'[0-9]{1,5}', length) or int(length) > 65536:
-            return self.json_reply(400, {'error': 'Invalid request size'})
-        who = (getattr(self, "actor", None) or {}).get("user") or "Operator"
-        try:
-            body = json.loads(self.rfile.read(int(length)) or b'{}')
-            if not isinstance(body, dict):
-                raise ValueError("Expected a JSON object.")
-            root = self.server.launch_root
-            if self.path == "/api/arena/pull":
-                return self.json_reply(202, arena.start_pull(root, who, sources=body.get("sources")))
-            if self.path == "/api/arena/stop":
-                pull_id = body.get("pull_id")
-                if not isinstance(pull_id, str) or not pull_id:
-                    raise ValueError("Select the source refresh to stop.")
-                return self.json_reply(200, arena.stop_pull(root, expected_id=pull_id))
-            data = arena.review(root, body.get("decisions"), who, **arena_view_access(self))
-            from arena_api import personalize
-            data["can_review"] = True
-            return self.json_reply(200, personalize(self, data))
-        except RuntimeError as exc:
-            return self.json_reply(409, {'error': str(exc)})
-        except KeyError:
-            return self.json_reply(404, {'error': 'That change or source is no longer pending. Reload the sources.'})
-        except (ValueError, TypeError, AttributeError) as exc:
-            return self.json_reply(400, {'error': str(exc) or 'Invalid decision'})
-
-    def do_POST(self):
-        if not access_gateway.allow(self):
-            return
-        root = self.server.launch_root
-        if root is None:
-            return self.send_error(404)
-        if self.path == "/api/scenes" or self.path.startswith("/api/scenes/"):
-            from scene_api import serve_scenes
-            return serve_scenes(self, self.path, writing=True)
-        if self.path in ("/api/arena/pull", "/api/arena/stop", "/api/arena/review"):
-            return self.arena_write()
-        if self.path.startswith("/api/studies/"):
-            from study_api import serve_studies
-            return serve_studies(self, self.path, writing=True)
-        if self.path.startswith("/api/rsi/"):
-            from rsi_api import serve_rsi
-            return serve_rsi(self, urlsplit(self.path).path, writing=True)
-        if self.path.startswith("/api/ra/"):
-            from ra_api import manage as manage_assistant
-            return manage_assistant(self, self.path)
-        if self.path == "/api/arena/preferences" or self.path.startswith("/api/arena/imports/"):
-            from arena_exchange import WRITE, browser
-            if self.path in WRITE:
-                return browser(self,self.path)
-            from arena_api import IMPORT_ACTIONS, PREFERENCES, manage
-            if self.path in IMPORT_ACTIONS or self.path == PREFERENCES:
-                return manage(self, self.path)
-            return self.json_reply(404, {"error": "Unknown leaderboard action."})
-        from workbench_runs import RECORD_ID, index_lock, manage_run
-        record_action = re.fullmatch(rf'/api/runs/(?P<run_id>{RECORD_ID})/(?P<action>trash|restore)', self.path)
-        research_action = None
-        if self.path.startswith(('/api/data/', '/api/training/')):
-            from research_api import write_action
-            research_action = write_action(self.path)
-        if self.path != '/api/launch' and not record_action and not research_action:
-            return self.send_error(404)
-        action = record_action['action'] if record_action else (research_action or 'launch')
-        if not self.operator_request(action):
-            return self.json_reply(403, {'error': 'This change requires an authorized workspace role and a same-origin request.'})
-        if research_action:
-            from research_api import serve_research
-            return serve_research(self, self.path, writing=True)
-        if record_action:
-            if self.headers.get('Content-Length', '0') != '0' or self.headers.get('Transfer-Encoding'):
-                return self.json_reply(400, {'error': 'This action takes no request body.'})
-            return manage_run(self, record_action['run_id'], action)
-        length = self.headers.get('Content-Length', '')
-        if not length.isdigit() or not 0 < int(length) <= 512:
-            return self.json_reply(400, {'error': 'Invalid request size'})
-        try:
-            from simulation_catalog import ModelConfigurationError, get_catalog, launch_plan, resolve_task, digest
-            revision = self.headers.get("X-Dozo-Sim-Config")
-            if revision != get_catalog()["revision"]:
-                return self.json_reply(409 if revision else 428, {"error": "Reload the simulation catalog and review the current settings."})
-            body = json.loads(self.rfile.read(int(length)))
-            if isinstance(body, dict) and set(body) == {"template_revision"}:
-                from dozo.core.workspace_settings import WorkspaceSettings
-                from dozo.data.integrity import IntegrityError
-                from simulation_catalog import saved_example_plan
-                ctx = getattr(self, "resource_scope", None)
-                versions = WorkspaceSettings(root, ctx.workspace if ctx else "legacy")
-                template_revision = body["template_revision"]
-                if not isinstance(template_revision, str) or not re.fullmatch("[0-9a-f]{64}", template_revision):
-                    raise ValueError("Invalid example revision")
-                try:
-                    saved = versions.get("simulation", template_revision)
-                except KeyError:
-                    return self.json_reply(404, {"error":"Unknown workspace template."})
-                except IntegrityError as exc:
-                    return self.json_reply(409, {"error":str(exc)})
-                plan = saved_example_plan(saved, template_revision)
-                preset, task, model = plan["preset"], plan["task"], plan["requested_model"]
-            else:
-                if not isinstance(body, dict) or body.keys() - {"preset", "task", "method", "model"}:
-                    raise ValueError("Unknown launch parameter")
-                preset = body['preset']
-                task = resolve_task(preset, body.get('task'))
-                model = body.get('model')
-                plan = launch_plan(preset, task, body.get('method'), model)
-            method = plan['method']
-        except ModelConfigurationError as exc:
-            return self.json_reply(400, {'error': str(exc)})
-        except (KeyError, TypeError, ValueError):
-            return self.json_reply(400, {'error': 'Unsupported simulation task, method or model.'})
-        if hasattr(self, "actor"):
-            from workspace_scope import check_launch
-            if not check_launch(self, preset):
-                return
-        logs = root / 'logs'
-        with ExitStack() as stack:
-            locks = []
-            try:
-                for name in ('web-simulation', 'simulation-gpu', 'simulation-preview'):
-                    lock = stack.enter_context((logs / (name + '.lock')).open('a'))
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    locks.append(lock.fileno())
-            except BlockingIOError:
-                return self.json_reply(409, {'error': 'A simulation or camera publisher is already running.'})
-            gpu = self.gpu_status(refresh=True)
-            if not gpu['ready']:
-                return self.json_reply(409, {'error': gpu['message']})
-            from workspace_scope import native_publication
-            with index_lock(logs), native_publication(self, "run") as reserve:
-                run_id = 'web-' + preset + '-' + uuid.uuid4().hex[:12]
-                try:
-                    reserve(run_id)
-                except PermissionError:
-                    return self.json_reply(403, {"error": "Workspace access changed before launch."})
-                log_path = logs / (run_id + '.log')
-                log = stack.enter_context(log_path.open('x'))
-                run = dict(id=run_id, preset=preset, task=task, method_id=method['id'],
-                           method=method['label'], requested_model=model, model=plan['protocol']['model'], state='starting', log=str(log_path))
-                run.update(catalog_revision=plan["catalog_revision"], launch_digest=digest(plan))
-                if "template_revision" in plan:
-                    run["template_revision"] = plan["template_revision"]
-                with (logs / (run_id + '.launch.json')).open('x') as pin:
-                    json.dump(plan, pin, allow_nan=False)
-                    pin.flush()
-                    os.fsync(pin.fileno())
-                publish_submission(logs, run)
-            try:
-                child = subprocess.Popen([sys.executable, root / 'deploy/web_run.py', preset, run_id],
-                    stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
-                    pass_fds=tuple(locks), env={**os.environ, 'DOZO_SIM_RESERVED':'1',
-                    'DOZO_SIM_LOCK_FDS':','.join(map(str,locks)), 'DOZO_SIM_TASK':task,
-                    'DOZO_SIM_METHOD':method['id'], 'DOZO_SIM_MODEL':model or '', 'DOZO_LAUNCH_DIGEST':run['launch_digest']})
-            except OSError as exc:
-                from dozo.simulation.recording import seal
-                run.update(state='failed', finished_at=time.time(), error=str(exc))
-                seal(run, root / 'var/runs' / run_id)
-                publish_submission(logs, run)
-                return self.json_reply(503, {'error': str(exc)})
-            threading.Thread(target=child.wait, daemon=True).start()
-        return self.json_reply(202, run)
-
     def do_OPTIONS(self):
         self.send_error(405)
 
@@ -569,7 +320,7 @@ class Handler(RequestTrace, SimpleHTTPRequestHandler):
         origin = self.headers.get('Origin', '')
         role = 'research' if getattr(self.server, 'gateway_role', None) == 'research' else None
         trusted_origin = origin == access_gateway.browser_origin(self)
-        authorized = access_gateway.research_can_edit(self, admin_only=action == "settings")
+        authorized = research_can_edit(self, admin_only=action == "settings")
         if action == "arena-preferences":
             authorized = authorized or getattr(self, "resource_scope", None) is not None
             action = "arena"
@@ -579,21 +330,9 @@ class Handler(RequestTrace, SimpleHTTPRequestHandler):
         return (authorized and trusted_origin
                 and access_gateway.valid_host(self, role) and self.headers.get('X-Workcell-Action') == action)
 
-    def do_PUT(self):
-        if not access_gateway.allow(self):
-            return
-        """Replace one editable research record: an episode's labels or a version's augmentation recipe."""
-        if self.server.launch_root is None:
-            return self.send_error(404)
-        from research_api import serve_research, write_action
-        action = write_action(self.path, 'PUT')
-        if not action:
-            return self.send_error(404)
-        if not self.operator_request(action):
-            return self.json_reply(403, {'error': 'This change requires an authorized workspace role and a same-origin request.'})
-        return serve_research(self, self.path, writing=True)
-
     def send_header(self, keyword, value):
+        if keyword.lower() == "content-type":
+            self.sends_video = value.startswith("video/")
         if keyword.lower() == "cache-control":
             self.cache_header_set = True
             if getattr(self.server, "gateway_role", None):
@@ -660,6 +399,18 @@ def wait_for_release_acceptance(server, launch_root):
         server.timeout = None
 
 
+def serve_gateway(serve, launch_root):
+    """Opening an idle WAL handle is optional. Each request still checks its own grants."""
+    with ExitStack() as stack:
+        if launch_root:
+            from resource_catalog import ResourceCatalog
+            try:
+                stack.enter_context(ResourceCatalog(launch_root).keep_open())
+            except (OSError, sqlite3.Error) as exc:
+                http_log.warning("Resource catalog retention unavailable (%s)", type(exc).__name__)
+        serve()
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True)
@@ -717,7 +468,7 @@ if __name__ == '__main__':
     stop_catalogs = None
     if args.launch_root:
         from dozo.assistant.store import start_catalog_maintenance
-        stop_catalogs = start_catalog_maintenance(args.launch_root)
+        stop_catalogs = start_catalog_maintenance(args.launch_root, before_scan=server.accounts.cleanup_assistant)
         from simulation_telemetry import research_sampler
         from telemetry_archive import TelemetryArchive
         server.telemetry = TelemetryArchive(args.launch_root, 'research')
@@ -738,7 +489,7 @@ if __name__ == '__main__':
         serve = server.listener_control.serve_forever
     http_log.info("%s listener on port %s", scheme.upper(), server.server_port)
     try:
-        serve()
+        serve_gateway(serve, args.launch_root)
     except KeyboardInterrupt:
         pass
     finally:

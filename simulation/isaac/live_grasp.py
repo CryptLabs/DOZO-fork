@@ -4,7 +4,6 @@ import base64
 from io import BytesIO
 import json
 import os
-import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -13,14 +12,16 @@ import traceback
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import label
 
 ROOT = Path(os.environ.get("DOZO_ROOT", "/opt/dozo/current"))
 PUBLIC = ROOT / "var/visualization/live"
 # Both the checkout and the overlay expose shared research modules under dozo.
 project = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(project / "runtime" if (project / "runtime/dozo").is_dir() else project))
-from dozo.simulation.grasp_settings import archive_grasp_settings, load_grasp_settings, passed_grasp
+from dozo.simulation.grasp_settings import (
+    TargetMissed, archive_grasp_settings, grasp_result, hold_metrics, load_grasp_settings,
+    publish_replay, replay_command, simulator_revision, yellow_centroid,
+)
 
 
 def save(path, obj):
@@ -33,20 +34,8 @@ def target_xy(image, pick, settings):
     scene, engine = settings["scene"], settings["isaac"]
     width, height = scene["image_size_px"]
     top = np.asarray(scene["overhead_position_m"])
-    mask = engine["yellow_mask"]
-
-    u, v = pick["u"], pick["v"]
-    if not pick.get("found", True) or not (0 <= u < width and 0 <= v < height):
-        raise ValueError("The policy did not select a visible block")
-    r, g, b = image.astype(float).transpose(2, 0, 1)
-    components, _ = label((r > mask["min_red"]) & (g > mask["min_green_red_ratio"] * r) & (b < mask["max_blue_green_ratio"] * g))
-    hit = components[v, u]
-    if not hit:
-        raise ValueError("The policy pixel missed the yellow block")
-    ys, xs = np.where(components == hit)
-    if not mask["area_px"][0] <= len(xs) <= mask["area_px"][1]:
-        raise ValueError("Selected region outside expected block size")
-    delta = np.array([xs.mean() + 0.5 - width / 2, height / 2 - ys.mean() - 0.5])
+    x, y = yellow_centroid(image, pick, settings, "isaac")
+    delta = np.array([x + 0.5 - width / 2, height / 2 - y - 0.5])
     return top[:2] + delta * (top[2] - scene["cube_edge_m"]) / engine["overhead_focal_px"]
 
 
@@ -54,6 +43,7 @@ def run(out, open_jaw, publish_control=False, agentic=False):
     out.mkdir(mode=0o700)
     settings = load_grasp_settings()
     revision = archive_grasp_settings(out, settings)
+    code_revision = simulator_revision(Path(__file__).resolve().parent, "live_grasp.py", "roarm_scene.py", "scene_materials.py")
     scene, engine, motion = settings["scene"], settings["isaac"], settings["motion"]
     width, height = scene["image_size_px"]
     dt, fps = 1 / engine["physics_hz"], engine["render_fps"]
@@ -202,35 +192,19 @@ def run(out, open_jaw, publish_control=False, agentic=False):
             )
             save(out / "decision.json", decision)
             model = decision["model"]
+            try:
+                target_xy(overhead, decision["decision"]["arguments"], settings)
+            except TargetMissed as exc:
+                # A localizer decides once. The multi-step policy below may correct a rejected pixel.
+                result = dict(status="grasp_failed", failure_reason="target_missed", failure_detail=str(exc),
+                              grasp_config_revision=revision, evaluation=settings["evaluation"],
+                              engine=event["engine"], simulator_revision=code_revision, model=model, open_jaw_control=open_jaw, motor_commands=0)
+                save(out / "result.json", result)
+                publish("Target missed", state="complete", result=result)
+                return
 
         jaw = motion["open_jaw_rad"] if open_jaw else engine["closed_jaw_rad"]
-        movie = subprocess.Popen(
-            [
-                "ffmpeg",
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgb24",
-                "-s",
-                f"{width}x{height}",
-                "-r",
-                str(fps),
-                "-i",
-                "-",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-movflags",
-                "+faststart",
-                str(out / "replay.mp4"),
-            ],
-            stdin=subprocess.PIPE,
-        )
+        movie = subprocess.Popen(replay_command(out, width, height, fps), stdin=subprocess.PIPE)
         hold = []
         start = home.copy()
         xy = above = down = lift = None
@@ -329,23 +303,15 @@ def run(out, open_jaw, publish_control=False, agentic=False):
         if not hold:
             # No measured hold means an incomplete trial. Keep turns and replay without grading it.
             result = dict(status="budget_censored", grasp_config_revision=revision, evaluation=settings["evaluation"], **policy_info, native_success=None,
-                          valid_for_success_rate=False, engine=event["engine"], motor_commands=0)
+                          valid_for_success_rate=False, engine=event["engine"], simulator_revision=code_revision, motor_commands=0)
             save(out / "result.json", result)
             publish("Decision budget exhausted", state="complete", result=result)
             return
-        minimum_height = min(h for h, _, _ in hold)
-        both = sum(p == 2 for _, p, _ in hold) / len(hold)
-        table_steps = sum(t for _, _, t in hold)
-        passed = passed_grasp(settings["evaluation"], minimum_height, both, table_steps)
+        metrics = hold_metrics(settings["evaluation"], hold, len(hold) * dt)
         result = dict(
-            status="grasp_passed" if passed else "grasp_failed",
+            **grasp_result(metrics),
             grasp_config_revision=revision, evaluation=settings["evaluation"],
-            engine=event["engine"],
-            minimum_hold_lift_mm=minimum_height,
-            bilateral_hold_fraction=both,
-            table_contact_steps=table_steps,
-            hold_steps=len(hold),
-            hold_seconds=len(hold) * dt,
+            engine=event["engine"], simulator_revision=code_revision,
             model=model,
             target_xy_m=xy.tolist(),
             open_jaw_control=open_jaw,
@@ -355,9 +321,7 @@ def run(out, open_jaw, publish_control=False, agentic=False):
         result.update(policy_info)
         save(out / "result.json", result)
         if feed_dir == PUBLIC:
-            tmp = PUBLIC / "isaac-grasp-replay.tmp"
-            shutil.copyfile(out / "replay.mp4", tmp)
-            os.replace(tmp, PUBLIC / "isaac-grasp-replay.mp4")
+            publish_replay(out, PUBLIC, "isaac-grasp")
         publish("Complete", state="complete", result=result)
     except Exception as exc:
         traceback.print_exc()

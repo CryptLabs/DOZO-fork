@@ -15,6 +15,8 @@ export async function checkWorkspaceNavigation(context, hosts) {
   await page.goto(workspace);
   const name = page.getByLabel("Scene name", {exact:true});
   await name.waitFor();
+  // The editor now fits one screen. Extend the test document to exercise real window scroll restoration.
+  await page.addStyleTag({content: ".app-main { min-height: 160vh; }"});
   // The avatar sits in the top bar, so open its menu first; a click on Settings then must not move the scrolled page.
   await page.getByRole("button", {name:/^User menu/}).click();
   const open = () => page.locator("#user-menu").getByRole("button", {name:"Settings", exact:true}).dispatchEvent("click");
@@ -71,7 +73,7 @@ export async function checkWorkspaceNavigation(context, hosts) {
   const prompt = await unload;
   assert.equal(prompt.type(),"beforeunload");
   await prompt.dismiss();
-  await dialog.getByText("Unsaved changes",{exact:true}).waitFor();
+  await dialog.getByText(/^Unsaved changes in /).waitFor();
   await close();
   await page.getByRole("alertdialog").getByRole("button",{name:"Discard changes"}).click();
   await dialog.waitFor({state:"hidden"});
@@ -109,6 +111,8 @@ export async function checkWorkspaceNavigation(context, hosts) {
     },strip, {timeout:5000}).catch(async error => {
       const sizes = await overlay.evaluate(el => ({
         width: [el.clientWidth,el.scrollWidth],height:[el.clientHeight,el.scrollHeight],
+        viewport:[innerWidth,document.documentElement.scrollWidth],
+        overflow:[...document.querySelectorAll("body *")].filter(e => e.getBoundingClientRect().right > innerWidth + 1).slice(0,6).map(e => [e.tagName,e.className]),
         child:[el.firstElementChild?.clientWidth,el.firstElementChild?.scrollWidth],
       }));
       throw Error(`Spatial overlay at ${width}px: ${JSON.stringify(sizes)}`, {cause:error});
@@ -164,5 +168,14 @@ export async function checkWorkspaceNavigation(context, hosts) {
   await previous.dispose();
   assert.equal(await selected.count(),1);
   assert.ok(new URL(preview.url()).hash);
+  // A grasp run that ends before its hold is measured has no score, and the replay on the server is an earlier run's.
+  const unscored = {run:"unscored",state:"complete",stage:"Decision budget exhausted",
+    result:{status:"budget_censored",valid_for_success_rate:false,native_success:null}};
+  await preview.route("**/api/isaac-grasp/events", r=>r.fulfill({contentType:"text/event-stream",body:`data: ${JSON.stringify(unscored)}\n\n`}));
+  await preview.goto("about:blank");
+  await preview.goto(previewUrl + "#isaac-grasp");
+  await preview.locator("#result").getByText("Not scored").waitFor();
+  assert.equal(await preview.locator("#recording").isHidden(),true);
+  assert.doesNotMatch(await preview.locator("#feed").innerText(),/Replay available/);
   await preview.close();
 }

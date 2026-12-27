@@ -11,6 +11,8 @@ holds resources created before workspaces existed.
 """
 
 from contextlib import contextmanager
+from functools import partial
+import logging
 import re
 import sqlite3
 
@@ -118,13 +120,15 @@ class Directory:
             return self._role(db, workspace, user) is not None
 
     @contextmanager
-    def ownership_write(self, workspace, owner, actor, *, assignment=False):
+    def ownership_write(self, workspace, owner, actor, *, assignment=False, member=False, assistant=False):
         """Hold the authority's write transaction while a resource is published to ``owner`` in ``workspace``.
 
-        Publishing for oneself needs editor access in ``workspace``. Publishing for someone else, or any
+        Publishing for oneself needs editor access in ``workspace``, or any active role there with ``member``
+        for a record that belongs to the account itself. Publishing for someone else, or any
         ``assignment`` (an ownership transfer), needs a platform administrator ``actor`` and an ``owner`` with
         any active role there. Raises PermissionError (without errno) otherwise; callers turn that into
-        403 "Workspace access changed". Access cannot change until the block exits.
+        403 "Workspace access changed". Access cannot change until the block exits. Assistant writes
+        also check retirement and receive a check for the owner of a workspace credential.
         """
         # All publishers take the authority writer lock before the catalog lock. Retirement
         # takes the same lock before checking outstanding grants, including unpublished runs.
@@ -133,8 +137,21 @@ class Directory:
                 self._require_admin(db, actor)
                 if self._role(db, workspace, owner) is None:
                     raise PermissionError("The owner needs active access to the destination workspace.")
-            elif self._role(db, workspace, owner) != "editor":
-                raise PermissionError("Active workspace editor access is required.")
+            else:
+                role = self._role(db, workspace, owner)
+                if role is None and member:
+                    raise PermissionError("Active workspace access is required.")
+                if role != "editor" and not member:
+                    raise PermissionError("Active workspace editor access is required.")
+            if assistant and not self.assistant_allowed(db, workspace, owner):
+                raise PermissionError("Assistant cleanup is pending. Retry after cleanup.")
+            yield partial(self.assistant_allowed, db) if assistant else None
+
+    @contextmanager
+    def administrator_write(self, actor):
+        """Hold the same transaction while a platform administrator changes a record of the whole site."""
+        with self.transaction() as db:
+            self._require_admin(db, actor)
             yield
 
     def _require_admin(self, db, user):
@@ -206,10 +223,83 @@ class Directory:
                 else:
                     target = self._manage_group(db, action, body)
                 self._audit(db, actor, action, target)
-                return self._directory(db)
+                directory = self._directory(db)
         except sqlite3.IntegrityError as e:
             field = "user" if action == "create_account" else "id"
             raise FieldError(field, "That ID is already used or reserved.") from e
+
+        if action in ("delete_account", "delete_workspace"):
+            # The soft-delete trigger already queued the owner in the transaction above.
+            try:
+                self._retire_assistant_data(action.removeprefix("delete_"), target)
+            except (OSError, ValueError, sqlite3.Error):
+                # The deletion already committed. Maintenance retries without exposing private details.
+                logging.warning("Assistant cleanup deferred after directory deletion.")
+        return directory
+
+    def _retire_assistant_data(self, kind, target):
+        """Drain active turns outside the directory transaction, once per pending owner."""
+        if kind == "account" and target == "admin":
+            # Only the reserved ID can be reissued. Concurrent sweepers may have scanned
+            # the same retirement before the first one finished and a new key was saved.
+            import fcntl
+            with (self.dir / ".assistant-admin-cleanup.lock").open("a") as guard:
+                fcntl.flock(guard, fcntl.LOCK_EX)
+                with self.transaction(write=False) as db:
+                    if not db.execute("SELECT 1 FROM assistant_cleanup WHERE kind=? AND target=?", (kind, target)).fetchone():
+                        return
+                return self._forget_assistant_data(kind, target)
+        self._forget_assistant_data(kind, target)
+
+    def _forget_assistant_data(self, kind, target):
+        if (self.root / "var/dozo/ra").is_dir():
+            from dozo.assistant.store import forget
+            from dozo.assistant.runner import stop_for_deletion
+
+            owner = {"user": target if kind == "account" else None,
+                     "workspace": target if kind == "workspace" else None}
+            stop_for_deletion(self.root, **owner)
+            forget(self.root, **owner)
+        with self.transaction() as db:
+            db.execute("DELETE FROM assistant_cleanup WHERE kind=? AND target=?", (kind, target))
+
+    def cleanup_assistant(self):
+        """Replay pending deletions and return the admission check for each scheduled catalog read."""
+        try:
+            with self.transaction(write=False) as db:
+                pending = db.execute("SELECT kind,target FROM assistant_cleanup").fetchall()
+        except (OSError, ValueError, sqlite3.Error):
+            # A damaged row can prevent enumeration even when exact indexed lookups still work.
+            logging.warning("Assistant cleanup scan deferred. Catalog requests require individual owner checks.")
+            return self._catalog_admission
+        for kind, target in pending:
+            try:
+                self._retire_assistant_data(kind, target)
+            except (OSError, ValueError, sqlite3.Error):
+                # The durable row stays in the queue. Keep processing unrelated owners.
+                logging.warning("Assistant cleanup deferred for a retired owner.")
+        return self._catalog_admission
+
+    @contextmanager
+    def _catalog_admission(self):
+        """Order admission against deletion. Release both locks before the provider request."""
+        with self.transaction() as db:
+            yield partial(self.assistant_allowed, db)
+
+    @staticmethod
+    def assistant_allowed(db, workspace, user):
+        """Fail closed if either owner is queued or cannot be checked."""
+        if not isinstance(user, str) or not ID.fullmatch(user):
+            return False
+        try:
+            # A currently active account can be a reprovisioned deployment administrator.
+            # Only the retirement ledger can exclude a pending deletion of the previous key.
+            return db.execute("""SELECT 1 FROM assistant_cleanup
+                WHERE (kind='workspace' AND target=?) OR (kind='account' AND target=?) LIMIT 1""",
+                              (workspace, user)).fetchone() is None
+        except (OSError, ValueError, sqlite3.Error):
+            logging.warning("Assistant access deferred because ownership could not be verified.")
+            return False
 
     def _manage_account(self, db, action, body):
         """Create, update, delete or sign out one account and return its ID for the audit entry.

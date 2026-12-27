@@ -17,6 +17,7 @@ import heapq
 import itertools
 from dataclasses import dataclass
 
+from dozo.core.records import digest_json
 from . import records
 
 MAX_SEARCH_EDITS = 65_535
@@ -37,7 +38,7 @@ class Candidate:
 def edit_key(changed):
     """Stable identity of an edit: the digest of its sorted ``(rule, option)`` pairs."""
     pairs = sorted(([rule, option] for rule, option in changed), key=records.canonical)
-    return records.digest(pairs)
+    return digest_json(pairs)
 
 
 def _open_options(plugin, incumbent, rejected):

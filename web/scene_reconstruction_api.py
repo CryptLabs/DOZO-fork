@@ -21,6 +21,8 @@ runtime to 503.
 """
 
 import base64
+from collections import Counter
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -28,20 +30,36 @@ import subprocess
 import os
 import re
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 
 from dozo.core.paths import EXAMPLES_DIR, PACKAGE_ROOT
-from dozo.scenes.assets import digest
+from dozo.core.records import digest_json as digest
 import numpy as np
-from dozo.scenes.reconstruction import profile, reconstruct
+from dozo.scenes.reconstruction import reconstruct
+from dozo.scenes.reconstruction_limits import profile
 from dozo.scenes.reconstruction_mesh import geometry, obj_bytes
 from dozo.scenes.store import SCENE, publish, text_value
-from research_api import read_body
+from json_request import request_body
 from scene_api import public_scene, save_scene
 from workbench_http import send_file
 
 BASE = '/api/scenes/reconstructions'
+UPLOADS, ALL_UPLOADS = 2, 8  # Request bodies in flight: per workspace, and in total. Each can occupy max_request_bytes.
 workers = BoundedSemaphore(1)
+_uploads, _uploads_lock = Counter(), Lock()
+
+
+@contextmanager
+def upload_slot(workspace):
+    """Yield whether ``workspace`` may read another request body now."""
+    with _uploads_lock:
+        free = _uploads[workspace] < UPLOADS and _uploads.total() < ALL_UPLOADS
+        _uploads[workspace] += free
+    try:
+        yield free
+    finally:
+        with _uploads_lock:
+            _uploads[workspace] -= free
 
 
 def example():
@@ -139,12 +157,16 @@ def serve(handler, path, scenes, writing):
         if handler.command != 'POST' or not scope.editor or not handler.operator_request('scene'):
             return handler.json_reply(403, {'error':'Reconstruction requires same-origin workspace editor access.'})
         scenes.check_revision(handler.headers.get('X-Dozo-Config'))
+        cfg = profile()
+        # The body arrives at the speed of the client, so it is read before the slot that all workspaces share.
+        with upload_slot(scope.workspace) as free:
+            if not free:
+                return handler.json_reply(429, {'error':f'Too many reconstruction uploads are in progress. A workspace can have {UPLOADS} and the gateway {ALL_UPLOADS}. Try again when one finishes.'})
+            bundle = request_body(handler, cfg['max_request_bytes'])
         # One reconstruction at a time on this gateway; another request is refused, not queued.
         if not workers.acquire(blocking=False):
             return handler.json_reply(429, {'error':'A reconstruction is in progress. Try again when it finishes.'})
         try:
-            cfg = profile()
-            bundle = read_body(handler, cfg['max_request_bytes'])
             original = {}
             # A camera upload becomes a photo bundle first; its original media is kept with the receipt.
             if set(bundle) == {'camera_capture'}:
@@ -168,7 +190,7 @@ def serve(handler, path, scenes, writing):
             draft['name'] = bundle['name'].strip() + ' · ' + key[:10]
             folder = base / key
             folder.mkdir(parents=True, exist_ok=True)
-            for name,raw in original.items():
+            for raw in original.values():
                 mesh_bytes(folder/('source-'+sha256(raw).hexdigest()),raw)
             publish(folder/'bundle.json', bundle, immutable=True)
             mesh_bytes(folder/'mesh.usda', mesh)

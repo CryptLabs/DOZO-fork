@@ -18,6 +18,6 @@ python -m dozo.robot_learning.policies.agentic_robotics.agentic_policy_base.agen
 
 ## 从策略决策到实测结果
 
-在 **Simulation** 选 Isaac 桌面抓取任务和 **Agentic Policy Base**，运行含反馈的策略循环。选择视觉目标后执行固定控制器是另一种方法；请比较原生接触、抬升、保持时长及真实动作记录。为每次运行保存模型标识、任务和场景版本，现场地址、凭据与图像留在自己的安装中。
+在 **Simulation** 选择 **Isaac Sim**、任务 **Yellow cube grasp** 和 **Agentic Policy Base**，运行含反馈的策略循环。选择视觉目标后执行固定控制器是另一种实验方法。请将模型决策与原生接触、抬升和保持时长对照。为每次运行保存模型标识、任务和场景版本，现场地址、凭据与图像留在自己的安装中。
 
 三条方向复用仿真与数据基础设施。[VLA 指南](foundation-training.zh-CN.md)介绍检查点和微调；[世界动作模型](../dozo/robot_learning/world_models/README.md)读取连续帧与实际施加的控制量。[配置](configuration.zh-CN.md) · [场景编辑器](scene-studio.zh-CN.md)

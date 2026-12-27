@@ -1,5 +1,5 @@
+import { writeJson } from "../write";
 import { readJson } from "../access/api";
-import { site } from "../site";
 
 export type Size = "S" | "M" | "L";
 export type Placed = { id: string; size: Size };
@@ -14,7 +14,7 @@ const section = (id: string, title: string, widgets: [string, Size][]): Section 
 
 export function defaultLayout(admin: boolean): Layout {
   // Each destination appears once on Home: the shortcuts under the title, and one suggested next step here.
-  const start = section("get-started", "Get started", [["next", "L"]]);
+  const start = section("get-started", "Get started", [["next", "M"]]);
   return admin
     ? { sections: [
         section("activity", "Activity", [["running", "L"], ["activity", "M"], ["runs", "M"]]),
@@ -81,10 +81,5 @@ export function readLayout() {
 }
 
 export function saveLayout(layout: Layout | null, revision: number) {
-  return readJson<Stored>(layoutPath, {
-    method: "POST",
-    signal: AbortSignal.timeout(site.ui.action_timeout_ms),
-    headers: { "Content-Type": "application/json", "X-Workcell-Action": "home" },
-    body: JSON.stringify({ layout, revision }),
-  });
+  return writeJson<Stored>(layoutPath, {action:"home", body:{layout, revision}});
 }

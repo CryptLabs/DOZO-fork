@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -19,9 +20,9 @@ from dozo.data.native import open_native
 from dozo.scenes.action_schema import ACTION_SCHEMA
 from dozo.scenes.tasks import GraspYellowCube, configured_task, recorded_task
 from dozo.core.research_config import ConfigChanged
-from dozo.simulation.protocols import digest
+from dozo.core.records import file_hash, digest_json as digest
 from dozo.training import gpu_devices
-from dozo.training.vla_runs import file_digest, locked, read, write
+from dozo.training.vla_runs import locked, read, write
 
 RUN_ID = re.compile(r'scene-run-[0-9a-f]{32}')
 ACTIVE = {'starting','running'}
@@ -63,7 +64,7 @@ def sealed_outputs(folder, engine):
         if path.is_symlink() or (key in required and not path.is_file()):
             raise IntegrityError('A native run artifact is missing or invalid: ' + name)
         if path.is_file():
-            hashes[key] = file_digest(path)
+            hashes[key] = file_hash(path)
     return hashes
 
 
@@ -76,10 +77,16 @@ def status(folder):
             if not locked(lease):
                 job = read(folder/'job.json')
                 if job['state'] in ACTIVE:
-                    job.update(state='interrupted',stage='Interrupted',error='The native worker stopped before finalizing the run.')
+                    if (folder / "cancel").is_file():
+                        job.update(state="cancelled", stage="Cancelled", error=None)
+                    else:
+                        job.update(state='interrupted',stage='Interrupted',error='The native worker stopped before finalizing the run.')
+                    job["updated_at"] = time.time()
                     write(folder/'job.json',job)
             if job['state'] in ACTIVE and (folder/'progress.json').is_file():
                 job.update(read(folder/'progress.json'))
+            if job["state"] in ACTIVE and (folder / "cancel").is_file():
+                job.update(cancelling=True, stage="Cancelling…")
     base = '/api/scenes/runs/'+job['id']+'/files/'
     sealed = job.get("artifact_sha256", {}) if job["state"] == "completed" else {}
     for key,name in OUTPUTS.items():
@@ -141,14 +148,68 @@ def episode_file(folder, job, filename):
     return path, row['sha256']
 
 
-def list_runs(root, include=None):
+# Rows of ended runs per runs directory: folder name to (identity of job.json, row). Nothing rewrites an ended
+# run, so the list reads it again only when its record was replaced.
+_ENDED = {}
+
+
+def unreadable(folder, stamp):
+    """The list row of a run whose record is damaged. It carries every field that the list pages read."""
+    return dict(dict.fromkeys(OUTPUTS), native_scene=None, id=folder.name, state='unreadable', stage='Unreadable record',
+                error='The stored record of this run cannot be read. Restore its job.json from a backup.', progress=0,
+                scene_id='', scene_revision='', engine='', mode='', created_at=None, updated_at=stamp.st_mtime)
+
+
+def list_runs(root, include=None, *, scene_id=None):
+    """The rows of the recorded runs, newest first.
+
+    ``include`` tells for a run ID whether the caller may see it. A damaged record is then returned as a row in
+    the state ``unreadable`` unless filtering by scene. Without ``include`` its owner is unknown, so it is logged and left out.
+    """
     base = root/'var/dozo/scenes/runs'
-    rows = [status(p) for p in base.glob('scene-run-*') if RUN_ID.fullmatch(p.name) and
-            (include is None or include(p.name)) and not p.is_symlink() and (p/'job.json').is_file()]
-    return sorted(rows,key=lambda job:job['created_at'],reverse=True)
+    try:
+        with os.scandir(base) as entries:
+            names = [e.name for e in entries if RUN_ID.fullmatch(e.name) and not e.is_symlink()]
+    except FileNotFoundError:
+        return []
+    known, ended, rows = _ENDED.get(base, {}), {}, []
+    for name in names:
+        saved = known.get(name)
+        if include is not None and not include(name):
+            if saved:
+                ended[name] = saved
+            continue
+        folder = base/name
+        try:
+            stamp = (folder/'job.json').stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # A launch creates the folder before its record.
+        identity = (stamp.st_ino, stamp.st_size, stamp.st_mtime_ns)
+        if saved is None or saved[0] != identity:
+            try:
+                row = status(folder)
+                if type(row['created_at']) not in (int, float):
+                    raise ValueError('Invalid creation time')
+            except FileNotFoundError:
+                continue  # Removed while the list was read.
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, IntegrityError):
+                if include is None:
+                    # The text of some errors quotes the record, so the service log gets only the type and the place.
+                    logging.warning('Scene run %s has an unreadable record.', name, exc_info=True)
+                elif scene_id is None:
+                    rows.append(unreadable(folder, stamp))
+                continue
+            saved = identity, row
+        if saved[1]['state'] not in ACTIVE:
+            ended[name] = saved
+        if scene_id is None or saved[1].get("scene_id") == scene_id:
+            rows.append(dict(saved[1]))
+    # Replacing the map drops removed runs and needs no lock between the threads of the gateway.
+    _ENDED[base] = ended
+    return sorted(rows, key=lambda job: job['created_at'] or job['updated_at'], reverse=True)
 
 
-def plan_run(root,body,source=CONFIG,*,workspace="legacy"):
+def plan_run(root,body,source=CONFIG,*,workspace="legacy",require_horizon=True):
     from dozo.scenes import SceneStore
     if not isinstance(body,dict) or not {'scene_id','engine','mode'} <= set(body) <= {'scene_id','engine','mode','robot_id','checkpoint_id','checkpoint_digest','task_id','target_id','station_budget','adapter_pair','method'}:
         raise ValueError('Choose a saved scene, native engine and run mode')
@@ -266,8 +327,12 @@ def plan_run(root,body,source=CONFIG,*,workspace="legacy"):
     if adapter_run:
         from .adapter_binding import pin
         binding["adapter_pair"] = pin(root, workspace, body["adapter_pair"], scene)
-    return {'schema_version':1,**binding,**({'reconstructed_meshes':optics} if optics else {}),'scene':scene,'engine':body['engine'],'mode':body['mode'],'robot_id':selected,
+    plan = {'schema_version':1,**binding,**({'reconstructed_meshes':optics} if optics else {}),'scene':scene,'engine':body['engine'],'mode':body['mode'],'robot_id':selected,
             'settings':settings,'grasp':grasp,'usd_files':files, **({'target_id':target_id} if target_id is not None else {})}
+    if require_horizon and 'station_budget' in settings and target_id is not None:
+        from . import station_budget
+        station_budget.require_horizon(plan)
+    return plan
 
 
 def launch(root,body,gpu_status,*,on_create=None,sealed_store=None, world_binding=None,capture_camera=None,
@@ -287,7 +352,8 @@ def _launch(root,body,gpu_status,on_create,sealed_store,world_binding,capture_ca
     choice = body.pop("matrix_cell", None)
     if choice is not None and sealed_store is None:
         raise ValueError("Matrix cells require a prospectively sealed world-bound run.")
-    plan=plan_run(root,body,workspace=workspace)
+    # A matrix checked its own start poses when it was committed. Its cells stay runnable as planned.
+    plan=plan_run(root,body,workspace=workspace,require_horizon=choice is None)
     if template:
         revision, saved = template
         if plan.get("adapter_pair") != saved.get("adapter_pair"):
@@ -313,7 +379,7 @@ def _launch(root,body,gpu_status,on_create,sealed_store,world_binding,capture_ca
         if plan['mode']=='policy':
             from dozo.scenes.policy_registry import pin
             from dozo.training import vla_runs
-            from dozo.training.checkpoints import vla_guard
+            from dozo.training.cards import vla_guard
             parent = vla_runs.run_path(root,body['checkpoint_id'])
             if not (parent/'job.json').is_file():
                 raise KeyError('Checkpoint not found')
@@ -438,7 +504,7 @@ def finish(folder,plan):
             raise IntegrityError('Missing policy artifacts.')
         for name,expected_sha in report['artifacts'].items():
             path=folder/name
-            if path.is_symlink() or not path.is_file() or file_digest(path)!=expected_sha:
+            if path.is_symlink() or not path.is_file() or file_hash(path)!=expected_sha:
                 raise IntegrityError('Policy artifact changed: '+name)
         with (folder/'trace.jsonl').open() as trace:
             rows=[json.loads(line) for line in trace]
@@ -449,12 +515,14 @@ def finish(folder,plan):
         # the native renderer. Verify the actual model input and all decoder
         # outputs before accepting the simulated trajectory as a checkpoint test.
         mailbox=folder/'policy-exchange'
+        # Only OpenVLA decodes action tokens. Its receipt has one token per action dimension.
+        tokens=model.get('robot_policy',{}).get('id','openvla')=='openvla'
         for i,row in enumerate(rows):
             response=read(mailbox/f'{i}.json')
             if (response.get('step')!=i or any(row.get(k)!=response.get(k) for k in
                     ('rgb_sha256','pixels_sha256','action','normalized','token_ids','inference_ms')) or
-                    len(response.get('token_ids',[]))!=7 or len(response.get('action',[]))!=7 or
-                    response['rgb_sha256']!=file_digest(mailbox/f'{i}.png')):
+                    (tokens and len(response.get('token_ids',[]))!=7) or len(response.get('action',[]))!=7 or
+                    response['rgb_sha256']!=file_hash(mailbox/f'{i}.png')):
                 raise IntegrityError('Native step does not match its verified policy prediction.')
         # Use the admitted numerical environment: the HTTP host need not install
         # NumPy/SciPy. Check archived RGB against the inference receipts, rebuild
@@ -495,7 +563,7 @@ def finish(folder,plan):
         if (any(e[k]!=seed[k] for k in ('id','seed','split')) or e['file']!='episodes/'+seed['id']+'.npz' or
             (task is not GraspYellowCube and not task.score(e['left_excursion_m'], e['return_error_m'], True, plan['settings']['policy'])) or
             not math.isfinite(e['tcp_path_length_m']) or e['tcp_path_length_m']<plan['settings']['min_observed_travel_m'] or
-            file_digest(folder/e['file'])!=e['sha256']):
+            file_hash(folder/e['file'])!=e['sha256']):
             raise IntegrityError('Native episode failed verification')
     from .demo_artifacts import verify
     try:
@@ -504,7 +572,7 @@ def finish(folder,plan):
         raise IntegrityError(f"Invalid measured demonstration trace: {exc}") from exc
     if not all(e['task_success'] is True for e in rescored['episodes']):
         raise IntegrityError("The recorded native poses do not satisfy the demonstration task.")
-    return file_digest(folder/'demonstrations.json')
+    return file_hash(folder/'demonstrations.json')
 
 
 def worker(root,identity,leases):
@@ -536,13 +604,7 @@ def worker(root,identity,leases):
                 from dozo.scenes.method_target import inference_process as selector
                 processes.enter_context(selector(root,folder,plan,PACKAGE))
                 timeout+=plan['method']['policy']['episode_wall_time_s']
-            try:
-                subprocess.run(cmd,check=True,stdin=subprocess.DEVNULL,timeout=timeout,pass_fds=leases)
-            except subprocess.SubprocessError:
-                if plan['engine']=='isaac':
-                    # A failed Docker client can leave its named container running.
-                    (folder/'container-cleanup-required').touch(exist_ok=True)
-                raise
+            subprocess.run(cmd,check=True,stdin=subprocess.DEVNULL,timeout=timeout,pass_fds=leases)
         if digest(read(folder/'plan.json'))!=job['plan_digest']:
             raise IntegrityError('Saved scene plan changed during execution.')
         demo=finish(folder,plan)

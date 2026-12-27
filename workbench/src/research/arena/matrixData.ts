@@ -82,7 +82,7 @@ export function columnsFor(arena: Arena, sameProtocol = false): Column[] {
           thirdParty: score.third_party, pending: needsReview(score) && !score.verification,
           publisherRank: score.official_rank, publisherTotal: score.ranked_entries,
           href: arenaHref("board", { ...boardParams, ...(id.startsWith("robodojo") ? {task_model: model} : {}),
-            ...(sameProtocol && !eligible(score) ? {score_model: model} : {}) }),
+            score_model: model }),
           source: [src?.title ?? score.source, score.edition && "edition " + score.edition.slice(0, 10), score.source_revision?.replace("sha256 ", "snapshot ").slice(0, 17)].filter(Boolean).join(" · "),
           detail: [score.reported_model && "Entry “" + score.reported_model + "”", score.contributor && "run by " + score.contributor,
             success && "success " + fixed(success.value) + "%", score.protocol_note].filter(Boolean).join(" · ") || undefined,

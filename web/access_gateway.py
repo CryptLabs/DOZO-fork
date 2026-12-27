@@ -1,7 +1,6 @@
 """Serve the browser on the research host and a fixed set of internal workcell routes."""
 
 from functools import lru_cache
-from hashlib import sha256
 import hmac
 import http.client
 import json
@@ -13,26 +12,17 @@ import re
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from site_config import eligible_operator_address, site
+import api_routes
+from session import _json_result, _service_key, _workcell_json, _workcell_signature, principal, session_token
+from site_config import site
 from workbench_http import (
-    BROWSER_LICENSES, HANDBOOK_FILE, PUBLISHER_MARK, VENDOR_MODEL, is_document_navigation, send_file, send_http_error as reply,
+    APP_ENTRIES, HANDBOOK_FILE, LEGACY_PREVIEW_PATHS, VENDOR_MODEL, is_application_path, is_document_navigation,
+    is_public_build_file, send_file, send_http_error as reply,
 )
 from lab_tls import endpoint, peer_connection, request_origin
 
-APP_ENTRIES = frozenset(("/", "/login", "/workbench", "/workbench/", "/workbench/index.html"))
-LEGACY_PREVIEW_PATHS = frozenset((
-    "/", "/index.html", "/status.json", "/calibration.json", "/rgb.jpg", "/depth.jpg",
-    "/isaac-workcell.json", "/isaac-reference.jpg", "/isaac-render.jpg", "/isaac-real.jpg", "/isaac-hover.jpg",
-    "/isaac-grasp-status.json", "/isaac-grasp-replay.mp4", "/mujoco.html", "/mujoco-status.json",
-    "/mujoco-live.jpg", "/mujoco-replay.mp4", "/cam_high.jpg", "/cam_left_wrist.jpg", "/cam_right_wrist.jpg",
-    "/preview.mp4",
-))
 # Route families are public knowledge. Their records and operations are resolved after authorization.
-RESEARCH_API_FAMILIES = frozenset((
-    "access", "admin", "arena", "auth", "calibrations", "compute", "data", "hardware", "home", "hub", "integrations",
-    "isaac-grasp", "launch", "mujoco", "notifications", "ra", "research", "rsi", "runs", "scenes", "sim", "studies", "tasks",
-    "training", "v1", "workcell", "workcell-controls",
-))
+RESEARCH_API_FAMILIES = api_routes.FAMILIES | {"tasks", "workcell-controls"}
 # A family of an opt-in research component is unknown, before any session check, while it is not installed.
 COMPONENT_FAMILIES = {"rsi": "rsi"}
 
@@ -55,8 +45,6 @@ WORKCELL = frozenset(
 )
 WRIST_REQUEST = re.compile(r"/api/workcell-controls/([0-9a-f]{32})/(prepare|cancel|feedback)\Z")
 TASK_IMAGE = re.compile(r"/api/tasks/[a-f0-9]{32}/(?:sim|real)\.jpg\Z")
-# The robot models and the error-page stills are public so the sign-in page and a session-ended page can draw their scenes.
-PUBLIC_BUILD_FILE = re.compile(r"/workbench/(?:index\.html|site\.js|assets/[\w.-]+\.(?:js|css|woff2|glb)|model/(?:roarm\.urdf|(?:base_link|gripper_link|link[1-5])\.stl)|errors/\w+\.webp)\Z")
 PASS_HEADERS = ("Range", "If-None-Match", "Accept-Encoding", "X-Workcell-Action")
 RESPONSE_HEADERS = {
     "content-type",
@@ -86,10 +74,6 @@ def family_installed(h, family):
         return False  # no installation root or an unreadable receipt switches nothing on
 
 
-def is_public_build_file(path):
-    return path == BROWSER_LICENSES or PUBLIC_BUILD_FILE.fullmatch(path) is not None or PUBLISHER_MARK.fullmatch(path) is not None
-
-
 def _serve_entry(h):
     send_file(h, h.server.launch_root / "workbench/index.html")
     return False
@@ -104,18 +88,6 @@ def _upload_limit():
 def peer(h, role):
     node = getattr(h.server, "gateway_nodes", None) or site()["network"]
     return node[role]["host"], node[role]["port"]
-
-
-def research_can_edit(handler, *, admin_only=False):
-    """Use the active workspace resolved from the authenticated request."""
-    scope = getattr(handler, "resource_scope", None)
-    if scope is not None:
-        return scope.admin if admin_only else scope.editor
-    # Local integration fixtures can exercise writable and read-only transports without accounts.
-    return (getattr(handler.server, "allow_unauthenticated_fixture", False)
-            and handler.server.server_address[0] == "127.0.0.1"
-            and getattr(handler.server, "accounts", None) is None
-            and handler.client_address[0] in handler.server.operators)
 
 
 def browser_origin(h):
@@ -148,27 +120,6 @@ def valid_host(h, role):
     return request_origin(h).lower() in nodes["research"].get("browser_origins", ())
 
 
-def principal(h):
-    from auth_routes import session_token
-
-    token = session_token(h)
-    return h.server.accounts.principal(token) if token else None
-
-
-def _service_key(root):
-    try:
-        key = (root / "var/dozo/private/snapshot.key").read_bytes().strip()
-    except OSError:
-        return b""
-    return key if re.fullmatch(b"[a-f0-9]{64}", key) else b""
-
-
-def _workcell_signature(key, method, path, scope, stamp):
-    # The native snapshot credential is never sent on a browser-initiated request.
-    message = f"DOZO workcell request v1\n{method}\n{path}\n{scope}\n{stamp}".encode()
-    return hmac.digest(key, message, "sha256").hex()
-
-
 def _internal_workcell_request(h, path):
     if h.client_address[0] != peer(h, "research")[0]:
         return reply(h, 403, "Use the research workbench to access this resource.")
@@ -191,15 +142,6 @@ def _internal_workcell_request(h, path):
             h.actor = {"admin": proof[1] == "admin"}
             return True
     return reply(h, 403, "A request from the research gateway is required.")
-
-
-def trusted_operator_client(client):
-    """Only a directly connected, explicitly configured operator on a private network qualifies."""
-    network = site()["network"]
-    if client not in network["operator_clients"]:
-        return False
-    # A local process, SSH tunnel, or unsigned gateway request cannot identify the operator's device.
-    return eligible_operator_address(client, network)
 
 
 class _MonitorReader:
@@ -226,28 +168,6 @@ def _monitor_reader(server, actor_scope):
     return _MonitorReader()
 
 
-def _json_result(h, status, value, *, etag=False, peer_date=None):
-    body = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
-    tag = '"' + sha256(body).hexdigest() + '"' if etag and status == 200 else None
-    not_modified = tag and h.headers.get("If-None-Match") == tag
-    h.send_response(304 if not_modified else status)
-    h.send_header("Cache-Control", "private, no-cache" if tag else "no-store")
-    if peer_date:
-        h.send_header("X-Dozo-Workcell-Date", peer_date)
-    if tag:
-        h.send_header("ETag", tag)
-    if not not_modified:
-        h.send_header("Content-Type", "application/json")
-        h.send_header("Content-Length", str(len(body)))
-    h.end_headers()
-    if not not_modified and h.command != "HEAD":
-        try:
-            h.wfile.write(body)
-        except OSError:
-            pass
-    return False
-
-
 def _policy(h):
     from hardware_registry import read_admission
     try:
@@ -260,30 +180,6 @@ def _policy(h):
 def _disabled_reply(h, device, admission):
     return _json_result(h, 409, {"error": "Monitoring is disabled for this selection.",
                                  "code": "monitoring_disabled", "device": device, "admission": admission})
-
-
-def _workcell_json(nodes, path, headers, method="GET"):
-    conn = None
-    try:
-        conn = peer_connection("workcell", nodes, timeout=site()["ui"]["request_timeout_ms"] / 1000)
-        conn.request(method, path, headers=headers)
-        response = conn.getresponse()
-        if response.status != 200:
-            try:
-                message = json.loads(response.read()).get("error")
-            except (ValueError, AttributeError):
-                message = None
-            return response.status, {"error": message or "The workcell could not serve this observation."}, None
-        # The archive bounds its own page size. Browser cache budgets do not limit valid history.
-        packet = json.load(response)
-        if not isinstance(packet, dict):
-            raise ValueError("Invalid workcell observation")
-        return 200, packet, response.getheader("Date")
-    except (OSError, ValueError, http.client.HTTPException):
-        return 502, {"error": "The workcell observation is unavailable."}, None
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def _relay_observation(h, nodes, path, scope, key, admission):
@@ -425,7 +321,11 @@ def relay_workcell(h, actor):
                         break
                     next_check = time.monotonic() + check_interval
                 h.wfile.write(chunk)
+            # read1 returns EOF for an interrupted transfer even with bytes outstanding.
+            if not h.close_connection and result.length:
+                h.close_connection = True
     except (OSError, http.client.HTTPException):
+        h.close_connection = True
         if not started:
             reply(h, 502, "The peer lab service is unavailable.")
     finally:
@@ -507,14 +407,10 @@ def allow(h):
         if navigation and role == "research":
             return _serve_entry(h)
         return True
-    if path.startswith("/api/v1/arena/"):
-        from arena_exchange import machine
-        machine(h,path)
-        return False
-    if path == "/api/compute/agent.py" or path.startswith("/api/compute/agent/"):
-        # Registered machines report with their own key, before any browser session check.
-        from compute_api import serve_agent
-        serve_agent(h, path)
+    route = api_routes.match(path)
+    if route and route.own_auth == "machine":
+        # Non-browser clients authenticate inside the handler without a browser Origin or Cookie.
+        api_routes.handler(route)(h, path, None)
         return False
     if h.command in MUTATIONS and (role or secured):
         lengths = h.headers.get_all("Content-Length") or ["0"]
@@ -548,24 +444,25 @@ def allow(h):
                 return reply(h, 405, "This resource is read-only.")
     if listener and (role != "research" or not secured):
         return reply(h, 404, "Unknown research route.")
-    if path.startswith("/api/auth/") or path == "/api/admin/directory":
+    if route and route.own_auth == "account":
         if fixture and not secured:
             if path == "/api/auth/session" and h.command == "GET":
                 h.json_reply(200, {"required": False})
                 return False
             return reply(h, 404, "No account directory in this test fixture.")
-        from auth_routes import serve_auth
-
-        if serve_auth(h, path):
-            return False
-        return reply(h, 404, "Unknown account operation.")
+        api_routes.handler(route)(h, path, None)
+        return False
     if fixture and not secured:
         return True
     if not secured:
         return reply(h, 503, "Session authority unavailable.")
     try:
         actor = principal(h)
-    except (OSError, ValueError, http.client.HTTPException, sqlite3.Error):
+    except (OSError, sqlite3.Error) as exc:
+        from workbench_http import fault_reply
+        fault_reply(h, exc, "Session authority unavailable.")
+        return False
+    except (ValueError, http.client.HTTPException):
         return reply(h, 503, "Session authority unavailable.")
     if not actor:
         if protected_entry or (role == "research" and path in LEGACY_PREVIEW_PATHS and path.endswith(".html")):
@@ -586,88 +483,30 @@ def allow(h):
         and h.headers["X-Dozo-Workspace"] != (actor.get("workspace") or "")
     ):
         return reply(h, 409, "The active workspace has changed. Refresh this view.")
-    if path == "/api/workcell/admission" and role == "research":
-        from hardware_registry import serve_admission
-        serve_admission(h)
-        return False
-    if path == "/api/integrations/adapters" or path.startswith("/api/integrations/adapters/"):
+    if h.command in MUTATIONS and path.startswith("/api/"):
+        from write_routes import match
+        if match(h.command, path) is None:
+            if any(match(method, path) for method in MUTATIONS):
+                return reply(h, 405, "Unsupported method for this route.")
+            return reply(h, 404, "Unknown research route.")
+    if route and not route.scoped:
         if role != "research":
             return reply(h, 404, "Unknown research route.")
-        from adapter_api import serve
-        serve(h, path, actor)
-        return False
-    if path.startswith("/api/compute/"):
-        if role != "research":
-            return reply(h, 404, "Unknown research route.")
-        from compute_api import serve as serve_compute
-        serve_compute(h, path, actor)
-        return False
-    if path == "/api/notifications" or path.startswith("/api/notifications/"):
-        if role != "research":
-            return reply(h, 404, "Unknown research route.")
-        from notification_api import serve as serve_notifications
-        serve_notifications(h, path, actor)
-        return False
-    if path.startswith("/api/home/"):
-        if role != "research":
-            return reply(h, 404, "Unknown research route.")
-        from home_api import serve as serve_home
-        serve_home(h, path, actor)
-        return False
-    if path == "/api/hub/imports" or path.startswith("/api/hub/imports/"):
-        if role != "research":
-            return reply(h, 404, "Unknown research route.")
-        from hub_api import serve_hub
-        serve_hub(h, path, actor)
-        return False
-    if path == "/api/hardware/instances" and role == "research":
-        from hardware_instances import serve as serve_instances
-        serve_instances(h, actor)
-        return False
-    if path == "/api/hardware/observations" or path.startswith("/api/hardware/observations/"):
-        if role != "research":
-            return reply(h, 404, "Unknown research route.")
-        from hardware_observations import serve
-        serve(h, path, actor)
-        return False
-    if path == "/api/hardware/library" or path.startswith("/api/hardware/library/"):
-        if role != "research":
-            return reply(h, 404, "Unknown research route.")
-        from hardware_library import serve as serve_library
-        serve_library(h, path)
-        return False
-    if path == "/api/admin/hardware":
-        if role != "research" or not actor["admin"]:
+        if route.admin and not actor["admin"]:
             return reply(h, 403, "Platform administrator access required.")
-        from hardware_registry import serve_inventory
-
-        serve_inventory(h)
+        api_routes.handler(route)(h, path, actor)
         return False
     if path == "/api/hardware/discovery" and not actor["admin"]:
         return reply(h, 403, "Platform administrator access required.")
-    if listener:
-        if not actor["admin"]:
-            return reply(h, 403, "Platform administrator access required.")
-        from listener_settings import serve_listener
-
-        serve_listener(h, path)
-        return False
     if path.startswith("/workbench/handbook/"):
         return h.command in ("GET", "HEAD") or reply(h, 405, "Read-only user guide.")
     if path.startswith("/workbench/model/"):
         return h.command in ("GET", "HEAD") or reply(h, 405, "Read-only model.")
     workspace = actor.get("workspace")
-    if path == "/api/calibrations" or path.startswith("/api/calibrations/"):
-        if role != "research":
-            return reply(h, 404, "Unknown research route.")
-        from calibration_api import serve_calibrations
-        serve_calibrations(h, path, actor)
-        return False
     if controls:
         if role != "research" or not actor["admin"]:
             return reply(h, 403, "Platform administrator access required.")
         if h.command == "POST":
-            from auth_routes import session_token
             authority = h.server.accounts
             with authority.transaction() as db:
                 current = authority._principal(db, session_token(h), touch=False)
@@ -689,11 +528,7 @@ def allow(h):
             if h.command in MUTATIONS and grants[workspace] != "editor":
                 return reply(h, 403, "Editor access is required.")
         return relay_workcell(h, actor)
-    from workspace_scope import authorize, serve_management
-
-    if path.startswith("/api/access/"):
-        serve_management(h, path, actor, workspace)
-        return False
+    from workspace_scope import authorize
     return authorize(h, path, actor, workspace)
 
 
@@ -712,4 +547,8 @@ def headers(h):
         h.send_header("Vary", "Cookie, Accept, Sec-Fetch-Mode, Sec-Fetch-Dest")
     if path in APP_ENTRIES or getattr(h, "workbench_error_document", False):
         policy += "; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'"
+    elif not is_application_path(path):
+        # A record or a file of a workspace is data. Opened as a page, it has no origin and runs nothing.
+        # A browser plays a video in its own tab through a second request, which a sandbox would refuse.
+        policy += "; default-src 'none'; media-src 'self'" if getattr(h, "sends_video", False) else "; sandbox; default-src 'none'"
     h.send_header("Content-Security-Policy", policy)

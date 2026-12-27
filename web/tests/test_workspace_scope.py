@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from dozo.core.service_logging import ServiceFormatter
 from dozo.scenes import SceneStore
 from accounts import Accounts
 from resource_catalog import ResourceCatalog, ScopeDenied, limits
@@ -44,7 +46,7 @@ class Request:
         )
         self.client_address = ("127.0.0.1", 1)
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
-        self.headers = {"Content-Length": str(len(body))}
+        self.headers = {"Content-Type": "application/json", "Content-Length": str(len(body))}
         self.rfile, self.wfile = BytesIO(body), BytesIO()
         self.status, self.body, self.response_headers = 0, None, {}
 
@@ -74,14 +76,14 @@ class WorkspaceTests(unittest.TestCase):
 
     def management(self, p, path, method="GET", body=b""):
         req = Request(self.root, path, method, body)
-        scope.serve_management(req, urlsplit(path).path, p, p["workspace"])
+        scope.serve_management(req, urlsplit(path).path, p)
         return req
 
     def scene(self, p, path, method="GET", body=b""):
         req = Request(self.root, path, method, body)
         req.headers["X-Dozo-Config"] = SceneStore(self.root).revision()
         if scope.authorize(req, path, p, p["workspace"]):
-            serve_scenes(req, path, writing=method == "POST")
+            serve_scenes(req, path)
         return req
 
     def test_native_scene_copies_lists_and_direct_access(self):
@@ -103,6 +105,23 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(self.scene(actor(role="viewer"), "/api/scenes", "POST", raw).status, 403)
         self.assertEqual(self.scene(actor("alice", "unassigned"), "/api/scenes/unknown").status, 403)
+
+    def test_recent_runs_are_those_of_the_workspace(self):
+        from workbench_runs import serve_run
+        def names(group, count):
+            return [f"web-mujoco-{group:06d}{i:06d}" for i in range(count)]
+        with self.catalog.db(True) as db:
+            for workspace, owner, runs, when in (("alpha", "alice", names(1, 3), 1), ("beta", "bob", names(2, 101), 1000)):
+                for i, name in enumerate(runs):
+                    folder = self.root / "var/runs" / name
+                    folder.mkdir(parents=True)
+                    os.utime(folder, (when + i, when + i))
+                    db.execute("INSERT INTO resources VALUES('run',?,?,?,0)", (name, workspace, owner))
+        for person, expected in ((actor(), names(1, 3)[::-1]), (actor("bob", "beta"), names(2, 101)[:0:-1])):
+            req = Request(self.root, "/api/runs", "GET")
+            self.assertTrue(scope.authorize(req, "/api/runs", person, person["workspace"]))
+            serve_run(req, "/api/runs")
+            self.assertEqual((req.status, req.body), (200, expected))
 
     def test_resource_pages_follow_workspace_owner_and_native_sort_before_offset(self):
         n = limits()["inventory_page_size"]
@@ -233,6 +252,40 @@ class WorkspaceTests(unittest.TestCase):
         rows = self.management(admin, "/api/access/resources?kind=scene").body["resources"]
         self.assertEqual([(r["id"], r["state"]) for r in rows], [(scene["id"], "trashed")])
 
+    def test_a_damaged_run_record_keeps_the_resource_list(self):
+        a, admin = actor(), actor("admin", "legacy", admin=True)
+        for kind, prefix, base in (("scene-run", "scene-run-", "scenes"), ("vla", "vla-", "vla")):
+            good, damaged, other = [prefix + digit * 32 for digit in "123"]
+            for key, text in ((good, None), (damaged, "{"), (other, json.dumps({"id": "vla-elsewhere"}))):
+                folder = self.root / "var/dozo" / base / "runs" / key
+                folder.mkdir(parents=True)
+                row = {"id": key, "label": "Good run", "scene_name": "Good run", "scene_id": "scene-1",
+                       "state": "completed", "kind": "finetune", "has_checkpoint": False}
+                (folder / "job.json").write_text(text or json.dumps(row))
+                self.catalog.record(kind, key, "alpha", "alice")
+            for person in (a, admin):
+                with self.subTest(kind=kind, user=person["user"]):
+                    answer = self.management(person, "/api/access/resources?kind=" + kind)
+                    self.assertEqual(answer.status, 200, answer.body)
+                    self.assertEqual({r["id"]: (r["name"], r["state"]) for r in answer.body["resources"]},
+                                     {good: ("Good run", "active"), damaged: (damaged, "unreadable"),
+                                      other: (other, "unreadable")})
+
+    def test_the_service_log_does_not_quote_an_unreadable_record(self):
+        a, private = actor(), "PRIVATE_INSTRUCTION"
+        for kind, base in (("scene-run", "scenes"), ("vla", "vla")):
+            key = ("scene-run-" if kind == "scene-run" else "vla-") + "4" * 32
+            folder = self.root / "var/dozo" / base / "runs" / key
+            folder.mkdir(parents=True)
+            (folder / "job.json").write_bytes(json.dumps({"instruction": private}).encode() + b"\xff")
+            self.catalog.record(kind, key, "alpha", "alice")
+            with self.subTest(kind=kind), self.assertLogs(level="WARNING") as log:
+                rows = self.management(a, "/api/access/resources?kind=" + kind).body["resources"]
+                self.assertEqual([(row["id"], row["state"]) for row in rows], [(key, "unreadable")])
+                lines = [ServiceFormatter("gateway").format(record) for record in log.records]
+                self.assertTrue(any(key in line and "error_type" in line for line in lines), lines)
+                self.assertFalse([line for line in lines if private in line])
+
     def test_admin_file_transfer_respects_owner_quota_and_download_scope(self):
         a, b, admin = actor(), actor("bob", "beta"), actor("admin", "legacy", admin=True)
         row = self.management(a, "/api/access/files?name=notes", "POST", b"notes").body["file"]
@@ -350,7 +403,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.scene(actor("bob", "beta"), "/api/scenes/" + identity).status, 404)
 
     def test_arena_requires_both_the_benchmark_and_its_parent_in_the_workspace(self):
-        from preview_server import Handler
+        import arena_api
         from research_api import serve_research
         ids = ["vla-" + str(i) * 32 for i in range(1, 6)]
         for key, workspace, owner in zip(ids, ("alpha", "alpha", "beta", "beta", "beta"),
@@ -376,7 +429,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual({r["id"] for r in registry.body["runs"]}, {allowed, ids[2 if edit else 0]})
             req = Request(self.root, "/api/arena", "GET")
             self.assertTrue(scope.authorize(req, req.path, principal, principal["workspace"]))
-            Handler.arena_overview(req)
+            arena_api.arena_overview(req)
             self.assertEqual(req.status, 200)
             self.assertEqual([r["run_id"] for r in req.body["lab"]], [allowed])
             self.assertEqual(req.body["operator"], edit)
@@ -400,12 +453,12 @@ class WorkspaceTests(unittest.TestCase):
             req = Request(self.root, "/api/arena/review", "POST", decisions)
             req.actor = principal
             self.assertTrue(scope.authorize(req, req.path, principal, principal["workspace"]))
-            Handler.arena_write(req)
+            arena_api.arena_write(req, req.path)
             self.assertEqual(req.status, expected_status)
             if expected_status == 200:
                 read = Request(self.root, "/api/arena", "GET")
                 self.assertTrue(scope.authorize(read, read.path, principal, principal["workspace"]))
-                Handler.arena_overview(read)
+                arena_api.arena_overview(read)
                 self.assertTrue(req.body["operator"] and req.body["can_review"])
                 self.assertEqual(req.body["lab"], read.body["lab"])
                 self.assertEqual([c["id"] for c in req.body["checkpoints"]], [ids[0]])
@@ -519,7 +572,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(scope.authorize(req, retry, actor(), "alpha"))
         with patch("research_api.TrainingQueue") as queue:
             queue.return_value.get.return_value = {"id": job, "version_id": dataset, "state": "failed"}
-            serve_research(req, retry, writing=True)
+            serve_research(req, retry)
             self.assertEqual(req.status, 404)
             queue.return_value.retry.assert_not_called()
 

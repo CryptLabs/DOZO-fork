@@ -1,7 +1,12 @@
 """Exercise the same scene revision and operator checks as the mounted workbench."""
+from contextlib import closing, nullcontext
 from functools import partial
 from http.client import HTTPConnection
+import fcntl
 import hashlib
+import subprocess
+import time
+import gzip
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -13,7 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from preview_server import Handler
-from dozo.scenes import runtime
+from dozo.scenes import SceneStore, runtime
 from dozo.scenes.assets import material_url
 
 
@@ -45,6 +50,144 @@ class SceneHttpTest(unittest.TestCase):
             return resp.status, json.loads(resp.read())
         finally:
             conn.close()
+
+    def test_scene_filter_and_list_fields(self):
+        from resource_catalog import ResourceCatalog
+        from test_workspace_scope import Request, actor
+        from scene_api import serve_scenes
+        from workspace_scope import authorize
+        root = self.server.launch_root
+        catalog = ResourceCatalog(root)
+        base = "/api/scenes/runs"
+
+        def listing(workspace, query=""):
+            viewer = actor("v", workspace, "viewer")
+            request = Request(root, base + query, "GET")
+            self.assertTrue(authorize(request, base, viewer, workspace))
+            serve_scenes(request, base)
+            self.assertEqual(request.status, 200)
+            return request.body["runs"]
+
+        for i in range(3):
+            identity = f"scene-run-{i:032x}"
+            folder = runtime.run_folder(root, identity)
+            folder.mkdir(parents=True)
+            catalog.record("scene-run", identity, "alpha", "alice")
+            if i == 2:
+                (folder / "job.json").write_bytes(b"")
+                continue
+            runtime.write(folder / "job.json", dict(id=identity, scene_id="scene-" + str(i) * 64,
+                          artifact_sha256={"plan": "0" * 64}, plan_digest="1" * 64, report_sha256="2" * 64,
+                          engine="mujoco", mode="preview", state="completed", created_at=i + 1, updated_at=i + 1))
+        self.assertEqual(len(listing("alpha")), 3)
+        query = "?scene_id=scene-" + "1" * 64
+        [row] = listing("alpha", query)
+        self.assertEqual(row["scene_id"], "scene-" + "1" * 64)
+        self.assertEqual(listing("beta", query), [])
+        self.assertEqual(listing("alpha", "?scene_id="), [])
+        catalog.change("scene-run", row["id"], "archive", user="alice", workspace="alpha")
+        self.assertEqual(listing("alpha", query), [])
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual([job["id"] for job in self.request(base + query)[1]["runs"]], [row["id"]])
+        detail = self.request(base + "/" + row["id"])[1]
+        for field in ("artifact_sha256", "plan_digest", "report_sha256"):
+            self.assertNotIn(field, row)
+            self.assertIn(field, detail)
+
+    def test_world_bound_run_requires_mode(self):
+        status, body = self.request("/api/scenes/runs", {"family_id": "family", "world_id": "reference"},
+                                    SceneStore(self.server.launch_root).revision())
+        self.assertEqual(status, 400)
+        self.assertIn("mode", body["error"])
+
+    def test_cancel_stops_a_scene_run(self):
+        root = self.server.launch_root
+        store = SceneStore(root)
+        scene = store.save({"name": "Test", "objects": []})
+        python = root / ".mujoco-venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        pids = root / "native-pids"
+        worker = root / "mujoco/authored_scene.py"
+        worker.parent.mkdir()
+        worker.write_text(f"""
+import os, sys, subprocess, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+Path({str(pids)!r}).write_text(str(os.getpid()) + ' ' + str(child.pid))
+time.sleep(30)
+""")
+        with patch.object(runtime.gpu_devices, "inventory", return_value=[]):
+            job = runtime.launch(root, dict(scene_id=scene["id"], engine="mujoco", mode="preview"),
+                                 lambda **_: {"ready": True})
+        folder = runtime.run_folder(root, job["id"])
+        path = "/api/scenes/runs/" + job["id"]
+        stop = time.monotonic() + 5
+        while not pids.exists() or not pids.stat().st_size:
+            self.assertLess(time.monotonic(), stop, runtime.status(folder))
+            time.sleep(.03)
+        stop = time.monotonic() + 15
+        status, reply = self.request(path + "/cancel", {}, store.revision())
+        self.assertEqual(status, 200, reply)
+        self.assertTrue(reply.get("cancelling") or reply["state"] == "cancelled")
+        while runtime.status(folder)["state"] != "cancelled":
+            self.assertLess(time.monotonic(), stop, runtime.status(folder))
+            time.sleep(.03)
+        with (folder / "owner.lock").open("a") as lock:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    self.assertLess(time.monotonic(), stop)
+                    time.sleep(.03)
+        for pid in pids.read_text().split():
+            state = subprocess.run(["ps", "-p", pid, "-o", "stat="], capture_output=True, text=True).stdout.strip()
+            self.assertTrue(not state or state.startswith("Z"), state)
+        (folder / "cancel").unlink()
+        self.assertEqual(self.request(path + "/cancel", {}, store.revision()), (200, runtime.status(folder)))
+        self.assertFalse((folder / "cancel").exists())
+
+    def test_cancel_needs_an_editor(self):
+        from resource_catalog import ResourceCatalog
+        from test_workspace_scope import Request, actor
+        from scene_api import serve_scenes
+        from workspace_scope import authorize
+
+        root = self.server.launch_root
+        identity = "scene-run-" + "a" * 32
+        folder = runtime.run_folder(root, identity)
+        folder.mkdir(parents=True)
+        ResourceCatalog(root).record("scene-run", identity, "alpha", "alice")
+        runtime.write(folder / "job.json", dict(id=identity, engine="mujoco", mode="preview", state="running"))
+        path = "/api/scenes/runs/" + identity + "/cancel"
+        with (folder / "owner.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for user, status in ((actor(role="viewer"), 403), (actor("bob", "beta"), 404)):
+                request = Request(root, path, "POST", {})
+                request.headers["X-Dozo-Config"] = SceneStore(root).revision()
+                if authorize(request, path, user, user["workspace"]):
+                    serve_scenes(request, path)
+                self.assertEqual(request.status, status, request.body)
+                self.assertFalse((folder / "cancel").exists())
+
+    def test_run_list_is_compressed(self):
+        path = "/api/scenes/runs?scene_id=scene-" + "1" * 64
+        rows = [dict(id=f"scene-run-{i:032x}", state="completed") for i in range(100)]
+        with patch.object(runtime, "list_runs", return_value=rows), closing(HTTPConnection(*self.server.server_address)) as conn:
+            conn.request("GET", path)
+            raw = conn.getresponse()
+            self.assertIsNone(raw.getheader("Content-Encoding"))
+            body = raw.read()
+            self.assertEqual(json.loads(body)["runs"], rows)
+            conn.request("GET", path, headers={"Accept-Encoding": "gzip"})
+            compressed = conn.getresponse()
+            self.assertEqual(compressed.getheader("Content-Encoding"), "gzip")
+            self.assertEqual(compressed.getheader("Vary"), "Accept-Encoding")
+            self.assertEqual(gzip.decompress(compressed.read()), body)
+            conn.request("GET", path, headers={"If-None-Match": compressed.getheader("ETag")})
+            cached = conn.getresponse()
+            self.assertEqual((cached.status, cached.read()), (304, b""))
 
     def test_scene_thumbnail_variants_preserve_the_original_and_bound_poster_transfers(self):
         from contextlib import closing
@@ -253,6 +396,31 @@ class SceneHttpTest(unittest.TestCase):
         self.assertEqual(self.request(base)[1]['scenes'],[])
         self.assertTrue(self.request(base+'/'+made['id'])[1]['file']['trashed'])
         self.assertFalse(self.request(endpoint,{'action':'restore','version':removed['version']},revision)[1]['trashed'])
+
+    def test_a_storage_fault_is_logged_and_keeps_host_paths_out_of_the_reply(self):
+        base, root = '/api/scenes', str(self.server.launch_root)
+        revision = self.request(base+'/catalog')[1]['revision']
+        _, made = self.request(base, {'name':'Kept', 'objects':[]}, revision)
+        disk = self.server.launch_root / 'var/dozo/scenes/definitions' / (made['id']+'.json')
+        disk.unlink()
+        endpoint, trash = base+'/files/'+made['file']['id'], {'action':'trash', 'version':made['file']['version']}
+        library, runs = 'dozo.scenes.library.publish', 'dozo.scenes.runtime.list_runs'
+        faults = [(endpoint, None, None, None, 404)]
+        for code, where, target in ((28, library, root+'/files.json'), (13, library, root+'/files.json')):
+            faults.append((endpoint, trash, where, OSError(code, 'Fault', target), 503))
+        faults += [(base+'/runs', None, runs, OSError(code, 'Fault', root+'/record.json'), 503) for code in (5, 13)]
+        for path, body, where, error, expected in faults:
+            with self.subTest(path=path, error=error), self.assertLogs(level='ERROR') as log:
+                with patch(where, side_effect=error) if where else nullcontext():
+                    status, reply = self.request(path, body, revision if body else '')
+                self.assertEqual(status, expected, reply)
+                if expected == 404:
+                    self.assertEqual(reply['error'], 'A scene file is missing on the Simulation Computer. See the service log.')
+                self.assertNotIn(root, reply['error'])
+                self.assertNotIn('Errno', reply['error'])
+                self.assertIn(root, ''.join(log.output))
+        # A message written for the operator still arrives.
+        self.assertEqual(self.request(base+'/files/scene-'+'0'*64), (404, {'error':'Unknown scene file.'}))
 
     def test_recorded_files_resume_and_reject_changes(self):
         identity = 'scene-run-' + '1' * 32

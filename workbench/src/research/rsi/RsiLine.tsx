@@ -188,8 +188,8 @@ function Approval({ detail, rules, writable, busy, send }: {
           <div className="rsi-evidence"><span className="label">Paired development checks</span>
             {gate && gate.assigned > 0 ? <>
               <b className="mono">{gate.candidate} <small>vs</small> {gate.incumbent} <small>of {gate.assigned}</small></b>
-              <span className="rsi-pair"><span className="label">candidate</span><Passes name="Candidate" passed={gate.candidate} of={gate.assigned} /></span>
-              <span className="rsi-pair"><span className="label">incumbent</span><Passes name="Incumbent" passed={gate.incumbent} of={gate.assigned} /></span>
+              <span className="rsi-pair"><span className="label rsi-player">candidate</span><Passes name="Candidate" passed={gate.candidate} of={gate.assigned} /></span>
+              <span className="rsi-pair"><span className="label rsi-player">incumbent</span><Passes name="Incumbent" passed={gate.incumbent} of={gate.assigned} /></span>
               <span className="label">verified rate {signed(measured)} · {gate.healthy_flipped > 0 ? `${formatNumber(gate.healthy_flipped)} of healthy starts lost` : "no healthy start lost"}</span>
             </> : <span className="label">No paired check ran.</span>}</div>
           <div className="rsi-evidence"><span className="label">{gate?.gate === "paired_fixed" ? "Margin" : "Gate probability"}</span>

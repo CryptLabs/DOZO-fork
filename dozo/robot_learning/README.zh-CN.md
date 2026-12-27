@@ -12,7 +12,8 @@
 | [algorithms](algorithms) | 多个策略或世界模型可复用的学习、优化算法，例如岭回归。 |
 | [datasets](datasets) | 对齐图像与动作、校验文件、按回合划分训练与验证集。平台数据目录负责权限和版本管理。 |
 | [training](training) | 统一的策略微调入口和上游训练适配器。任务队列负责 GPU 分配、取消、指标和检查点留存。 |
-| [evaluation](evaluation) | 离线评测与仿真基准。每个评测器按自身支持的模型及动作协议接收检查点。 |
+| [evaluation](evaluation) | 离线评测与仿真基准。每个评测器按自身支持的模型及动作协议接收检查点。研究的注册表和运行程序也在这里。 |
+| [rsi](rsi) | 可选组件，分代改进一件产物，每一代都要通过门槛检查。[RSI 手册](../../docs/rsi.zh-CN.md) |
 | [deployment](deployment) 与 [robots](robots) | 加载策略、校验动作建议、接入机器人驱动。仿真与真机使用同一策略接口，现场控制器负责执行。 |
 | [配置](../../configs/robot_learning) | 项目统一管理默认配置和站点注册信息。新站点的私有模型服务配置放在 `configs/robot_learning/policies/agentic_robotics/agentic_policy_base/policy.local.json`。 |
 
@@ -34,8 +35,8 @@ python -m dozo.robot_learning.registry --register examples/policies/rgb_linear/e
 python -m dozo.robot_learning.registry
 ```
 
-已部署环境从研究主机安装目录下的 `runtime/` 执行注册命令，并传入扩展 JSON 的绝对路径。训练解释器未安装 pip 时，使用该 CUDA 环境已有的包安装工具。
+已部署环境从研究主机安装目录下的 `runtime/` 执行注册命令，并传入扩展 JSON 的绝对路径。训练解释器未安装 pip 时，使用该 CUDA 环境已有的包安装工具。开发时可用可编辑安装，正式发布时安装审查过的 wheel。
 
-6. 在 **Training** 选择 **RGB linear scene policy**、已保存的示范和 GPU。完成后可回到同一场景选择该检查点进行闭环测试。平台固定策略注册信息、数据和输出文件摘要。使用新 ID 可以并存不同版本。经过现场验收、满足设备动作约定的策略才应声明 `deploy`。真机交接还会验证参考场景回放、工作区权限、设备绑定、标定和现场确认。[真机部署手册](../../docs/physical-station.zh-CN.md)
+6. 在 **Training** 选择 **RGB linear scene policy**、已保存的示范和 GPU。完成后可回到同一场景选择该检查点进行闭环测试。平台固定策略注册信息、数据和输出文件摘要。已注册的 ID 或实现版本改变后，原来的选择失效。使用新 ID 可以并存不同版本。经过现场验收、满足设备动作约定的策略才应声明 `deploy`。真机交接还会验证参考场景回放、工作区权限、设备绑定、标定和现场确认。[真机部署手册](../../docs/physical-station.zh-CN.md)
 
-扩展文件含 `method`，可选配套的 `recipe` 和 `training`。方法描述包括标识、发行包与版本、类型、方向、接口、能力和权重文件名。配方提供页面名称和关联的策略。训练配置记录初始模型版本、数据协议和超参数。注册会原子写入 `configs/robot_learning/extensions/<id>.local.json`。重复注册相同内容会返回已有记录；修改同 ID 的内容会被拒绝。独立运行的数值适配器也可使用[向量推理协议](../../docs/inference-adapters.zh-CN.md)。
+扩展文件含 `method`，可选配套的 `recipe` 和 `training`。方法描述包括标识、发行包与版本、类型、方向、接口、能力和权重文件名。配方提供页面名称和关联的策略。训练配置记录初始模型版本、数据协议和超参数。注册会原子写入 `configs/robot_learning/extensions/<id>.local.json`。重复注册相同内容会返回已有记录；修改同 ID 的内容会被拒绝。已发布的协议和历史检查点保留原来记录的标识。独立运行的数值适配器也可使用[向量推理协议](../../docs/inference-adapters.zh-CN.md)。

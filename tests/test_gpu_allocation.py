@@ -17,6 +17,27 @@ from dozo.training import gpu_devices, vla_runs
 
 
 class GpuAllocationTest(unittest.TestCase):
+    def test_a_launch_waits_out_the_status_poll_but_not_another_run(self):
+        with TemporaryDirectory() as tmp:
+            root, card = Path(tmp), dict(index=0, uuid="GPU-poll", ready=True)
+            for name in ("simulation-gpu.lock", "gpu-GPU-poll.lock"):
+                requested = None if name.startswith("simulation") else ["GPU-poll"]
+                with self.subTest(lock=name):
+                    poll = gpu_devices.reservation(root, ["GPU-poll"])
+                    poll.__enter__()
+                    # The poll ends while the launch waits.
+                    with patch.object(gpu_devices.time, "sleep", side_effect=lambda _: poll.__exit__(None, None, None)) as wait:
+                        with gpu_devices.reservation(root, requested):
+                            self.assertLess(wait.call_args.args[0], .05)
+                    wait.assert_called_once()
+            with gpu_devices.reservation(root, ["GPU-poll"]), patch.object(gpu_devices.time, "sleep") as wait:
+                with self.assertRaisesRegex(ConfigChanged, "reserved by another run"), gpu_devices.reservation(root, ["GPU-poll"]):
+                    pass
+                wait.assert_called_once()
+                wait.reset_mock()
+                self.assertFalse(gpu_devices.available(root, [card])[0]["ready"])
+                wait.assert_not_called()
+
     def test_uuid_leases_are_atomic_across_processes_and_respect_existing_workers(self):
         cards = [dict(index=i, uuid=f"GPU-test-{i}", ready=True) for i in (0, 1)]
         with TemporaryDirectory() as tmp:

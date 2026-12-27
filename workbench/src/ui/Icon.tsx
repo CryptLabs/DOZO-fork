@@ -143,8 +143,6 @@ const paths = {
 
 /** The name of an icon in the set. */
 export type IconName = keyof typeof paths;
-/** Every icon name, in the order of the set. */
-export const iconNames = Object.keys(paths) as IconName[];
 
 /**
  * A decorative icon. Pass `label` when the icon is the only content of its control.

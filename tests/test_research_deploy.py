@@ -151,6 +151,98 @@ class ResearchMaintenanceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "protected state"):
                 research_backup.check_continuity(root, archive, {})
 
+    def test_restore_after_a_fresh_backup_reads_the_archive_once_and_still_finds_damage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            root, archive = base / "host", base / "backup"
+            db = root / "var/dozo/auth/accounts.sqlite3"
+            db.parent.mkdir(parents=True)
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute("CREATE TABLE accounts(user TEXT)")
+            data = root / "datasets/episode"
+            data.parent.mkdir()
+            data.write_bytes(b"original")
+            sealed = research_backup.backup(root, archive)["manifest_sha256"]
+            with patch.object(research_backup, "digest", wraps=research_backup.digest) as digest:
+                research_backup.restore(archive, base / "fresh", sealed, verified=True)
+                read = [call.args[0] for call in digest.call_args_list]
+            self.assertEqual([path for path in read if path.is_relative_to(archive)], [archive / "manifest.json"])
+            self.assertEqual((base / "fresh/datasets/episode").read_bytes(), b"original")
+            (archive / "data/datasets/episode").write_bytes(b"damaged!")
+            with self.assertRaisesRegex(ValueError, "Restored state differs"):
+                research_backup.restore(archive, base / "late", sealed, verified=True)
+            with self.assertRaisesRegex(ValueError, "recorded SHA-256"):
+                research_backup.restore(archive, base / "late", "0" * 64, verified=True)
+            with self.assertRaisesRegex(ValueError, "sealed inventory"):
+                research_backup.restore(archive, base / "late", sealed)
+            self.assertFalse((base / "late").exists())
+
+    def test_a_release_that_rejects_a_kept_override_stops_before_maintenance(self):
+        from scripts.stage_modules import stage as stage_modules
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            root, stage = base / "research", base / "stage"
+            overlay = stage / "overlay"
+            stage_modules(SCRIPTS.parent, overlay)
+            profile = overlay / "configs/research/workbench.json"
+            defaults = json.loads(profile.read_text())
+            saved = root / "configs/research/workbench.overrides.json"
+            saved.parent.mkdir(parents=True)
+            lifecycle.check_research_overrides(root, overlay)
+            saved.write_text(json.dumps({"training": {"default_epochs": defaults["training"]["max_epochs"]}}))
+            lifecycle.check_research_overrides(root, overlay)
+            defaults["training"]["max_epochs"] -= 1
+            profile.write_text(json.dumps(defaults))
+            (stage / "release.json").write_text(json.dumps({"role": "simulation", "files": deploy_project.inventory(overlay)}))
+            host = {"root": str(root), "new_install": False, "active_services": [], "pending_work": []}
+            with patch.object(lifecycle, "inspect_host", return_value=host), \
+                    patch.object(lifecycle, "command", side_effect=AssertionError("maintenance started")), \
+                    self.assertRaisesRegex(ValueError, "training.default_epochs"):
+                lifecycle.deploy(str(root), stage)
+            # Without a verdict on the settings, nothing may stop the services.
+            broken = base / "python"
+            broken.write_text("#!/bin/sh\necho 'No module named dozo' >&2\nexit 1\n")
+            broken.chmod(0o755)
+            with patch.object(lifecycle.sys, "executable", str(broken)), \
+                    self.assertRaisesRegex(RuntimeError, "could not be checked .* No module named dozo"):
+                lifecycle.check_research_overrides(root, overlay)
+
+    def test_an_edited_shipped_profile_is_reported_and_backed_up_and_stops_before_maintenance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            root, stage, overlay = base / "research", base / "stage", base / "stage/overlay"
+            for rel in ("configs/project/hub.json", "configs/assistant/assistant.json"):
+                for folder in (root, overlay):
+                    (folder / rel).parent.mkdir(parents=True)
+                    (folder / rel).write_text('{"shipped":true}')
+            files = deploy_project.inventory(overlay)
+            (stage / "release.json").write_text(json.dumps({"role": "simulation", "files": files}))
+            receipt = root / "var/dozo/releases/simulation.json"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text(json.dumps({"files": files}))
+            edited = root / "configs/project/hub.json"
+            edited.write_text('{"shipped":false}')
+            host = {"root": str(root), "new_install": False, "active_services": [], "pending_work": []}
+            with patch.object(lifecycle, "inspect_host", return_value=host), \
+                    patch.object(lifecycle, "command", side_effect=AssertionError("maintenance started")), \
+                    self.assertRaisesRegex(ValueError, "configs/project/hub.json"):
+                lifecycle.deploy(str(root), stage)
+            self.assertEqual(edited.read_text(), '{"shipped":false}')
+
+            db = root / "var/dozo/auth/accounts.sqlite3"
+            db.parent.mkdir()
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("CREATE TABLE accounts(user TEXT)")
+            with patch("platform.system", return_value="Linux"), patch("platform.machine", return_value="x86_64"), \
+                    patch.object(os, "getuid", return_value=1001), patch.object(lifecycle, "units", return_value=[]), \
+                    patch.dict(os.environ, {"DOZO_UV": fake_uv(base)}), patch.object(lifecycle.shutil, "which", return_value=None), \
+                    patch.object(Path, "is_dir", autospec=True,
+                                 side_effect=lambda folder: folder == Path("/run/systemd/system") or os.path.isdir(folder)):
+                self.assertEqual(lifecycle.inspect_host(root)["edited_profiles"], ["configs/project/hub.json"])
+            research_backup.backup(root, base / "backup")
+            self.assertEqual((base / "backup/data/configs/project/hub.json").read_text(), '{"shipped":false}')
+            self.assertFalse((base / "backup/data/configs/assistant").exists())
+
     def test_real_backup_exchange_retry_and_prepublication_failure(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as mocks:
             base = Path(temp).resolve()
@@ -188,7 +280,7 @@ class ResearchMaintenanceTests(unittest.TestCase):
                 if args[:4] == ("sudo","-n","systemctl","stop"):
                     states.clear()
                 if args[:4] == ("sudo","-n","systemctl","start"):
-                    states[:] = args[4:]
+                    states.extend(name for name in args[4:] if name not in states)
                 if args[0] == "bash" and fail_components:
                     raise RuntimeError("component failure")
                 return subprocess.CompletedProcess(args, 0, stdout="30\tdatasets\n")
@@ -272,6 +364,99 @@ class ResearchMaintenanceTests(unittest.TestCase):
             self.assertEqual(lifecycle.research_components.installed(root), ("studio",))
             self.assertEqual(set(retry["active_services"]), {unit, lifecycle.UNITS[2]})
 
+    def test_failed_acceptance_leaves_databases_that_the_restored_release_can_open(self):
+        from dozo.training.queue import TrainingQueue
+        gateway, training, _ = lifecycle.UNITS
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as mocks:
+            base = Path(temp).resolve()
+            root, stage = base / "research", base / "stage"
+            accounts = root / "var/dozo/auth/accounts.sqlite3"
+            accounts.parent.mkdir(parents=True)
+            with closing(sqlite3.connect(accounts)) as conn, conn:
+                conn.execute("CREATE TABLE accounts(user TEXT PRIMARY KEY, salt TEXT, hash TEXT, iterations INT)")
+            runtime = root / "runtime/.venv/bin/python"
+            runtime.parent.mkdir(parents=True)
+            runtime.write_text("#!/bin/sh\nexit 0\n")
+            runtime.chmod(0o755)
+            entry = root / "workbench/index.html"
+            entry.parent.mkdir()
+            entry.write_text("old")
+            queue = TrainingQueue(root)
+            incoming = stage / "overlay/workbench/index.html"
+            incoming.parent.mkdir(parents=True)
+            incoming.write_text("new")
+            (stage / "release.json").write_text(json.dumps({
+                "role": "simulation", "files": deploy_project.inventory(stage / "overlay"), "bundle_input_sha256": "test"}))
+            states, started = [gateway, training], []
+
+            def inspect(_, external_gpu_root):
+                return {"root": str(root), "new_install": False, "active_services": states[:], "pending_work": [],
+                        "required_commands_missing": [], "optional_components_present": {}}
+
+            def host(*args, **kwargs):
+                action = args[3] if args[:3] == ("sudo", "-n", "systemctl") else None
+                if action == "stop":
+                    states.clear()
+                for name in args[4:] if action == "start" else ():
+                    states.append(name)
+                    started.append((name, entry.read_text()))
+                    if name == training and entry.read_text() == "new":
+                        with closing(sqlite3.connect(queue.path)) as db, db:
+                            db.execute("ALTER TABLE jobs ADD COLUMN from_the_new_release TEXT")
+                            db.execute(f"PRAGMA user_version={TrainingQueue.schema_version + 1}")
+                    elif name == training:
+                        TrainingQueue(root)
+                return subprocess.CompletedProcess(args, 0, stdout="30\tvar/dozo\n")
+
+            for name, value in {"inspect_host": inspect, "command": host}.items():
+                mocks.enter_context(patch.object(lifecycle, name, value))
+            mocks.enter_context(patch.object(lifecycle, "check_units", return_value=[]))
+            mocks.enter_context(patch.object(lifecycle, "pending", return_value=[]))
+            mocks.enter_context(patch.dict(os.environ, {"DOZO_UV": fake_uv(base)}))
+            mocks.enter_context(patch.object(deploy_project, "filesystem_command", lambda *args: subprocess.run(args, check=True)))
+            https = mocks.enter_context(patch.object(lifecycle, "https_entry", return_value="https://fixture"))
+            running = mocks.enter_context(patch.object(lifecycle, "units", side_effect=lambda _: states[:]))
+
+            # The new worker migrates its queue, then the last check fails.
+            running.side_effect = lambda _: [gateway]
+            with self.assertRaisesRegex(RuntimeError, "did not recover"):
+                lifecycle.deploy(str(root), stage)
+            self.assertIn((training, "new"), started)
+            self.assertEqual(entry.read_text(), "old")
+            self.assertEqual(started[-1], (training, "old"))
+            with closing(sqlite3.connect(queue.path)) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], TrainingQueue.schema_version)
+
+            # A gateway that never answers must not have let the new worker touch a job.
+            running.side_effect = lambda _: states[:]
+            https.side_effect = OSError("gateway not reachable")
+            started.clear()
+            with self.assertRaisesRegex(OSError, "not reachable"):
+                lifecycle.deploy(str(root), stage)
+            self.assertEqual(started, [(gateway, "new"), (gateway, "old"), (training, "old")])
+
+            https.side_effect = None
+            started.clear()
+            self.assertEqual(lifecycle.deploy(str(root), stage)["result"], "deployed")
+            self.assertEqual(started, [(gateway, "new"), (training, "new")])
+            with self.assertRaisesRegex(Exception, "newer DOZO version"):
+                TrainingQueue(root)
+
+    def test_backup_space_covers_the_private_databases_of_the_candidate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, backups = Path(temp).resolve() / "research", Path(temp).resolve() / "backups"
+            for name, size in (("training/queue.sqlite3", 300), ("training/queue.sqlite3-wal", 50), ("hub/file.bin", 9000)):
+                path = root / "var/dozo" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"0" * size)
+            backups.mkdir()
+            usage = type("Usage", (), {"free": 1349})
+            with patch.object(lifecycle.shutil, "disk_usage", return_value=usage):
+                with self.assertRaisesRegex(RuntimeError, "1350 bytes"):
+                    lifecycle.check_space(root, backups, 1000)
+                usage.free = 1350
+                lifecycle.check_space(root, backups, 1000)
+
     def test_first_install_tls_failure_returns_empty_root_and_can_retry(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as mocks:
             base = Path(temp).resolve()
@@ -292,7 +477,7 @@ class ResearchMaintenanceTests(unittest.TestCase):
                     python.write_text("#!/bin/sh\nexit 0\n")
                     python.chmod(0o755)
                 if args[:4] == ("sudo", "-n", "systemctl", "start"):
-                    states[:] = args[4:]
+                    states.extend(name for name in args[4:] if name not in states)
                 if args[:4] == ("sudo", "-n", "systemctl", "stop"):
                     states.clear()
                 return subprocess.CompletedProcess(args, 0, stdout="")

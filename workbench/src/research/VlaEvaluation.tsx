@@ -68,7 +68,7 @@ export function ActionEvaluationPanel({
   if (!evaluation?.base && !evaluation?.adapted)
     return (
       <TrainingPanel title="Action evaluation" close={close}>
-        <p className="tl-empty">
+        <p className="empty-note">
           Held-out action predictions appear when the evaluation finishes.
         </p>
       </TrainingPanel>
@@ -341,7 +341,7 @@ export function TaskDialog({
                   play={(url) => play(url)}
                 />
               ) : (
-                <p className="tl-empty">No trials recorded for this task.</p>
+                <p className="empty-note">No trials recorded for this task.</p>
               )}
               {replay && (
                 <VideoPlayer

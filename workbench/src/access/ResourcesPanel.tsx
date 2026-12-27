@@ -2,6 +2,7 @@
 // training runs, VLA jobs and uploaded files, from GET /api/access/resources, with archive, restore, assign, rename,
 // permanent deletion of files and file upload (POST /api/access/resources and /api/access/files, served by
 // web/workspace_scope.py). Members see their active workspace; administrators see and filter every workspace.
+import { transferTimeout, writeJson } from "../write";
 import { navigateInApp } from "../appNavigation";
 import { useCallback, useEffect, useState } from "react";
 import { selectWorkspace, useAuth } from "../auth";
@@ -31,7 +32,8 @@ function resourceLink(row: ManagedResource) {
 }
 
 /** A resource's state in words. A scene in its library's trash is not active, though its grant is. */
-const stateLabels: Record<string, string> = { active: "Active", archived: "Archived", trashed: "In trash" };
+const stateLabels: Record<string, string> = { active: "Active", archived: "Archived", trashed: "In trash",
+  unreadable: "Unreadable record" };
 
 /**
  * The resource inventory of the caller's scope: the active workspace for a member, every workspace for an
@@ -162,10 +164,8 @@ export function ResourcesPanel({ directory }: { directory: Directory | null }) {
       const params = new URLSearchParams({ name: file.name });
       if (admin && targetWorkspace) params.set("workspace", targetWorkspace);
       if (admin && effectiveOwner) params.set("owner", effectiveOwner);
-      await readJson("/api/access/files?" + params, {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream", "X-Workcell-Action": "access" },
-        body: file,
+      await writeJson("/api/access/files?" + params, {
+        action:"access", headers:{"Content-Type":"application/octet-stream"}, body:file, timeout:transferTimeout(),
       });
     } else if (action && selected) {
       if (action === "assign" && (!targetWorkspace || !effectiveOwner))

@@ -23,6 +23,7 @@ export type ImportedBoard = ImportSpec & {
   revision: number;
   updated_at: number;
   checked_at: number;
+  archive_error?: string;
   last_error: string | null;
   created_by: string;
   submission_kind?: "published_claim" | "evaluation_run";

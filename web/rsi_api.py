@@ -29,7 +29,7 @@ GET  /api/rsi/lines/<line>/revisions/<revision>.json
      revision's SHA-256 before the first byte; HEAD sends the headers only
 
 ROW = {"id", "title", "plugin", "state", "reason", "generation", "generations", "approval", "current",
-       "current_sha256", "pending": null | {"generation", "kind": "promote" | "rollback"}, "active_run", "n",
+       "current_sha256", "pending": null | {"generation", "kind": "promote" | "rollback", "sha256"}, "active_run", "n",
        "created_by", "created_at", "updated_at", "last_decision": null | {"generation", "outcome"},
        "revisions": [{"id", "kind", "generation", "sha256", "superseded"}], "integrity_error": null | message}
 DETAIL = {"line": line.json as stored (settings, history, attempts, next_verdict, ...),
@@ -80,13 +80,16 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 import study_api
-from research_api import read_body, send_snapshot
-from workspace_scope import ownership_write
+from json_request import request_body
+from research_api import send_snapshot
+from workbench_http import SYSTEM_FAILURES, fault_reply
+from session import ownership_write
+from dozo.core.records import digest_json
 from dozo.core import research_components
 from dozo.core.research_config import ConfigChanged
 from dozo.data.integrity import IntegrityError
-from dozo.robot_learning.evaluation import study_runs
-from dozo.robot_learning.rsi import driver, lines, profile, records, store
+from dozo.robot_learning.evaluation import study_records
+from dozo.robot_learning.rsi import driver, lines, profile, store
 
 BASE = "/api/rsi"
 ACTION_HEADER = "rsi"
@@ -201,7 +204,7 @@ def _run(root, workspace, run_id):
     if not run_id:
         return None
     try:
-        return study_runs.get(root, workspace, run_id)
+        return study_records.get(root, workspace, run_id)
     except (KeyError, OSError, ValueError):
         return None
 
@@ -243,11 +246,11 @@ def _head(root, workspace, line):
         found = _run(root, workspace, line["active_run"])
         active = {"id": line["active_run"], "state": found[1]["state"] if found else None,
                   "message": found[1].get("message") if found else None,
-                  "progress": study_runs.read_progress(found[0]) if found else None}
+                  "progress": study_records.read_progress(found[0]) if found else None}
     pending = line.get("pending")
     if pending:
         try:
-            digest = records.digest(lines.pending_artifact(root, workspace, line))
+            digest = digest_json(lines.pending_artifact(root, workspace, line))
         except (IntegrityError, ValueError, OSError):
             # Keep the verified revisions and recovery actions available, including Decline.
             digest = None
@@ -264,7 +267,7 @@ def _generations(root, workspace, line, base):
                      if path.is_dir() and path.name.isdecimal() and str(int(path.name)) == path.name) if base.is_dir() else []
     folders = [(g, base / str(g), _record(base / str(g) / "decision.json")) for g in numbers]
     completed = {g: decision for g, _, decision in folders if g < line["generation"] and decision is not None}
-    generations, settled, carried = [], [], None
+    generations, settled = [], []
     for g, folder, decision in folders:
         owner = _record(folder / "run.json")
         run_id = owner.get("run") if isinstance(owner, dict) else None
@@ -279,7 +282,14 @@ def _generations(root, workspace, line, base):
         if done:
             if decision is not None:
                 settled.append(decision)
-            carried = _record(folder / "carried.json") or carried
+    # Read one cumulative record. If a legacy line lacks the final file, keep
+    # its last good record and ignore any in-progress generation.
+    carried = None
+    for g, folder, _ in reversed(folders):
+        if g < line["generation"]:
+            carried = _record(folder / "carried.json")
+            if carried:
+                break
     latest = next((d for d in reversed(settled) if isinstance(d.get("credit"), dict)), None)
     credit = None if latest is None else {
         "generation": latest["generation"],
@@ -321,7 +331,7 @@ def _act(handler, root, workspace, user, line_id, action, expected_revision):
     ``ownership_write``, so editor access is re-checked at commit time.
     """
     store.read(root, workspace, line_id)  # a line of another workspace is unknown before the body is read
-    body = read_body(handler, MAX_ACTION_BYTES)
+    body = request_body(handler, MAX_ACTION_BYTES)
     allowed = {"base_revision", "revision"} if action == "rollback" else {"base_revision"}
     unknown = sorted(set(body) - allowed)
     if unknown:
@@ -333,13 +343,14 @@ def _act(handler, root, workspace, user, line_id, action, expected_revision):
     return _changed(handler, 200, _row(root, workspace, saved))
 
 
-def serve_rsi(handler, path, writing=False):
+def serve_rsi(handler, path, actor=None):
     """Serve every ``/api/rsi`` route for the session's workspace (contract in the module docstring).
 
-    ``writing`` is set for a POST. Lines live under the session's workspace, so a line ID from another
+    Lines live under the session's workspace, so a line ID from another
     workspace reads as unknown (404). A revision download goes through Studies' download authorization
     after its digest is checked.
     """
+    writing = handler.command not in ("GET", "HEAD")
     root = handler.server.launch_root
     if not installed(root):
         return handler.json_reply(404, dict(UNKNOWN))
@@ -356,7 +367,7 @@ def serve_rsi(handler, path, writing=False):
             if sent != profile.revision():
                 return handler.json_reply(409 if sent else 428, {"error": "Reload the RSI catalog and review the current settings."})
             if path == BASE + "/lines":
-                body = read_body(handler, MAX_LINE_BYTES)
+                body = request_body(handler, MAX_LINE_BYTES)
                 with ownership_write(handler):
                     created = store.create(root, workspace, user, body, expected_revision=sent)
                 return _changed(handler, 202, _row(root, workspace, created))
@@ -390,10 +401,8 @@ def serve_rsi(handler, path, writing=False):
         return handler.json_reply(409, {"error": str(exc)})
     except (ValueError, TypeError) as exc:
         return handler.json_reply(400, {"error": str(exc)})
-    except PermissionError:
-        return handler.json_reply(403, {"error": "The Simulation Computer refused access to an RSI record."})
-    except OSError as exc:
-        return handler.json_reply(503, {"error": "RSI is unavailable: " + str(exc)})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "RSI is unavailable. See the service log.")
 
 
 # ---- the driver thread ----------------------------------------------------------------------------

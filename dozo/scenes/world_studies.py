@@ -9,15 +9,28 @@ import sqlite3
 import tempfile
 import time
 
+from dozo.core.sqlite_read import open_existing
 from dozo.robot_learning.policies.agentic_robotics.world_learning.world_learning_protocol import digest
 from dozo.data.native import open_native
 from dozo.scenes.world_skills import experience
 
 
+def _database_path(root):
+    return Path(root) / "var/dozo/world-studies/registry.sqlite3"
+
+
+def has_workspace_records(root, workspace):
+    with open_existing(_database_path(root)) as db:
+        return db is not None and db.execute(
+            "SELECT 1 FROM studies WHERE workspace=? LIMIT 1", (workspace,)
+        ).fetchone() is not None
+
+
 def _catalog(root):
-    folder = Path(root) / "var/dozo/world-studies"
+    path = _database_path(root)
+    folder = path.parent
     folder.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(folder / "registry.sqlite3", timeout=20)
+    db = sqlite3.connect(path, timeout=20)
     db.row_factory = sqlite3.Row
     db.execute("CREATE TABLE IF NOT EXISTS studies (workspace TEXT, id TEXT, title TEXT NOT NULL, "
                "created REAL NOT NULL, detail TEXT NOT NULL, PRIMARY KEY(workspace,id))")
@@ -199,12 +212,29 @@ def publish(root, workspace, folder, title, *, source_run=None, scene_id=None, t
         db.close()
 
 
+def read_supporting(root, study, name):
+    """Return a published study's supporting JSON document. Raises ValueError when its bytes have changed."""
+    asset = study["supporting"][name]
+    with open_native(Path(root) / "var/dozo/world-studies" / study["id"] / asset) as stream:
+        raw = stream.read()
+    if hashlib.sha256(raw).hexdigest() != asset.split(".")[0]:
+        raise ValueError(f"The published {name} of this study has changed.")
+    return json.loads(raw)
+
+
 def studies(root, workspace, identity=None):
+    """Return the stored record of study ``identity``, or a list row for each study of ``workspace``, newest first.
+
+    ``prior_card`` in a list row says that the study reused the skill card of another study.
+    """
     db, _ = _catalog(root)
     try:
         if identity is None:
-            return [dict(row) for row in db.execute("SELECT id,title,created,json_extract(detail,'$.scene_id') AS scene_id,json_extract(detail,'$.transfer_scene_id') AS transfer_scene_id,json_extract(detail,'$.source_run') AS source_run FROM studies WHERE workspace=? ORDER BY created DESC",
-                                                    (workspace,))]
+            rows = db.execute("""SELECT id, title, created, json_extract(detail, '$.scene_id') AS scene_id,
+                json_extract(detail, '$.transfer_scene_id') AS transfer_scene_id, json_extract(detail, '$.source_run') AS source_run,
+                json_extract(detail, '$.supporting."prior-skill.json"') IS NOT NULL AS prior_card
+                FROM studies WHERE workspace=? ORDER BY created DESC""", (workspace,))
+            return [{**row, "prior_card": bool(row["prior_card"])} for row in map(dict, rows)]
         row = db.execute("SELECT detail FROM studies WHERE workspace=? AND id=?", (workspace, identity)).fetchone()
         if row is None:
             raise FileNotFoundError("Study unavailable in this workspace.")

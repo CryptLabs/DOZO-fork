@@ -7,6 +7,8 @@
 // (workcell devices and the workcell label) and the jobs and machines parts of /api/compute/state where it needs a fixed state,
 // runs the real dozo/compute/agent.py with one-time join codes, posts synthetic heartbeats with the agent's key, and creates a
 // disposable viewer account in the workcell workspace.
+import { dialogRelease } from "./dialog-release.mjs";
+import { queueKeys } from "./keyboard.mjs";
 import assert from "node:assert/strict";
 import { decideDraft } from "./draft-decisions.mjs";
 import { execFileSync } from "node:child_process";
@@ -117,7 +119,6 @@ try {
   await grid.getByText("Awaiting first report").waitFor();
   assert.doesNotMatch(await grid.innerText(), /Not answering|New jobs skip/);
   assert.doesNotMatch(await stats.innerText(), /0 \/ 0|not answering/);
-  await page.unroute(machinesUrl, beforeReport);
   assert.equal(await stats.getByText("Reading jobs…", {exact:true}).count(), 2);
   assert.doesNotMatch(await stats.innerText(), /nothing running|the queue is empty/);
   // A failed jobs read shows the server's error in a banner with Retry, and both stats say the jobs are unavailable.
@@ -145,7 +146,7 @@ try {
   const partial = page.locator(".banner").filter({hasText:"Study jobs are unavailable"});
   await partial.waitFor();
   assert.equal(await stats.getByText("Excludes study jobs").count(), 2);
-  await page.getByRole("tab", {name:/Queue .*1 waiting/}).waitFor();
+  await page.getByRole("link", {name:/Queue .*1 waiting/}).waitFor();
   await retryJobs("queued", partial);
   await partial.waitFor({state:"detached"});
   await stats.getByText("next: Fixture training").waitFor();
@@ -153,14 +154,16 @@ try {
   await queueError.getByText(/Showing the last queue reading/).waitFor();
   assert.ok(await stats.getByText("next: Fixture training").isVisible());
   await retryJobs("empty");
-  await stats.getByText("the queue is empty").waitFor();
-  assert.ok(await stats.getByText("nothing running").isVisible());
+  await page.getByRole("link", {name:/Queue .*0 running · 0 waiting/}).waitFor();
+  await stats.waitFor({state:"detached"});
+  await page.unroute(machinesUrl, beforeReport);
   assert.equal(await queueError.count(), 0);
   await page.unroute(jobsUrl);
 
   // Add a machine: the dialog creates a one-time join command; the real agent joins with it.
-  await add.click();
   const dialog = page.getByRole("dialog", {name:"Add a machine"});
+  await dialogRelease(page, add, dialog, dialog.getByLabel("Name"));
+  await add.click();
   // The dialog asks for the work a machine takes, not a machine type. Without a configured workcell,
   // Edge inference leaves the name empty.
   assert.equal(await dialog.getByRole("combobox").count(), 0);
@@ -249,17 +252,28 @@ try {
   await other.waitFor({state:"detached"});
   await checkCards([2]);
 
-  // Holding new jobs is global and reversible; running work continues.
+  // Holding new jobs is global and reversible; running work continues. The gateway could not write the audit entry
+  // of this change, which the notice says once.
+  const unaudited = async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json:{...await response.json(), audit_recorded:false}});
+  };
+  await page.route("**/api/compute/machines", unaudited);
   await page.getByRole("button", {name:"Hold new jobs"}).click();
   await page.getByRole("alert").or(page.locator(".banner")).getByText(/New jobs are held on every registered machine/).first().waitFor();
+  const missing = page.getByRole("status").filter({hasText:"no audit entry"});
+  await missing.filter({hasText:"New jobs are held on every registered machine."}).waitFor();
+  assert.equal(await missing.count(), 1);
+  await page.unroute("**/api/compute/machines", unaudited);
   await page.getByLabel("Notifications").getByRole("button", {name:"Dismiss", exact:true}).click();
   await page.getByRole("button", {name:"Release new jobs"}).click();
   await page.getByRole("button", {name:"Hold new jobs"}).waitFor();
+  assert.equal(await missing.count(), 0);
   await page.getByRole("status").filter({hasText:"Registered machines take new"}).getByRole("button", {name:"Dismiss"}).click();
 
-  // The Queue tab charts the last 12 hours with a hover reading, and the last rules row stays clear of
+  // The Queue tab charts the last 12 hours with a hover reading, and the timeline stays clear of
   // the assistant button when scrolled to the end.
-  await page.getByRole("tab", {name:/Queue/}).click();
+  await page.getByRole("link", {name:/Queue/}).click();
   await page.getByText("Last 12 hours").waitFor();
   const tip = page.locator(".chart-inspector-reading");
   await page.locator(".cp-lane-track").first().hover();
@@ -276,11 +290,10 @@ try {
   const reordered = route => route.fulfill({json:{jobs:jobOrder.map(key => fixtureJobs[key]), processes:{}, can_manage:true,
     now:Date.now() / 1000}});
   await page.route(jobsUrl, reordered);
-  await page.getByRole("tab", {name:"Queue 1 running · 1 waiting"}).waitFor();
+  await page.getByRole("link", {name:"Queue 1 running · 1 waiting"}).waitFor();
   const jobRows = page.getByRole("table", {name:"Jobs"}).getByRole("row");
   const selectedJob = page.getByRole("complementary", {name:"Selected job"}).locator(".cp-panel-title");
-  await jobRows.filter({hasText:"Waiting fixture"}).click();
-  assert.equal(await selectedJob.innerText(), "Waiting fixture");
+  await queueKeys(jobRows, selectedJob);
   jobOrder = ["waiting", "starting"];
   await jobRows.nth(1).filter({hasText:"Waiting fixture"}).waitFor();
   assert.equal(await selectedJob.innerText(), "Waiting fixture");
@@ -290,19 +303,57 @@ try {
   assert.equal(await jobRows.filter({hasText:"Waiting fixture"}).count(), 0);
   assert.equal(await selectedJob.innerText(), "Starting fixture");
   await show.getByRole("button", {name:"All"}).click();
+  // A run cancelled while it waited never started: no growing wait and no block on a lane, whether its record names a
+  // machine or not.
+  const hour = 3600, ended = Date.now() / 1000 - 8 * hour;
+  for (const [key, title, more] of [["placed", "Cancelled on a machine", {source:"study", kind:"Study", machine:"simulation"}],
+    ["unplaced", "Cancelled without a machine", {source:"study", kind:"Study", machine:""}],
+    ["dequeued", "Cancelled in the training queue", {source:"training", kind:"Training", machine:"simulation"}],
+    ["trained", "Trained model", {source:"training", kind:"Training", state:"completed", machine:"simulation", started_at:ended - 600}],
+    ["older", "Trained before the history", {source:"training", kind:"Training", state:"completed", machine:"simulation", start_unknown:true}]])
+    fixtureJobs[key] = {id:key + "-fixture", title, state:"cancelled", requests:{gpus:1}, created_at:ended - hour, started_at:null, finished_at:ended, ...more};
+  fixtureJobs.trained.gpu_index = 0;
+  fixtureJobs.parallel = {...fixtureJobs.trained, id:"parallel", title:"Parallel model"};
+  fixtureJobs.secondGpu = {...fixtureJobs.trained, id:"secondGpu", title:"Second device", gpu_index:1};
+  jobOrder = ["placed", "unplaced", "dequeued", "trained", "older", "parallel", "secondGpu"];
+  const blocks = page.locator(".cp-lane .cp-block");
+  await blocks.filter({hasText:"Trained model"}).waitFor();
+  assert.equal(await blocks.filter({hasText:"Cancelled"}).count(), 0);
+  const gpu0 = page.locator(".cp-lane").filter({hasText:"Trained model"});
+  assert.equal(await gpu0.locator(".cp-block").count(), 2);
+  const bounds = await gpu0.locator(".cp-block").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect()));
+  assert.ok(bounds[0].bottom <= bounds[1].top, "Simultaneous jobs on one GPU do not overlap");
+  await page.locator(".cp-lane").filter({hasText:"Second device"}).getByText("GPU 1", {exact:true}).waitFor();
+  for (const title of ["Cancelled on a machine", "Cancelled without a machine", "Cancelled in the training queue"]) {
+    const cells = jobRows.filter({hasText:title}).getByRole("cell");
+    assert.equal(await cells.last().innerText(), "not started");
+    assert.equal(await cells.nth(2).innerText(), "Did not run");
+    await jobRows.filter({hasText:title}).getByRole("button").click();
+    const facts = page.getByRole("complementary", {name:"Selected job"}).locator("dl > div");
+    assert.match(await facts.filter({hasText:"Started"}).innerText(), /not started/);
+    assert.match(await facts.filter({hasText:"Runs on"}).innerText(), /Did not run/);
+  }
+  assert.equal(await jobRows.filter({hasText:"Trained model"}).getByRole("cell").last().innerText(), "10 min");
+  // A run whose start is older than the records of its queue did run, for an unknown time.
+  const older = jobRows.filter({hasText:"Trained before the history"});
+  assert.equal(await older.getByRole("cell").last().innerText(), "—");
+  assert.notEqual(await older.getByRole("cell").nth(2).innerText(), "Did not run");
+  await older.getByRole("button").click();
+  assert.match(await page.getByRole("complementary", {name:"Selected job"}).locator("dl > div").filter({hasText:"Started"}).innerText(), /not recorded/);
+  assert.equal(await blocks.filter({hasText:"Trained before the history"}).count(), 1);
   await page.unroute(jobsUrl, reordered);
   await page.setViewportSize({width:1200, height:720});
   const launcher = page.locator(".ra-fab");
   await launcher.waitFor();
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  const queueRules = await page.locator(".cp-rules").boundingBox();
+  const timeline = await page.locator(".cp-timeline").boundingBox();
   const toolbar = await launcher.boundingBox();
-  assert.ok(queueRules.y >= toolbar.y + toolbar.height && queueRules.y + queueRules.height <= 720,
-    "The last queue row is fully visible below the assistant.");
+  assert.ok(timeline.y + timeline.height >= toolbar.y + toolbar.height && timeline.y + timeline.height <= 721,
+    "The bottom of the timeline is visible below the assistant.");
   await page.setViewportSize({width:1440, height:900});
 
   // Usage: GPU-hours from the ledger by day, workspace and machine, and the same rows as CSV.
-  await page.getByRole("tab", {name:/Usage/}).click();
+  await page.getByRole("link", {name:/Usage/}).click();
   const perDay = page.getByRole("region", {name:"GPU-hours allocated per day by workspace"});
   await perDay.getByRole("img", {name:"GPU-hours allocated per day by workspace, 14 days"}).waitFor();
   // The per-day reading follows the pointer, pins on click, steps with the arrow keys and closes with Escape.
@@ -328,11 +379,12 @@ try {
   assert.ok(csv.startsWith("date,workspace,machine,machine_name,gpu_hours"));
   assert.match(csv, /,workcell,simulation,Simulation Computer,\d/);
   await page.getByRole("button", {name:"30 days"}).click();
-  await page.getByRole("tab", {name:"Usage 30 d"}).waitFor();
+  await page.getByRole("link", {name:"Usage 30 d"}).waitFor();
   await perDay.getByRole("img", {name:"GPU-hours allocated per day by workspace, 30 days"}).waitFor();
 
   // Placement rules: the night window, scheduled kinds and per-machine reserve, saved against their revisions.
-  await page.getByRole("tab", {name:"Placement rules"}).click();
+  await page.getByRole("link", {name:"Placement rules"}).click();
+  await page.locator(".cp-placement").filter({hasText:"separate queues"}).waitFor();
   // The night window reads in gateway time, and Save rules waits for an edit. A reserve edit shows the
   // largest GPU run the machine could take now.
   const night = page.getByRole("region", {name:"Night window"});
@@ -348,12 +400,15 @@ try {
   await night.getByRole("combobox", {name:"Starts"}).click();
   await page.getByRole("option", {name:"19:00"}).click();
   // Leaving with unsaved rules asks first; declining keeps the draft.
-  await page.getByRole("tab", {name:/Machines/}).click();
+  await page.getByRole("link", {name:/Machines/}).click();
   await decideDraft(page, "Discard the unsaved placement rules?");
   assert.equal(await keep.inputValue(), "4");
   // Saving writes both changes; a write against the settings revision read before them is refused with 409.
+  await page.route("**/api/compute/settings", unaudited);
   await saveRules.click();
   await page.getByText("Rules saved. RunPod pod keeps 4 GiB free per GPU.").waitFor();
+  await missing.filter({hasText:"Rules saved."}).waitFor();
+  await page.unroute("**/api/compute/settings", unaudited);
   const saved = await (await context.request.get(origin + "/api/compute/state")).json();
   assert.equal(saved.config.night_window.start_hour, 19);
   assert.equal(saved.machines.find(m => m.id === machine).rules.keep_free_gb, 4);
@@ -451,10 +506,10 @@ try {
   await reader.getByRole("region", {name:"Night window"}).getByText("19:00").waitFor();
   assert.equal(await reader.getByRole("button", {name:"Save rules"}).count(), 0);
   assert.equal(await reader.getByLabel("Keep free per GPU on RunPod pod, GiB").count(), 0);
-  await reader.getByRole("tab", {name:/Machines/}).click();
+  await reader.getByRole("link", {name:/Machines/}).click();
   await reader.getByRole("link", {name:/RunPod pod/}).waitFor();
   assert.equal(await reader.getByRole("button", {name:"Add a machine"}).count(), 0);
-  await reader.getByRole("tab", {name:/Usage/}).click();
+  await reader.getByRole("link", {name:/Usage/}).click();
   const own = reader.getByRole("region", {name:"By workspace and machine"});
   await own.getByRole("cell", {name:"workcell", exact:true}).waitFor();
   await own.getByText("your workspace only", {exact:false}).waitFor();
@@ -520,7 +575,7 @@ try {
   await tip.waitFor({state:"detached"});
   await page.locator(".cp-fact", {hasText:"CPU"}).getByText("0.4%").waitFor();
   await page.getByRole("button", {name:"Last day"}).click();
-  await chart("CPU").locator("svg, .cp-chart-empty").first().waitFor();
+  await chart("CPU").locator("svg, .empty-note").first().waitFor();
   await page.getByRole("button", {name:"Live"}).click();
   // The detail card has a separate editor and must also retain its starting revision.
   const rulesCard = page.locator("section.cp-side", {hasText:"What this machine is for"});
@@ -602,7 +657,7 @@ async function checkTimeZone(page) {
     await settings.getByRole("button", {name: "Preferences"}).click();
     await settings.getByText("Applies to every time in the workbench").waitFor();
     await settings.getByRole("group", {name: "Time zone"}).getByRole("button", {name: zone, exact: true}).click();
-    await settings.getByRole("button", {name: "Save changes"}).click();
+    await settings.getByRole("button", {name: "Save all changes"}).click();
     await page.waitForFunction(clock => JSON.parse(localStorage.getItem("dozo.preferences")).clock === clock, zone.toLowerCase());
     await settings.getByRole("button", {name: "Close", exact: true}).last().click();
     await settings.waitFor({state: "hidden"});

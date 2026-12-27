@@ -40,12 +40,12 @@ th.num {
 /* .label is the 12px caption in --faint (units, hints, secondary lines). .cap is an 11px uppercase heading for a small
    group inside a card, tracked out so short capitals stay legible. .kbd draws a key for a keyboard shortcut. */
 .label {
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 16px;
   color: var(--faint);
 }
 .cap {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 16px;
   font-weight: 600;
   letter-spacing: 0.08em;
@@ -53,9 +53,9 @@ th.num {
   color: var(--faint);
 }
 .kbd {
-  font: 400 11px/16px var(--mono);
+  font: 400 var(--fs-11)/16px var(--mono);
   border: 1px solid var(--stroke);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   padding: 0 5px;
   color: var(--muted);
 }
@@ -70,14 +70,14 @@ th.num {
   border-radius: var(--radius-inner);
   background: var(--surface-raised);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
   white-space: nowrap;
   text-decoration: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--space-1);
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 .btn:hover:not(:disabled) {
@@ -92,7 +92,7 @@ th.num {
   height: var(--control-sm);
   padding: 0 10px;
   border-radius: var(--radius-inner);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* .primary is the near-white main action, one per view. .danger is the filled button that confirms a destructive
    action (ConfirmAction and other confirmation steps); .danger-outline offers a destructive action before that step,
@@ -105,6 +105,12 @@ th.num {
 }
 .btn.primary:hover:not(:disabled) {
   background: var(--primary-hover);
+}
+.btn.warn {
+  border-color: var(--warn);
+  background: var(--warn);
+  color: var(--on-primary);
+  font-weight: 600;
 }
 .btn.danger {
   background: var(--danger);
@@ -138,6 +144,26 @@ th.num {
   color: var(--disabled);
   cursor: not-allowed;
 }
+/* Square icon buttons at the small control size for title bars and toolbars; .btn.icon-only is a bordered button
+   with only an icon, square at either height. */
+.icon-btn.sm {
+  width: var(--control-sm);
+  height: var(--control-sm);
+  border-radius: var(--radius-inner);
+}
+a.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+.btn.icon-only {
+  width: var(--control-md);
+  padding: 0;
+}
+.btn.sm.icon-only {
+  width: var(--control-sm);
+}
 /* A square icon-only button at the default control height. It needs an aria-label (and usually a matching title),
    because the glyph carries no text. .bordered outlines it where it stands alone, as the page header's back button. */
 .icon-btn {
@@ -166,10 +192,10 @@ th.num {
 }
 /* An action that reads as a word inside text or a notice (Retry, Undo, Show): no box, no fixed height. The tone
    variants color the word itself, which is also its label. */
-.text-btn {
+.text-btn { min-height: var(--target-min);
   padding: 0;
   height: auto;
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
   color: var(--text);
 }
@@ -190,7 +216,7 @@ th.num {
 .seg {
   display: inline-flex;
   padding: 3px;
-  gap: 2px;
+  gap: var(--space-05);
   background: var(--bg);
   border: 1px solid var(--rule);
   border-radius: var(--radius-element);
@@ -201,9 +227,9 @@ th.num {
 .seg > button {
   height: var(--control-sm);
   padding: 0 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -232,7 +258,7 @@ th.num {
 .line-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--space-1);
   border-bottom: 1px solid var(--rule);
 }
 .line-tabs > :is(a, button) {
@@ -243,7 +269,7 @@ th.num {
   text-decoration: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   border-bottom: 2px solid transparent;
   margin-bottom: -1px;
 }
@@ -274,14 +300,14 @@ th.num {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   padding: 14px 20px;
 }
 .card-head h2,
 .card-head h3,
 .h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--fs-16);
   line-height: 22px;
   font-weight: 600;
 }
@@ -290,7 +316,7 @@ th.num {
 .stat-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 1px;
+  gap: var(--space-05);
   background: var(--rule);
   border: 1px solid var(--rule);
   border-radius: var(--radius-container);
@@ -301,11 +327,11 @@ th.num {
   padding: 14px 18px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .stat-value {
-  font: 500 20px/28px var(--mono);
+  font: 500 var(--fs-20)/28px var(--mono);
   font-variant-numeric: tabular-nums;
 }
 /* A change against a reference: better in --success, worse in --danger. Pair the color with a sign or a title that
@@ -324,10 +350,10 @@ th.num {
   border: 1px solid var(--stroke);
   background: var(--surface-raised);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
   white-space: nowrap;
 }
 .chip[aria-pressed="true"] {
@@ -350,11 +376,11 @@ th.num {
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
   height: 22px;
   padding: 0 9px 0 6px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 22px;
   font-weight: 500;
   white-space: nowrap;
@@ -389,24 +415,24 @@ th.num {
 .field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .field > span:first-child,
 .field > label:first-child,
 .field > legend {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
 }
 .input {
-  height: 40px;
+  height: var(--control-lg);
   padding: 0 12px;
   border: 1px solid var(--stroke);
   border-radius: var(--radius-element);
   background: var(--bg);
   color: var(--text);
   width: 100%;
-  font-size: 14px;
+  font-size: var(--fs-14);
 }
 .input:focus {
   outline: none;
@@ -427,7 +453,7 @@ textarea.input {
   height: var(--control-md);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 0 12px;
   border: 1px solid var(--stroke);
   border-radius: var(--radius-element);
@@ -447,7 +473,7 @@ textarea.input {
   box-shadow: 0 0 0 3px var(--accent-dim);
 }
 .field-error {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--danger);
 }
 
@@ -463,8 +489,8 @@ textarea.input {
   padding: 10px 14px;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--fs-13);
   line-height: 20px;
   color: var(--text);
 }
@@ -520,13 +546,13 @@ textarea.input {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   text-align: center;
 }
 .empty-icon {
   width: 48px;
   height: 48px;
-  border-radius: 12px;
+  border-radius: var(--radius-container);
   background: var(--surface-raised);
   border: 1px solid var(--rule);
   color: var(--muted);
@@ -546,7 +572,7 @@ textarea.input {
 }
 .empty h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--fs-16);
   line-height: 24px;
   font-weight: 600;
 }
@@ -562,14 +588,14 @@ textarea.input {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 /* A placeholder bar for a value still loading (Skeleton in ui/index.tsx). It pulses unless the user asks for reduced
    motion. It is aria-hidden, so its owner states the wait in text for screen readers. */
 .skeleton {
   display: block;
   background: var(--rule);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   height: 12px;
   animation: dozo-pulse 1.4s ease-in-out infinite;
 }
@@ -624,7 +650,7 @@ textarea.input {
 p.field-error {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: var(--space-1);
   margin: 0;
   line-height: 16px;
 }
@@ -649,20 +675,20 @@ p.field-error > .icon {
   display: flex;
   overflow-wrap: anywhere;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 16px 20px;
   border-bottom: 1px solid var(--rule);
 }
 .dialog-head h2 {
   margin: 0;
   flex: 1 1 0;
-  font-size: 16px;
+  font-size: var(--fs-16);
   line-height: 24px;
   font-weight: 600;
 }
 .dialog-head p {
   margin: 2px 0 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--muted);
   font-family: var(--mono);
 }
@@ -670,7 +696,7 @@ p.field-error > .icon {
 .dialog-glyph {
   width: 36px;
   height: 36px;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -704,7 +730,7 @@ p.field-error > .icon {
   flex-wrap: wrap;
   justify-content: flex-end;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 14px 20px;
   border-top: 1px solid var(--rule);
 }
@@ -727,10 +753,10 @@ p.field-error > .icon {
   position: fixed;
   top: max(12px, env(safe-area-inset-top));
   right: max(16px, env(safe-area-inset-right));
-  z-index: 110;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   width: min(380px, calc(100vw - 32px));
   max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   pointer-events: none;
@@ -750,8 +776,8 @@ p.field-error > .icon {
   padding: 12px 10px 12px 14px;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--fs-13);
   line-height: 18px;
   animation: dozo-rise 175ms ease-out;
 }
@@ -804,14 +830,14 @@ p.field-error > .icon {
   padding: 0 32px 56px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--space-5);
 }
 .page-header {
   display: flex;
   flex-wrap: wrap;
   /* The title keeps one position on every page, whatever the tools beside it. */
   align-items: flex-start;
-  gap: 12px 16px;
+  gap: var(--space-3) var(--space-4);
   padding: 24px 0 4px;
 }
 .page-header h1 {
@@ -826,7 +852,7 @@ p.field-error > .icon {
   display: flex;
   flex-direction: column;
   /* Room for the heading's focus ring when a page moves focus to its title. */
-  gap: 6px;
+  gap: var(--space-1);
   min-width: 0;
   flex: 1 1 280px;
 }
@@ -851,13 +877,13 @@ p.field-error > .icon {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-height: var(--title-line);
 }
 .spacer {
   flex: 1 1 0;
 }
-@media (max-width: 719px) {
+@media (width < 720px) {
   /* On a phone a page's main action keeps a full touch target. */
   /* The header tightens (24px title on a 30px line) and the page keeps 16px gutters; the 96px bottom padding clears the
      fixed phone tabs. */
@@ -880,12 +906,12 @@ p.field-error > .icon {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .data-table th {
   text-align: left;
   font-weight: 500;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   background: var(--surface-raised);
   padding: 10px 14px;
@@ -929,7 +955,7 @@ p.field-error > .icon {
 /* The seconds left before a toast dismisses itself (aria-hidden: the toast is announced once, not every second), and
    a 26px Dismiss button that keeps the toast compact. A coarse pointer gets 40px targets for Dismiss, the dialog's
    Close and toast actions. */
-.toast-countdown { color: var(--muted); font: 12px/20px var(--mono); font-variant-numeric: tabular-nums; }
+.toast-countdown { color: var(--muted); font: var(--fs-12)/20px var(--mono); font-variant-numeric: tabular-nums; }
 .toast .icon-btn { width: 26px; height: 26px; flex: none; }
 @media (pointer: coarse) {
   .toast .icon-btn, .dialog-head .icon-btn { width: 40px; height: 40px; }
@@ -939,3 +965,21 @@ p.field-error > .icon {
 @media (prefers-reduced-motion: reduce) {
   .toast, .skeleton, :is(.dialog, .page-finder)[open], :is(.dialog, .page-finder)[open]::backdrop { animation: none; }
 }
+
+.page-header.compact { --title-line: 28px; padding-block: 0; align-items: center; }
+.page-header.compact h1 { font-size: var(--fs-20); }
+.input.compact { height: var(--control-md); }
+.input.sign-in {
+  height: 45px;
+  font-size: var(--fs-16);
+  border-radius: var(--radius-inner);
+  background: var(--surface);
+}
+.btn.primary.sign-in { height: 44px; border-radius: var(--radius-element); }
+.user-menu[data-align="start"] { left: 0; right: auto; }
+
+button.plot-data { align-self: flex-start; flex: none; min-height: var(--target-min); }
+
+/* Inline placeholders keep the table, panel or plot in place while its frame owns layout. */
+.empty-note { margin: 0; color: var(--muted); font-size: var(--fs-13); }
+p.empty-note { padding-block: var(--space-3); }

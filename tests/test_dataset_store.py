@@ -4,10 +4,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import json
+import multiprocessing
+import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import tempfile
+from threading import Event
 import time
 import unittest
 from unittest.mock import patch
@@ -18,6 +22,16 @@ from dozo.data.integrity import IntegrityError, file_hash, verified_copy
 
 def _create_frozen(root, rows):
     return DatasetStore(root).create("Race", rows, workspace="lab")["id"]
+
+
+def _killed_while_capturing(root, row):
+    from dozo.data import trajectory_projection
+    def capture(store, workspace, source, folder, temporary):
+        temporary.mkdir()
+        (temporary / "source").write_bytes(b"partial")
+        os.kill(os.getpid(), signal.SIGKILL)
+    trajectory_projection.capture = capture
+    DatasetStore(root).create("Killed", [row])
 
 
 class VerifiedCopyTests(unittest.TestCase):
@@ -129,6 +143,41 @@ class DatasetStoreTests(unittest.TestCase):
             self.store.create("Serial", [self.source(str(i), offset=i) for i in range(8)], workspace="lab")
         self.assertEqual(max(peak), 1)
 
+    def test_the_staging_folder_of_a_killed_capture_is_removed_and_a_running_one_is_kept(self):
+        from dozo.data import trajectory_projection
+        rows = [self.source("A"), self.source("B", offset=4)]
+        killed = multiprocessing.get_context("spawn").Process(target=_killed_while_capturing, args=(self.root, rows[0]))
+        killed.start()
+        killed.join(30)
+        self.assertEqual(killed.exitcode, -signal.SIGKILL)
+
+        def staged():
+            return set(self.store.directory.glob(".capture-*"))
+        abandoned, = staged()
+        # A folder that no lock describes may belong to a process that does not know about the lock.
+        unknown = self.store.directory / ".capture-unknown"
+        unknown.mkdir()
+        started, finish = Event(), Event()
+        original = trajectory_projection.capture
+
+        def slow(store, workspace, row, folder, temporary):
+            if row["id"] == "A":
+                started.set()
+                finish.wait(10)
+            return original(store, workspace, row, folder, temporary)
+        with patch.object(trajectory_projection, "capture", slow), ThreadPoolExecutor(1) as pool:
+            running = pool.submit(self.store.create, "Slow", [rows[0]])
+            try:
+                self.assertTrue(started.wait(10))
+                self.assertFalse(abandoned.exists())
+                active, = staged() - {unknown}
+                DatasetStore(self.root).create("Quick", [rows[1]])
+                self.assertEqual(staged(), {active, unknown})
+            finally:
+                finish.set()
+            self.assertTrue(self.store.verify(running.result()["id"])["ok"])
+        self.assertEqual(staged(), {unknown})
+
     def test_native_source_and_result_share_a_directory_snapshot(self):
         from dozo.data import trajectory, trajectory_projection
         from dozo.data.native import snapshot_result
@@ -150,7 +199,6 @@ class DatasetStoreTests(unittest.TestCase):
 
     def test_projection_migration_recovery_and_process_race(self):
         from concurrent.futures import ProcessPoolExecutor
-        import multiprocessing
         from dozo.data import trajectory
         rows = [self.source("A"), self.source("B", offset=4)]
         with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context("spawn")) as workers:
@@ -321,6 +369,45 @@ class DatasetStoreTests(unittest.TestCase):
                 observation_id=f"ep:{step}", arms={"left": arm, "right": arm}), indent=2))
         return dict(id=token, simulator="robodojo", task="build_tower", state="finished", method="Replay"), folder
 
+    def test_joint_control_capture_compares_the_native_records_with_the_recording_receipt(self):
+        from dozo.simulation.recording import load_receipt, seal
+        source, folder = self.robot("R")
+        report = {"id": "R", "preset": "policy", "state": "finished", "outcome": "incomplete"}
+        seal(report, folder)
+        receipt = load_receipt(report, "R")
+        unreceipted = self.store.create("No receipt", [(source, folder)])
+        self.assertNotIn("native_receipt", unreceipted["sources"][0])
+        source.update(recording_sha256=report["recording_sha256"], result_sha256=receipt["artifacts"]["result"]["sha256"])
+        # A receipt written before the native records were covered stays usable, without the mark of a comparison.
+        older = self.store.create("Older receipt", [(source, folder)])
+        self.assertNotIn("native_receipt", older["sources"][0])
+        source["native_records_sha256"] = receipt["native_records"]["sha256"]
+        pinned = self.store.create("Receipt", [(source, folder)])
+        self.assertEqual(pinned["sources"][0]["native_receipt"], "verified")
+        self.assertEqual(pinned["sources"][0]["sha256"], receipt["native_records"]["sha256"])
+        self.assertEqual(pinned["sources"][0]["source_bytes"], receipt["native_records"]["bytes"])
+        state = folder / "sim/observations/000001/state.json"
+        original = state.read_text()
+        for file, old, new in ((state, "0.25", "9.0"), (folder / "sim/actions.jsonl", "0.25", "0.75")):
+            text = file.read_text()
+            file.write_text(text.replace(old, new))
+            with self.subTest(file=file.name), self.assertRaisesRegex(ValueError, "recording manifest"):
+                self.store.create("Receipt", [(source, folder)])
+            file.write_text(text)
+        self.assertEqual(state.read_text(), original)
+
+    def test_a_run_without_a_complete_joint_episode_is_sealed_without_a_native_digest(self):
+        from dozo.simulation.recording import seal
+        _, folder = self.robot("partial")
+        (folder / "sim/observations/000002/state.json").unlink()
+        report = {"id": "partial", "preset": "policy", "state": "failed", "error": "stopped"}
+        seal(report, folder)
+        self.assertNotIn("native_records", report["recording"])
+        _, grasp = self.source("grasp")
+        report = {"id": "grasp", "preset": "mujoco", "state": "finished", "outcome": "grasp_failed"}
+        seal(report, grasp)
+        self.assertNotIn("native_records", report["recording"])
+
     def test_carried_labels_require_matching_native_instruction_and_result(self):
         # Keep a stable episode as a positive control while editing only nonnumeric inputs.
         episodes = [self.robot(token) for token in ("stable", "instruction", "outcome")]
@@ -335,6 +422,27 @@ class DatasetStoreTests(unittest.TestCase):
                          [s["channel_sha256"] for s in updated["sources"]])
         self.assertEqual([r["run_id"] for r in self.store.annotations(updated["id"])], ["stable"])
         self.assertEqual(len(self.store.annotations(original["id"])), 3)
+
+    def test_an_episode_labeled_exclude_needs_a_confirmation_in_the_next_version(self):
+        episodes = [self.source(token, offset=i) for i, token in enumerate("ABC")]
+        first = self.store.create("Lab", episodes)
+        self.store.save_annotation(first["id"], "A", {"quality": "good"}, "labeled", None)
+        self.store.save_annotation(first["id"], "B", {"quality": "exclude"}, "review", None)
+        before = set(self.store.objects.iterdir())
+        with self.assertRaisesRegex(ValueError, r"Exclude.*\bB\b"):
+            self.store.create("Lab", episodes, labels_from=first["id"])
+        with self.assertRaisesRegex(ValueError, "Exclude"):
+            self.store.create("Lab", episodes, labels_from=first["id"], keep_excluded=["A"])
+        for invalid in ("B", ["unselected"], [["B"]]):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "keep_excluded"):
+                self.store.create("Lab", episodes, labels_from=first["id"], keep_excluded=invalid)
+        self.assertEqual(set(self.store.objects.iterdir()), before)
+        self.assertEqual([v["id"] for v in self.store.list()], [first["id"]])
+        without = self.store.create("Lab", [episodes[0], episodes[2]], labels_from=first["id"])
+        self.assertEqual([s["run_id"] for s in without["sources"]], ["A", "C"])
+        kept = self.store.create("Lab", episodes, labels_from=first["id"], keep_excluded=["B"])
+        self.assertEqual({r["run_id"] for r in kept["sources"]}, {"A", "B", "C"})
+        self.assertEqual(self.store.annotation(kept["id"], "B")["label"]["quality"], "exclude")
 
     def test_native_actions_and_immutable_artifact_export(self):
         robot = self.robot("R")

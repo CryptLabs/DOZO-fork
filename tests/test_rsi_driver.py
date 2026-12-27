@@ -23,10 +23,10 @@ from unittest.mock import patch
 import uuid
 
 from dozo.core import research_components
-from dozo.core.records import write_json
+from dozo.core.records import digest_json, write_json
 from dozo.core.research_config import ConfigChanged
 from dozo.data.integrity import IntegrityError
-from dozo.robot_learning.evaluation import study_registry, study_runs
+from dozo.robot_learning.evaluation import study_records, study_registry, study_runs
 from dozo.robot_learning.rsi import cli, driver, lines, loop, plugins, profile, recipe, records, store
 from tests.test_rsi_profile import EXAMPLE_ENTRY as ENTRY, use_release_profile
 from tests.test_rsi_recipe import wait_for_supervisor
@@ -38,7 +38,7 @@ import fixture_study_coin_flip as coin  # noqa: E402
 import research_deploy as lifecycle  # noqa: E402
 
 WS = "lab"
-LIVE = study_runs.ACTIVE | {study_runs.WAITING}
+LIVE = study_records.ACTIVE | {study_records.WAITING}
 FAILING_HANDLE = """from dozo.robot_learning.rsi.example import improver
 
 
@@ -125,7 +125,7 @@ class DriverTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.enable()
-        started = patch.dict(os.environ, {study_runs.INTERPRETER_ENV: sys.executable})
+        started = patch.dict(os.environ, {study_records.INTERPRETER_ENV: sys.executable})
         started.start()
         self.addCleanup(started.stop)
         self.addCleanup(self.settle_runs)
@@ -151,27 +151,27 @@ class DriverTests(unittest.TestCase):
         return lines.act(self.root, WS, line["id"], "ed", action, {"base_revision": current["n"], **extra})
 
     def runs(self):
-        return study_runs.runs(self.root, WS)
+        return study_records.runs(self.root, WS)
 
     def settle_runs(self):
         """Cancel what is still live and wait for it, so the temporary root is removed after the runs end."""
-        for job in study_runs.runs(self.root, None):
+        for job in study_records.runs(self.root, None):
             if job["state"] in LIVE:
                 study_runs.cancel(self.root, job["workspace"], job["id"])
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            if not any(job["state"] in LIVE for job in study_runs.runs(self.root, None)):
+            if not any(job["state"] in LIVE for job in study_records.runs(self.root, None)):
                 break
             time.sleep(0.05)
         # A supervisor writes the ended job.json, then its notification: wait until it lets go of the run.
-        for job in study_runs.runs(self.root, None):
+        for job in study_records.runs(self.root, None):
             wait_for_supervisor(self.root, job["id"], deadline)
 
     def wait_run(self, run_id):
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
-            _, job = study_runs.get(self.root, WS, run_id)
-            if job["state"] in study_runs.ENDED:
+            _, job = study_records.get(self.root, WS, run_id)
+            if job["state"] in study_records.ENDED:
                 return job
             time.sleep(0.05)
         self.fail(f"Run {run_id} did not end.")
@@ -205,7 +205,7 @@ class DriverTests(unittest.TestCase):
         return rows[::-1]
 
     def run_input(self, run_id):
-        return (study_runs.run_folder(self.root, run_id) / "input.json").read_bytes()
+        return (study_records.run_folder(self.root, run_id) / "input.json").read_bytes()
 
     def history(self, line, action):
         return [row for row in self.read(line)["history"] if row.get("action") == action]
@@ -213,7 +213,7 @@ class DriverTests(unittest.TestCase):
     def fake_run(self, line, files, state="completed", reason="completed"):
         """A finished generation run of ``line``, written as Studies records one, made the line's active run."""
         identity = "study-run-" + uuid.uuid4().hex
-        folder = study_runs.directory(self.root) / identity
+        folder = study_records.directory(self.root) / identity
         folder.mkdir(parents=True)
         files = {**files, "report.json": b"{}"}
         for name, data in files.items():
@@ -271,7 +271,7 @@ class DriverTests(unittest.TestCase):
         self.assertFalse(decision["provisional"])
 
     def test_an_auto_line_of_three_generations_runs_to_completed(self):
-        before = study_runs.code_revision(recipe.__name__)["revision"]
+        before = study_records.code_revision(recipe.__name__)["revision"]
         line = self.create()
         rows = simulate(line["settings"], 3)
         kinds = expected_kinds(rows, "auto")
@@ -279,7 +279,7 @@ class DriverTests(unittest.TestCase):
         self.assertIn((2, "promote"), kinds)
         done = self.drive(line, lambda current: current["state"] == "completed")
         self.assertEqual((done["generation"], done["active_run"], done["pending"], done["reason"]), (3, None, None, None))
-        self.assertEqual(done["current_sha256"], records.digest(rows[-1][1]))
+        self.assertEqual(done["current_sha256"], digest_json(rows[-1][1]))
         self.assertEqual(self.chain(line), kinds)
         self.assertEqual(len(self.revisions(line)), len(kinds))
         jobs = self.runs()
@@ -298,7 +298,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(driver.step(self.root), [])
         self.assertEqual(len(self.runs()), 3)
         # Nothing was written under dozo/ or configs/, so a running study would not see code_changed.
-        self.assertEqual(study_runs.code_revision(recipe.__name__)["revision"], before)
+        self.assertEqual(study_records.code_revision(recipe.__name__)["revision"], before)
 
     def test_editor_mode_waits_for_approval_and_completes_only_after_the_final_approve(self):
         line = self.create(approval="editor")
@@ -306,13 +306,13 @@ class DriverTests(unittest.TestCase):
         self.assertEqual([out.decision["outcome"] for out, _ in rows][1:], ["promote", "promote"])
         waiting = self.drive(line, lambda current: current["state"] == "awaiting_approval")
         self.assertEqual((waiting["pending"], waiting["generation"], waiting["active_run"]),
-                         ({"generation": 1, "kind": "promote", "sha256": records.digest(rows[1][1])}, 2, None))
+                         ({"generation": 1, "kind": "promote", "sha256": digest_json(rows[1][1])}, 2, None))
         self.assertEqual(self.chain(line), [(0, "initial"), (0, "adjust")])
         self.assertEqual(driver.step(self.root), [])  # nothing moves while an editor decides
         self.assertEqual(len(self.runs()), 2)
         self.act(line, "approve")
         waiting = self.drive(line, lambda current: current["state"] == "awaiting_approval" and current["generation"] == 3)
-        self.assertEqual(waiting["pending"], {"generation": 2, "kind": "promote", "sha256": records.digest(rows[2][1])})
+        self.assertEqual(waiting["pending"], {"generation": 2, "kind": "promote", "sha256": digest_json(rows[2][1])})
         decision = json.loads(self.generation_file(line, 2, "decision.json"))
         self.assertEqual(decision["previous"]["verdict"], "approve")
         self.assertEqual(self.generation_file(line, 2, "decision.json"), records.canonical(rows[2][0].decision))
@@ -322,7 +322,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(driver.step(self.root), [f"{line['id']} completed"])
         done = self.read(line)
         self.assertEqual(done["state"], "completed")
-        self.assertEqual(done["current_sha256"], records.digest(rows[2][1]))
+        self.assertEqual(done["current_sha256"], digest_json(rows[2][1]))
         self.assertEqual(len(self.runs()), 3)
 
     def test_editor_decline_becomes_an_adjust_revision_on_the_next_generation(self):
@@ -341,7 +341,7 @@ class DriverTests(unittest.TestCase):
         adjusted = [row for row in self.revisions(line).values() if row["kind"] == "adjust" and row["generation"] == 2]
         self.assertEqual([row["decision"] for row in adjusted], ["reject"])
         self.assertEqual(self.generation_file(line, 2, "decision.json"), records.canonical(rows[2][0].decision))
-        self.assertEqual(done["current_sha256"], records.digest(rows[2][1]))
+        self.assertEqual(done["current_sha256"], digest_json(rows[2][1]))
         self.assertIsNone(done["next_verdict"])
 
     def test_replaced_generation_files_cannot_be_republished_as_new_inputs(self):
@@ -416,6 +416,17 @@ class DriverTests(unittest.TestCase):
 
     # ---- admission and crashes --------------------------------------------------------------------
 
+    def test_settle_retries_after_a_file_error(self):
+        line = self.create(generations=1)
+        driver.step(self.root)
+        active = self.read(line)["active_run"]
+        self.wait_run(active)
+        with patch.object(driver, "_settle", side_effect=OSError("busy")), self.assertLogs(driver.__name__, "WARNING"):
+            self.assertEqual(driver.step(self.root), [])
+        self.assertEqual(self.read(line)["active_run"], active)
+        self.drive(line, lambda current: current["state"] == "completed")
+        self.assertEqual([job["id"] for job in self.runs()], [active])
+
     def test_directory_sync_failure_recovers_the_published_job(self):
         line = self.create(generations=1)
         with patch.object(study_runs, "sync_directory", side_effect=OSError("sync failed")), \
@@ -471,7 +482,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(job["state"], "waiting")
         driver.drain(self.root)
         another = self.create(title="Another")
-        with patch.object(study_runs, "code_revision", side_effect=AssertionError("not a new admission")):
+        with patch.object(study_records, "code_revision", side_effect=AssertionError("not a new admission")):
             driver.step(self.root)
         self.assertEqual(self.read(line)["active_run"], job["id"])
         self.assertIsNone(self.read(another)["active_run"])
@@ -481,7 +492,7 @@ class DriverTests(unittest.TestCase):
 
     def test_execution_revision_change_during_admission_pauses_before_launch(self):
         line = self.create()
-        with patch.object(study_runs, "code_revision", side_effect=[{"revision": "old"}, {"revision": "new"}]):
+        with patch.object(study_records, "code_revision", side_effect=[{"revision": "old"}, {"revision": "new"}]):
             driver.step(self.root)
         current = self.read(line)
         self.assertEqual((current["state"], current["reason"]), ("paused", "code_changed"))
@@ -500,9 +511,9 @@ class DriverTests(unittest.TestCase):
         # After reconciliation, cancellation must not scan every historical run under the account lock.
         with study_runs.cancellation(self.root, WS):
             list(study_runs._live_records(self.root, reconcile=True))
-        with patch.object(study_runs, "run_records", side_effect=AssertionError("full scan")):
+        with patch.object(study_records, "run_records", side_effect=AssertionError("full scan")):
             self.act(line, "cancel")
-        self.assertEqual(study_runs.get(self.root, WS, orphan)[1]["state"], "cancelled")
+        self.assertEqual(study_records.get(self.root, WS, orphan)[1]["state"], "cancelled")
         self.assertEqual(self.live_runs(other), [self.read(other)["active_run"]])
         self.assertEqual(driver.step(self.root), [])
 
@@ -619,11 +630,11 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(self.wait_run(failed_run)["state"], "completed")
         real = store.add_revision
 
-        def disk_full(*args, **kwargs):
-            real(*args, **kwargs)  # the record lands, then the disk fills
-            raise OSError("disk full")
+        def interrupted_commit(*args, **kwargs):
+            real(*args, **kwargs)  # the record lands, then a non-retryable validation fails
+            raise ValueError("Invalid publication")
 
-        with patch.object(store, "add_revision", disk_full), self.assertLogs(driver.__name__, "ERROR"):
+        with patch.object(store, "add_revision", interrupted_commit), self.assertLogs(driver.__name__, "ERROR"):
             self.assertEqual(driver.step(self.root), [f"{line['id']} g1 failed driver"])
         folder = store.generation_dir(self.root, WS, line["id"], 1)
         self.assertEqual(json.loads((folder / "run.json").read_bytes()), {"run": failed_run})
@@ -703,7 +714,7 @@ class DriverTests(unittest.TestCase):
             self.assertEqual((other["state"], other["message"]), ("waiting", "Waiting: held"))
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.main(["--root", str(self.root), "step"]), 0)
-            _, held = study_runs.get(self.root, WS, other["id"])
+            _, held = study_records.get(self.root, WS, other["id"])
             self.assertEqual((held["state"], held["message"]), ("waiting", "Waiting: held"))
 
     def test_a_failed_run_fails_the_line_and_retry_reruns_the_same_input(self):
@@ -809,10 +820,10 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(self.runs(), [])
         self.act(changed, "resume")  # an editor accepts the new code
         resumed = self.read(changed)
-        self.assertEqual(resumed["plugin_digest"], records.digest(ENTRY))
+        self.assertEqual(resumed["plugin_digest"], digest_json(ENTRY))
         events = driver.step(self.root)
         self.assertEqual(events, [f"{changed['id']} g0 admitted {self.read(changed)['active_run']}"])
-        self.assertEqual(self.read(changed)["code_revision"], study_runs.code_revision(recipe.__name__))
+        self.assertEqual(self.read(changed)["code_revision"], study_records.code_revision(recipe.__name__))
 
     def test_with_the_component_off_nothing_moves_and_a_completed_run_is_applied_once_it_is_on(self):
         line = self.create()
@@ -881,8 +892,8 @@ class DriverTests(unittest.TestCase):
             self.set(line, generation=1, active_run=next_run)
             raise OSError("late read error")
 
-        with patch.object(study_runs, "get", racing), patch.object(study_runs, "cancel") as cancel, \
-                self.assertLogs(driver.__name__, "ERROR"):
+        with patch.object(study_records, "get", racing), patch.object(study_runs, "cancel") as cancel, \
+                self.assertLogs(driver.__name__, "WARNING"):
             self.assertEqual(driver.step(self.root), [])
         cancel.assert_not_called()
         self.assertEqual(self.read(line)["active_run"], next_run)
@@ -913,10 +924,10 @@ class DriverTests(unittest.TestCase):
         def racing(*args, **kwargs):
             self.assertEqual(self.read(line)["active_run"], first)
             self.set(line, generation=1, active_run=second)
-            return [{"owner": {"line": line["id"]}, "state": study_runs.WAITING, "id": second}]
+            return [{"owner": {"line": line["id"]}, "state": study_records.WAITING, "id": second}]
 
         with patch.object(study_runs, "launch_managed", return_value={"id": first, "code_revision": None}), \
-                patch.object(study_runs, "runs", racing), patch.object(study_runs, "cancel") as cancel:
+                patch.object(study_records, "runs", racing), patch.object(study_runs, "cancel") as cancel:
             self.assertEqual(driver.step(self.root), [f"{line['id']} g0 admitted {first}"])
         cancel.assert_not_called()
         self.assertEqual(self.read(line)["active_run"], second)
@@ -990,9 +1001,9 @@ class DriverTests(unittest.TestCase):
         files = self.none_files(line, 1)
         files.update({
             "decision.json": records.canonical({"generation": 1, "outcome": "promote", "approval": "editor",
-                                                "proposal": {"candidate_sha256": records.digest(scored)}}),
-            "next-carried.json": records.canonical({"pending": {"applied_sha256": records.digest(D),
-                                                                "kept_sha256": records.digest(C)}}),
+                                                "proposal": {"candidate_sha256": digest_json(scored)}}),
+            "next-carried.json": records.canonical({"pending": {"applied_sha256": digest_json(D),
+                                                                "kept_sha256": digest_json(C)}}),
             "candidate.json": records.canonical(D),
         })
         self.fake_run(line, files)
@@ -1016,7 +1027,7 @@ class DriverTests(unittest.TestCase):
             self.act(line, "approve")
         self.assertEqual(self.read(line), before)
         path.write_bytes(records.canonical(D))
-        self.assertEqual(self.act(line, "approve")["current_sha256"], records.digest(D))
+        self.assertEqual(self.act(line, "approve")["current_sha256"], digest_json(D))
 
     def test_an_editor_rollback_awaits_approval_with_the_parent_stored(self):
         line = self.create(approval="editor")
@@ -1027,21 +1038,21 @@ class DriverTests(unittest.TestCase):
             "input.json": records.canonical({"incumbent": {"revision": line["current"], "sha256": line["current_sha256"]}}),
             "decision.json": records.canonical({"generation": 1, "outcome": "rollback", "approval": "editor",
                                                 "rollback": {"checked": True, "fired": True, "probability": 0.1,
-                                                             "parent_sha256": records.digest(P)}}),
-            "next-carried.json": records.canonical({"pending": {"parent": P, "applied_sha256": records.digest(P),
-                                                                "kept_sha256": records.digest(C)}}),
+                                                             "parent_sha256": digest_json(P)}}),
+            "next-carried.json": records.canonical({"pending": {"parent": P, "applied_sha256": digest_json(P),
+                                                                "kept_sha256": digest_json(C)}}),
             "cases.jsonl": b"",
         }
         self.fake_run(line, files)
         self.assertEqual(driver.step(self.root), [f"{line['id']} g1 rollback, awaiting approval"])
         waiting = self.read(line)
         self.assertEqual((waiting["state"], waiting["pending"], waiting["generation"], waiting["current"]),
-                         ("awaiting_approval", {"generation": 1, "kind": "rollback", "sha256": records.digest(P)},
+                         ("awaiting_approval", {"generation": 1, "kind": "rollback", "sha256": digest_json(P)},
                           2, line["current"]))
         self.assertEqual(self.generation_file(line, 1, "rollback.json"), records.canonical(P))
         self.act(line, "approve")
         approved = self.read(line)
-        self.assertEqual(approved["current_sha256"], records.digest(P))
+        self.assertEqual(approved["current_sha256"], digest_json(P))
         rollback = self.revisions(line)[approved["current"]]
         self.assertEqual((rollback["kind"], rollback["parent"], rollback["restored"]),
                          ("rollback", line["current"], parent["id"]))
@@ -1055,8 +1066,8 @@ class DriverTests(unittest.TestCase):
         files = {
             "input.json": records.canonical({"incumbent": {"revision": promoted["id"], "sha256": promoted["sha256"]}}),
             "decision.json": records.canonical({"generation": 1, "outcome": "promote", "approval": "auto"}),
-            "next-carried.json": records.canonical({"pending": {"applied_sha256": records.digest(D),
-                                                                "kept_sha256": records.digest(P)}}),
+            "next-carried.json": records.canonical({"pending": {"applied_sha256": digest_json(D),
+                                                                "kept_sha256": digest_json(P)}}),
             "cases.jsonl": b"", "rollback.json": records.canonical(P), "candidate.json": records.canonical(D),
         }
         self.fake_run(line, files)
@@ -1065,7 +1076,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(self.chain(line), [(0, "initial"), (0, "promote"), (1, "rollback"), (1, "promote")])
         rollback = next(row for row in self.revisions(line).values() if row["kind"] == "rollback")
         self.assertEqual((rollback["restored"], rollback["artifact"]), (root["id"], P))
-        self.assertEqual(self.read(line)["current_sha256"], records.digest(D))
+        self.assertEqual(self.read(line)["current_sha256"], digest_json(D))
 
     def test_an_adjustment_from_a_declined_promotion_records_the_decline(self):
         driver.drain(self.root)
@@ -1079,9 +1090,9 @@ class DriverTests(unittest.TestCase):
                 "decision.json": records.canonical({
                     "generation": 2, "outcome": outcome, "approval": "editor",
                     "previous": {"generation": 1, "outcome": "promote", "verdict": "decline"},
-                    "incumbent_sha256": records.digest(D), "adjusted_sha256": records.digest(adjusted)}),
+                    "incumbent_sha256": digest_json(D), "adjusted_sha256": digest_json(adjusted)}),
                 "next-carried.json": records.canonical({"pending": {"applied_sha256": None,
-                                                                    "kept_sha256": records.digest(adjusted)}}),
+                                                                    "kept_sha256": digest_json(adjusted)}}),
                 "cases.jsonl": b"", "adjusted.json": records.canonical(adjusted),
             }
             self.fake_run(line, files)
@@ -1095,7 +1106,7 @@ class DriverTests(unittest.TestCase):
         files = {"input.json": records.canonical({"incumbent": None}),  # not the line's current revision
                  "decision.json": records.canonical({"generation": 1, "outcome": "none", "approval": "auto"}),
                  "next-carried.json": records.canonical({"pending": {"applied_sha256": None,
-                                                                     "kept_sha256": records.digest(C)}}),
+                                                                     "kept_sha256": digest_json(C)}}),
                  "cases.jsonl": b""}
         self.fake_run(line, files)
         with self.assertLogs(driver.__name__, "ERROR"):
@@ -1167,13 +1178,13 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(driver.step(self.root), [f"{line['id']} g1 promote, awaiting approval, paused"])
         paused = self.read(line)
         self.assertEqual((paused["state"], paused["pending"], paused["generation"], paused["active_run"], paused["current"]),
-                         ("paused", {"generation": 1, "kind": "promote", "sha256": records.digest(D)},
+                         ("paused", {"generation": 1, "kind": "promote", "sha256": digest_json(D)},
                           2, None, line["current"]))
         self.assertEqual(driver.step(self.root), [])
         self.act(line, "resume")
         self.assertEqual(self.read(line)["state"], "awaiting_approval")
         self.act(line, "approve")
-        self.assertEqual(self.read(line)["current_sha256"], records.digest(D))
+        self.assertEqual(self.read(line)["current_sha256"], digest_json(D))
 
     def test_a_run_that_fails_while_its_line_is_paused_fails_the_line(self):
         line = self.create()

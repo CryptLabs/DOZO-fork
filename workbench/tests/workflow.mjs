@@ -87,7 +87,7 @@ try {
   assert.equal(await page.getByText("Workcell access required").count(), 0);
   const nav = page.getByRole("navigation", { name: "Workspace" });
   assert.deepEqual(await nav.locator(".nav-section[role=group]").evaluateAll((groups) => groups.map((g) => g.getAttribute("aria-label"))),
-    ["Simulation", "Data", "Training", "Evaluation", "Loops", "Platform"]);
+    ["Simulation", "Data & training", "Evaluation", "Research", "Platform"]);
   for (const gone of ["Monitoring", "Spatial", "Hardware", "Depth camera"])
     assert.equal(await nav.getByRole("link", { name: gone, exact: true }).count(), 0);
   // Every page is one level deep: nothing in the sidebar is folded away.
@@ -121,7 +121,7 @@ try {
     .getAttribute("href"), /\?view=runs#training$/);
   await paths.getByRole("listitem").filter({ hasText: "Use the assistant" }).getByRole("link", { name: "Research assistant" }).waitFor();
   const areas = page.getByRole("region", { name: "What each area is for" });
-  await areas.getByRole("listitem").filter({ hasText: "Platform" }).getByRole("link", { name: "Jobs" }).waitFor();
+  await paths.getByRole("link", { name: "Jobs" }).waitFor();
   assert.equal(await areas.getByText("Monitoring", { exact: true }).count(), 0, "No workcell area without workcell access");
   assert.equal(await page.getByRole("list", { name: "Setup checklist" }).count(), 0);
   // Moving the trigger to either toolbar must keep an open search focused.
@@ -139,7 +139,7 @@ try {
   await page.keyboard.press("Escape");
   // On a phone the bottom bar starts at Home.
   await page.goto(origin + "/workbench/#data");
-  assert.equal(await page.getByRole("navigation", { name: "Sections" }).getByRole("link").first().innerText(), "Home");
+  assert.equal(await page.getByRole("navigation", { name: "Shortcuts" }).getByRole("link").first().innerText(), "Home");
   assert.deepEqual(workcellRequests, []);
   assert.deepEqual(page.errors, []);
   await member.close();
@@ -163,7 +163,7 @@ try {
     // Training on the newest dataset opens its training form.
     [{ runs: 3, versions: 1 }, "Start a training run", /\?version=v0#training$/],
     // Benchmarks take fine-tuned policies, so state-dynamics models are compared in Metrics instead.
-    [{ runs: 3, versions: 1, checkpoints: [checkpoint("d1", false, "dynamics")] }, "Compare in Metrics", /\?view=metrics#training$/],
+    [{ runs: 3, versions: 1, checkpoints: [checkpoint("d1", false, "dynamics")] }, "Compare in Training metrics", /\?view=metrics#training$/],
     [{ runs: 1, versions: 1, checkpoints: [checkpoint("c1", true)] }, "Fine-tune another policy", /\?view=runs&launch=new#training$/],
     [{ runs: 1, versions: 1, checkpoints: [checkpoint("c1", true), checkpoint("c2", false)] }, "Compare checkpoints", /#compare$/],
   ];
@@ -176,18 +176,18 @@ try {
     assert.match(await button.getAttribute("href"), href);
     // Benchmark results offers the same evaluation step as Next step.
     const results = page.getByRole("region", { name: "Benchmark results", exact: true });
-    if (label === "Compare in Metrics" || label === "Evaluate a checkpoint") {
+    if (label === "Compare in Training metrics" || label === "Evaluate a checkpoint") {
       assert.match(await results.getByRole("link", { name: label }).getAttribute("href"), href);
     }
-    if (label === "Compare in Metrics") {
+    if (label === "Compare in Training metrics") {
       // With only a dynamics model there is nothing to benchmark: the Evaluation page's empty state points to
       // Metrics and to Checkpoints instead, and claims no checkpoint count.
       assert.equal(await results.getByRole("link", { name: "Evaluate a checkpoint" }).count(), 0);
       await page.route("**/api/training/vla?view=registry", route => route.fulfill({ json: { runs: [], suites: [] } }));
       await results.getByRole("link", { name: "View all" }).click();
       const empty = page.locator(".ev-page .empty");
-      assert.match(await empty.getByRole("link", { name: "Compare in Metrics" }).getAttribute("href"), href);
-      assert.match(await empty.getByRole("link", { name: "Test predictions in Checkpoints" }).getAttribute("href"), /#checkpoints$/);
+      assert.match(await empty.getByRole("link", { name: "Compare in Training metrics" }).getAttribute("href"), href);
+      assert.match(await empty.getByRole("link", { name: "Open Checkpoints" }).getAttribute("href"), /#checkpoints$/);
       assert.equal(await page.getByRole("button", { name: "0 checkpoints" }).count(), 0);
     }
     await page.close();
@@ -210,10 +210,22 @@ try {
   await page.goto(origin + "/workbench/");
   const datasets = page.getByRole("region", { name: "Datasets", exact: true });
   await datasets.getByText("Could not be read.").waitFor();
-  // Only the Datasets card and the Data stage of Next step say so.
+  // The default compact card explains the missing suggestion without duplicating the failed stage.
+  assert.equal(await steps(page).getAttribute("data-size"), "M");
   assert.deepEqual(await page.getByText("Could not be read.", { exact: true })
-    .evaluateAll(all => all.map(el => el.closest("[data-widget]")?.dataset.widget)), ["datasets", "next"]);
+    .evaluateAll(all => all.map(el => el.closest("[data-widget]")?.dataset.widget)), ["datasets"]);
   await steps(page).getByText("Part of this workspace could not be read, so there is no suggestion.").waitFor();
+  assert.equal(await steps(page).getByRole("link").count(), 0);
+  assert.deepEqual(page.errors, []);
+  await page.close();
+  // A saved large card still has the stage list and identifies the failed stage.
+  page = await open(account);
+  await counts(page, { runs: 3, versions: "fail", layout: {sections: [
+    {id:"large", title:"Workspace", widgets:[{id:"next", size:"L"}]},
+  ]}});
+  await page.goto(origin + "/workbench/");
+  await steps(page).getByText("Could not be read.", {exact:true}).waitFor();
+  assert.equal(await steps(page).getAttribute("data-size"), "L");
   assert.equal(await steps(page).getByRole("link").count(), 0);
   assert.deepEqual(page.errors, []);
   await page.close();

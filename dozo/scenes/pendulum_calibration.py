@@ -8,7 +8,7 @@ Times are in seconds, angles in radians (a constant sensor offset is removed), l
 
 import math
 
-from .assets import digest
+from dozo.core.records import digest_json as digest
 
 
 def fit_pendulum(observations, settings):
@@ -64,7 +64,9 @@ def fit_pendulum(observations, settings):
         a -= (np.quantile(a, .99) + np.quantile(a, .01)) / 2  # Sensor-origin offset cancels across full periods.
         if np.max(np.abs(a)) >= settings["max_excursion_rad"]:
             raise ValueError("Use an oscillating pendulum within the configured excursion limit.")
-        fingerprint = digest([np.round(t, 8).tolist(), np.round(a, 8).tolist()])
+        # Compare by value, so that 0.0 equals -0.0, and treat both signs of the sensor axis alike.
+        rounded = np.round(a, 8)
+        fingerprint = (tuple(np.round(t, 8)), max(tuple(rounded), tuple(-rounded)))
         if fingerprint in fingerprints:
             raise ValueError("A repeated pendulum trajectory cannot validate a fit.")
         fingerprints.add(fingerprint)

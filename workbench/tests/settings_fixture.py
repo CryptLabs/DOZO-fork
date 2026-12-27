@@ -265,7 +265,13 @@ if __name__ == "__main__":
         account_suites = ("incremental-navigation.mjs", "login.mjs")
         stack.enter_context(patch("dozo.hub.provider.open_url", hub_fixture))
         stack.enter_context(patch("dozo.hardware.sources.open_url", menagerie_fixture))
-        if "--worlds-only" in sys.argv:
+        if "--target-size-only" in sys.argv:
+            suites = ("target-size.mjs",)
+        elif "--keyboard-only" in sys.argv:
+            suites = ("keyboard.mjs",)
+        elif "--first-row-only" in sys.argv:
+            suites = ("first-row.mjs",)
+        elif "--worlds-only" in sys.argv:
             suites = ("world-transfer.mjs",)
         elif "--entry-only" in sys.argv:
             suites = ("direct-entry.mjs",)
@@ -281,6 +287,8 @@ if __name__ == "__main__":
             suites = ("chart-stream.mjs",)
         elif "--workcell-updates-only" in sys.argv:
             suites = ("workcell-updates.mjs",)
+        elif "--host-history-only" in sys.argv:
+            suites = ("host-history.mjs",)
         elif "--presence-only" in sys.argv:
             suites = ("host-history.mjs", "notifications.mjs", "arm-layers.mjs")
         elif "--calibration-controls-only" in sys.argv:
@@ -315,7 +323,7 @@ if __name__ == "__main__":
             suites = account_suites
         else:
             # The listener workflow rebinds the fixture endpoint and must run last.
-            suites = ("world-transfer.mjs", "handbook.mjs", "direct-entry.mjs", "host-history.mjs", "chart-stream.mjs", "workcell-updates.mjs", "settings.mjs", "notifications.mjs", "arm-layers.mjs", "calibration-controls.mjs",
+            suites = ("target-size.mjs", "keyboard.mjs", "first-row.mjs", "world-transfer.mjs", "handbook.mjs", "direct-entry.mjs", "host-history.mjs", "chart-stream.mjs", "workcell-updates.mjs", "settings.mjs", "notifications.mjs", "arm-layers.mjs", "calibration-controls.mjs",
                       *account_suites, "retained-operations.mjs", "hardware-inventory.mjs", "hardware-library.mjs", "error-pages.mjs", "integrations.mjs", "device-admission.mjs", "hardware-instances.mjs", "hardware-library-resilience.mjs", "spatial-device-monitoring.mjs", "compute.mjs", "notifications-centre.mjs", "home.mjs", "panel-loading.mjs", "listener.mjs")
         # The hardware library suite uploads the shipped RoArm-M3 description as a model archive.
         archive = root / "roarm-m3.zip"

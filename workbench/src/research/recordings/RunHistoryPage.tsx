@@ -16,27 +16,25 @@ export default function RunHistoryPage({ viewQuery }: { viewQuery: string }) {
   const scene = params.get("scope") === "scene";
   const linked = !scene && params.get("analysis") === "open";
   // Keep controls on the shared route while the inactive view releases its records and readers.
-  const [selection, setSelection] = useState<HistoryFilters>({ query: "", simFilter: "", trash: "runs", page: 0 });
+  const [selection, setSelection] = useState<HistoryFilters>({ query: "", state:"", simFilter: "", trash: "runs", page: 0 });
   const [opened, setOpened] = useState(false);
   const [tab, setTab] = useState<AnalysisTab>("outcomes");
   const analysisOpen = linked || opened;
   const lastLinked = useRef(false);
-  const panel = useRef<HTMLElement>(null);
-  const reveal = useCallback(() => panel.current?.scrollIntoView({ block: "start" }), []);
   useEffect(() => {
     // The scene's return link points to plain #runs. Carry a linked panel across this detour.
     if (scene && lastLinked.current) setOpened(true);
     lastLinked.current = linked;
   }, [linked, scene]);
 
-  function toggleAnalysis() {
+  function toggleAnalysis(open:boolean) {
+    if (open === analysisOpen) return;
     if (linked) {
       const url = new URL(location.href);
       url.searchParams.delete("analysis");
       void navigateInApp(url, () => setOpened(false));
     } else {
-      if (!opened) setTab("outcomes");
-      setOpened(!opened);
+      setOpened(open);
     }
   }
 
@@ -55,20 +53,15 @@ export default function RunHistoryPage({ viewQuery }: { viewQuery: string }) {
         selection={selection}
         onChange={setSelection}
         refresh={refresh}
-        onReady={linked ? reveal : undefined}
+        analysisOpen={analysisOpen}
+        onAnalysis={toggleAnalysis}
       />
-      <section ref={panel} className="card analysis-card" aria-label="Archive analysis">
-        <div className="card-head">
-          <h2>Archive analysis</h2>
-          <button className="btn" aria-expanded={analysisOpen} aria-controls="archive-analysis-details"
-            onClick={toggleAnalysis}>{analysisOpen ? "Close analysis" : "Open analysis"}</button>
-        </div>
-        <div id="archive-analysis-details">
-          {analysisOpen && <Suspense fallback={<LoadingState label="Opening analysis…" />}>
-            <RunInsights simulators={simulators} simulator={selection.simFilter} revision={revision} tab={tab} setTab={setTab} />
-          </Suspense>}
-        </div>
-      </section>
+      {analysisOpen && <section className="card analysis-card" aria-label="Archive analysis">
+        <div className="card-head"><h2>Archive analysis</h2></div>
+        <Suspense fallback={<LoadingState label="Opening analysis…" />}>
+          <RunInsights simulators={simulators} simulator={selection.simFilter} revision={revision} tab={tab} setTab={setTab} />
+        </Suspense>
+      </section>}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 // Exercise an installed chart in its detached Spatial window with a deterministic archive.
+import { chartKeys } from "./keyboard.mjs";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { signInFixture } from "./gateway-login.mjs";
@@ -120,12 +121,12 @@ try {
     stale=0.7;
     await waitPolls(polls+1);
     status=503;
-    await card.locator('[class="chart-stale"]').first().waitFor();
+    await card.locator('.chart-stale [data-status="warning"]').filter({hasText:/Stale · \d+ (s|min|h|d)/}).waitFor();
     await waitPolls(polls+2);
     assert.equal(await card.getAttribute("data-sample-count"),"7");
     assert.equal(await cpuValues(),measured,"keep the actual CPU legend after the stream expires");
     assert.ok((await legend("GPU").innerText()).includes("11"),"keep the actual GPU legend");
-    assert.equal(await card.locator(".chart-empty").count(),0);
+    assert.equal(await card.locator(".empty-note").count(),0);
     const frozen = await trace();
     retainedEvidence = {healthy,frozen};
     assert.ok(frozen.height>=healthy.height*0.8 && frozen.width>=healthy.width*0.8 && frozen.pixels>=healthy.pixels*0.75,
@@ -192,11 +193,13 @@ try {
         samples:rtxRows.filter(row=>row.time>Number(q.get("after") || 0))}});
     });
     await page.goto(research+"/workbench/#simulation");
+    await page.getByRole("button",{name:"Show trends"}).click();
     const region = page.getByRole("region",{name:"Simulation Computer telemetry"});
     const picker = region.getByRole("combobox");
     const memory = region.locator(".rtx-memory");
     await region.locator('[data-chart="rtx-utilization"][data-sample-count="2"]').waitFor();
     assert.match(await memory.innerText(),/VRAM 6.0 \/ 24.0 GiB/);
+    await chartKeys(page, region);
     responseStatus=503;
     await memory.getByText(/Last measured/).waitFor();
     assert.match(await memory.innerText(),/VRAM 6.0 \/ 24.0 GiB/);

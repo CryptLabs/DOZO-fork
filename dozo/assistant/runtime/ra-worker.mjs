@@ -1,6 +1,6 @@
 // RA agent worker: one process per turn. Runs the pi agent loop (pi-agent-core over pi-ai) and asks the
 // DOZO gateway to execute every tool call. Protocol: JSON lines on stdin and stdout.
-//   in : {t:"init", model, apiKey, maxTokens, system, tools, messages, prompt, faux?}
+//   in : {t:"init", model, apiKey, maxTokens, contextLimit?, inputLimit?, system, tools, messages, prompt, sessionId, faux?}
 //        {t:"tool_result", id, text, isError}   {t:"abort"}
 //   out: {t:"delta", kind:"text"|"thinking", text}   {t:"message", message}
 //        {t:"tool", id, name, args}                  {t:"end", error?}
@@ -159,11 +159,13 @@ async function start(init) {
     initialState: { systemPrompt: init.system, model, thinkingLevel: resolved.level, tools, messages: init.messages },
     streamFn: (m, context, options) => {
       const maxTokens = Math.min(m.maxTokens, init.maxTokens);
-      if (!init.contextLimit) return models.streamSimple(m, context, { ...options, maxTokens });
+      // Retry transient provider errors before streaming. A plan owns its own execution and retry policy.
+      const maxRetries = init.model?.kind === "plan" ? 0 : 2;
+      if (!init.contextLimit) return models.streamSimple(m, context, { ...options, maxTokens, maxRetries });
       const limit = Math.min(init.contextLimit, m.contextWindow || init.contextLimit);
       const fitted = fitContext(context, limit, maxTokens, init.inputLimit);
       // Some adapters add thinking tokens up to the model's output ceiling.
-      return models.streamSimple({ ...m, maxTokens: fitted.maxTokens }, fitted.context, { ...options, maxTokens: fitted.maxTokens });
+      return models.streamSimple({ ...m, maxTokens: fitted.maxTokens }, fitted.context, { ...options, maxTokens: fitted.maxTokens, maxRetries });
     },
     getApiKey: async () => init.apiKey || "faux",
     sessionId: init.sessionId,

@@ -4,8 +4,10 @@
 // the Compute queues and machines, notifications); the GPU widget also reads one machine's per-minute history
 // (/api/compute/machines/<id>/history). Every time is UNIX seconds drawn with the shared time format, so it follows
 // Settings → Time zone.
-import { lazy, Suspense, type JSX, type ReactNode } from "react";
-import { useAuth, useWorkcellAccess } from "../auth";
+import { type JSX, type ReactNode } from "react";
+import { progressText } from "./jobProgress";
+import { isActive } from "../data";
+import { useAuth } from "../auth";
 import { gb, kindLabel, machineState, pct, useHistory, type Gpu, type Job, type Machine } from "../compute/computeApi";
 import { DeviceBadge } from "../hardware/labStatus";
 import { otherWorkspace, resourceHref, useOpenNotification } from "../notifications/api";
@@ -41,9 +43,9 @@ export type Widget = { title: string; blurb: string; href?: () => string; needs:
 const Since = ({ at, now }: { at: number; now?: number }) => <Time at={at} now={now} ago />;
 // Opens one checkpoint on the Checkpoints page.
 const checkpointHref = (id: string) => location.pathname + "?checkpoint=" + encodeURIComponent(id) + "#checkpoints";
-const button = (label: string, href: string) => <a className="btn sm" href={href}>{label}</a>;
+const button = (label: string, href: string) => <a className="btn sm home-action" href={href}>{label}</a>;
 // Opens Settings → Components, where an administrator sees how to install a missing research component.
-const componentsButton = (className = "btn sm") =>
+const componentsButton = (className = "btn sm home-action") =>
   <button type="button" className={className} onClick={() => openSettings("components")}>Open Components</button>;
 
 // --- Shared parts ----------------------------------------------------------------------------------------
@@ -61,7 +63,7 @@ function Loaded<T>({ read, head, children }: { read: Read<T>; head?: string[]; c
 
 /** One line and one action. */
 function Empty({ text, children }: { text: string; children: ReactNode }) {
-  return <div className="home-empty"><p>{text}</p>{children}</div>;
+  return <div className="empty-note"><p>{text}</p>{children}</div>;
 }
 
 /** A large tabular value and a muted note; the widget's title is its label. */
@@ -111,10 +113,8 @@ function Spark({ series, max = 100, label, identify, describe }: {
 
 // Running work covers jobs that run or wait. Progress is a percentage when the job reports a total; the text gives
 // the place in the queue for a queued job, else done / total.
-const active = (j: Job) => j.state === "running" || j.state === "starting" || j.state === "queued";
+const active = (j: Job) => isActive(j.state);
 const progress = (j: Job) => j.progress?.total ? pct(j.progress.done ?? 0, j.progress.total) : null;
-const progressText = (j: Job) => j.position ? (j.position === 1 ? "next" : `#${j.position} in line`)
-  : j.progress?.total ? `${j.progress.done ?? 0} / ${j.progress.total}` : "";
 
 /** This workspace's running and queued jobs from the Compute queues, with the machine and GPU each one uses. */
 function RunningWork({ size, reads }: BodyProps) {
@@ -292,7 +292,7 @@ function Benchmarks({ size, reads }: BodyProps) {
     const list = liveCheckpoints(catalog);
     if (!list.length) return <Empty text="No policy checkpoint yet.">{button("Foundation models", routeHref("foundation"))}</Empty>;
     if (list.every(c => c.kind === "dynamics"))
-      return <Empty text="State-dynamics models use Metrics.">{button("Compare in Metrics", routeHref("metrics"))}</Empty>;
+      return <Empty text="State-dynamics models use Training metrics.">{button("Compare in Training metrics", routeHref("metrics"))}</Empty>;
     const results: Result[] = list.flatMap(checkpoint => checkpoint.benchmarks.map(result => ({ checkpoint, result, score: score(result) })))
       .sort((a, b) => b.result.saved_at - a.result.saved_at);
     if (!results.length && !list.some(c => c.kind !== "dynamics" && c.benchmark_suites?.length !== 0))

@@ -14,6 +14,7 @@ in the memory of one gateway process; the handler reports a transcript left ``ru
 from collections import deque
 from functools import lru_cache
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -272,6 +273,28 @@ def history(events):
     return [e["message"] for e in events if e["type"] == "agent"]
 
 
+PAGE_TEXT = 20000  # characters of the page context in a prompt
+
+
+def page_text(context):
+    """Return the page context of a question as JSON of at most ``PAGE_TEXT`` characters.
+
+    Whole rows are left out from the end of the longest table until the text fits. ``rows_total`` then tells the
+    model how many rows the table has, so it never takes a cut table for the whole one.
+    """
+    text = json.dumps(context, ensure_ascii=False)
+    if len(text) <= PAGE_TEXT or not context.get("tables"):
+        return text[:PAGE_TEXT]
+    context = {**context, "tables": [{"rows_total": len(table["rows"]), **table, "rows": list(table["rows"])}
+                                     for table in context["tables"]]}
+    while len(text := json.dumps(context, ensure_ascii=False)) > PAGE_TEXT:
+        longest = max(context["tables"], key=lambda table: len(json.dumps(table["rows"], ensure_ascii=False)))
+        if not longest["rows"]:
+            return text[:PAGE_TEXT]
+        longest["rows"].pop()
+    return text
+
+
 class Turn(threading.Thread):
     """One assistant turn: a daemon thread and one Node process.
 
@@ -298,7 +321,8 @@ class Turn(threading.Thread):
         self.caller, self.sid, self.team, self.personal = caller, sid, team, personal
         self.place, self.text, self.context, self.route = place, text, context, route
         self.key, self.token = route.key, None
-        self.partial = {"text": "", "thinking": ""}
+        self.partial = {"seq": 0, "text": "", "thinking": ""}
+        self.cut = None  # assistant row of a reply that Stop interrupted, see _message
         self.active_user_seq = None
         self.updates = TurnUpdates()
         self.approvals = {}  # approval id -> {"event": Event, "decision": str|None}
@@ -443,8 +467,11 @@ class Turn(threading.Thread):
         watchdog.start()
         try:
             self._run()
+        except OSError as exc:  # Its text names a path of this host.
+            logging.getLogger(__name__).exception("An assistant turn failed")
+            self._end("failed", f"{type(exc).__name__}: The assistant runtime or storage is unavailable. See the service log.")
         except Exception as exc:  # The member sees a failure instead of a turn that never ends.
-            self.record({"type": "turn", "state": "failed", "error": self.error_text(f"{type(exc).__name__}: {exc}", 400)})
+            self._end("failed", self.error_text(f"{type(exc).__name__}: {exc}", 400))
         finally:
             watchdog.cancel()
             proc = self.proc
@@ -489,7 +516,7 @@ class Turn(threading.Thread):
         prompt = self.text
         if self.context:
             prompt = ("The user is looking at this page of the DOZO workbench. Use it when the question refers to it.\n"
-                      "<page>\n" + json.dumps(self.context, ensure_ascii=False)[:20000] + "\n</page>\n\n" + self.text)
+                      "<page>\n" + page_text(self.context) + "\n</page>\n\n" + self.text)
         if self.stopping.is_set():
             return self.record({"type": "turn", "state": "stopped", "error": self.reason})
         # The worker reaches only this route's upstream, through the relay, with a token valid for this turn.
@@ -502,9 +529,9 @@ class Turn(threading.Thread):
             "tools": [{"name": t.name, "label": t.label, "description": t.description, "parameters": t.parameters} for t in available],
             "messages": history(events), "prompt": prompt, "faux": os.environ.get("DOZO_RA_FAUX"),
         }
-        if "context_window" in model:
+        if "context_window" in model or self.route.window:
             # A local server or a refreshed directory may have reduced the window since selection.
-            requested = model["context_window"]
+            requested = model.get("context_window", self.route.window)
             init["contextLimit"] = min(requested, self.route.window or requested)
             if self.route.input_max:
                 init["inputLimit"] = self.route.input_max
@@ -552,23 +579,74 @@ class Turn(threading.Thread):
             except OSError:
                 pass
         if self.stopping.is_set():
-            return self.record({"type": "turn", "state": "stopped", "error": self.reason})
+            return self._end("stopped", self.reason)
         if final is None or final.get("error"):
             detail = (final or {}).get("error") or (errors[-1] if errors else "The agent worker stopped unexpectedly.")
-            return self.record({"type": "turn", "state": "failed", "error": self.error_text(detail)})
+            return self._end("failed", self.error_text(detail))
         self.record({"type": "turn", "state": "done"})
+
+    def _replay_unfinished(self, text, state):
+        """Return the ``agent`` row that tells later turns what was written.
+
+        The member has read the text of an incomplete reply, so the model
+        gets it too, followed by a sentence that says it is incomplete. Pi
+        drops messages that ended in an abort or an error, so the row is a
+        finished message without usage.
+
+        Args:
+            text (str): Reply text so far. Blank text gives no row.
+            state (str): ``"stopped"`` or ``"failed"``.
+
+        Returns:
+            list[dict]: One row or none.
+        """
+        if not text.strip():
+            return []
+        note = f"[This reply is incomplete. The turn {'was stopped' if state == 'stopped' else 'failed'} before its end.]"
+        return [{"type": "agent", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": text + "\n\n" + note}],
+            "api": self.route.api, "provider": self.route.provider, "model": self.route.model, "stopReason": "stop",
+            "usage": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
+                      "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
+            "timestamp": round(time.time() * 1000)}}]
+
+    def _end(self, state, error):
+        """Record a turn that stopped or failed, with the text it had streamed.
+
+        The text stays in the transcript as an ``assistant`` row with
+        ``stop == "aborted"``.
+
+        Args:
+            state (str): ``"stopped"`` or ``"failed"``.
+            error (str | None): Reason stored on the ``turn`` row.
+
+        Returns:
+            None.
+        """
+        partial, cut = self.partial, self.cut
+        self.partial, self.cut = {"seq": self.partial["seq"] + 1, "text": "", "thinking": ""}, None
+        # A provider that does not stream reports the text only with its message, and a stream can end before it.
+        text, thinking = (max(partial[k], cut[k] if cut else "", key=len) for k in ("text", "thinking"))
+        rows = self._replay_unfinished(text, state)
+        if rows or cut:
+            rows.append({"type": "assistant", "text": text, "thinking": thinking,
+                         "model": self.route.model, "provider": self.route.provider, "stop": "aborted", "error": None,
+                         **({"usage": cut["usage"]} if cut else {})})
+        self.record(*rows, {"type": "turn", "state": state, "error": error})
 
     def _message(self, message, priced):
         """Store one completed Pi message and add its price to today's spend.
 
         Args:
             message (dict): Pi message. See ``pi_messages.project``.
-            priced (bool): When true, a positive cost is passed to
+            priced (bool): Whether the model has a known price. The cost of a
+                priced reply and a cost the provider billed are passed to
                 ``store.record_spend``.
 
         Returns:
             None. Writes an ``agent`` row and, for an assistant role, an
-            ``assistant`` row.
+            ``assistant`` row. A reply that Stop cut writes nothing here.
+            ``_end`` records its text and usage.
         """
         root, user, workspace = self.caller.root, self.caller.user, self.caller.workspace
         replay, reply, cost = pi_messages.project(message, priced, self.error_text)
@@ -578,8 +656,12 @@ class Turn(threading.Thread):
         cap = self.team["limits"]["spend_per_day_usd"]
         if cost and cap and reply["stop"] == "toolUse" and store.spent_today(root, user, workspace) >= cap:
             self.stop("Today's reported spend limit was reached.")
-        self.partial = {"text": "", "thinking": ""}
-        self.record(replay, reply)
+        if self.stopping.is_set() and reply["stop"] in ("error", "aborted"):
+            self.cut = reply
+            return
+        self.partial = {"seq": self.partial["seq"] + 1, "text": "", "thinking": ""}
+        unfinished = self._replay_unfinished(reply["text"], "failed") if reply["stop"] in ("error", "aborted") else []
+        self.record(replay, *unfinished, reply)
 
     def _tool(self, request):
         """Run one tool call to completion before reading another stdout line.
@@ -713,6 +795,18 @@ def remove_if_idle(root, user, workspace, sid):
         if sid in _live:
             raise RuntimeError("Stop the conversation before removing it.")
         conversations.remove(root, user, workspace, sid)
+
+
+def stop_for_deletion(root, *, user, workspace):
+    """Drain matching turns before removing their private records."""
+    with _live_lock:
+        turns = [turn for turn in _live.values() if turn.caller.root == root
+                 and (user is None or turn.caller.user == user)
+                 and (workspace is None or turn.caller.workspace == workspace)]
+    for turn in turns:
+        turn.stop("Account or workspace retired.")
+    for turn in turns:
+        turn.join()
 
 
 def start(caller, sid, team, personal, place, text, context, route):

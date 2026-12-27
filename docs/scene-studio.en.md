@@ -6,11 +6,19 @@ Start with an empty floor, drag a robot and props into place, save a revision an
 
 If the Simulation Computer lacks MuJoCo Studio, you can still edit scenes and save workspace templates. Launching or repeating a MuJoCo run requires Studio. Select another installed engine for a compatible task or ask the operator to enable Studio.
 
+## Edit a scene and inspect a run
+
+The scene name opens **New scene** and **Open scene**. On a large display, expand **Objects** or **Asset library** on the left. Select an object to edit its transform on the right, or clear the selection to edit the scene. On displays 720–1279 CSS pixels wide, open the left panel over the viewport. Below 720 CSS pixels, **Scene editor** and **World transfer** are read-only. Widen the window to resume editing.
+
+Choose **Run** or **Train** below the viewport. Use **Collapse** to keep the last result in view and pause updates to the run list and details. Drag the top edge, or focus **Resize scene drawer** and use the up or down arrow. The drawer opens at 40% of the window height by default. Each arrow changes it by five percentage points. Home selects the minimum of 22% and End selects the maximum of 75%. The browser remembers this height. Saving a revision preserves the run settings. If you remove the selected goal object, choose another object before running an evaluation.
+
 ## Record a first demonstration
 
 Open [Set up a demonstration](/workbench/?studio=scene&sceneMode=demonstrate#simulation) as a workspace editor. In **Asset library**, use the plus button beside **RoArm-M3**, then click **Save scene**. You can also open a saved scene containing a robot. **Set up a demonstration** moves focus to **Scene simulation** and selects **Demonstrations**. Choose a compatible physics engine and **Sweep left and return**, check **Demonstration robot**, then click **Run simulation**. This task needs no vision model. Isaac Sim and GPU-rendered MuJoCo require a free CUDA GPU.
 
 You can find the run in **Run history → Scene recordings**. If the list is empty, use the recording link there. If existing recordings are hidden by a search or filter, choose **Clear filters**. A preview checks the layout. Choose **Demonstrations** to record episodes for scene policy training.
+
+For API clients, `GET /api/scenes/runs?scene_id=<scene revision ID>` lists recordings for the selected revision. Omit the filter to include all visible recordings, including unreadable records. Read `GET /api/scenes/runs/<run ID>` for `artifact_sha256`, `plan_digest` and `report_sha256` when present.
 
 ## Build and run a workcell
 
@@ -18,7 +26,7 @@ You can find the run in **Run history → Scene recordings**. If the list is emp
 2. Add **Yellow cube**. To add the real NVIDIA carton, choose **White corrugated box** in **Asset library**, download the package if prompted, then place it on the table. Use the transform handles to move, rotate or scale the selection. Translation is in world meters. Rotation is roll, pitch, yaw in degrees. The position anchor is the bottom center before rotation. The RoArm anchor is its URDF base. The robot stays at unit scale to preserve its joint geometry.
 3. Click **Save scene**. It stays disabled while the scene is empty or unnamed, and the inspector says which one. **Undo** and **Redo** beside the transform tools, or Cmd/Ctrl-Z, Shift-Cmd/Ctrl-Z and Ctrl-Y, step through placements, transforms and removals of this draft. Inside a text field these keys edit the field. An asset added with its plus button goes to the nearest free spot, in front of the arm first. Open an earlier arrangement with **Open scene**. Saving edited placements creates another content-addressed revision. A run stores the selected revision, asset pins, simulator settings and selected robot. You can share the URL after opening a saved version.
 4. Under **Scene simulation**, choose **Physics engine → Isaac Sim** and **Run → Preview**, then click **Run simulation**. Watch the latest frame from the native simulator. After completion, open the replay, native scene and report. The editor camera only changes your authoring view. The run camera is calculated from the placed objects and the runtime camera profile.
-5. To record labeled data, choose **Run → Demonstrations**, select the robot and click **Run simulation** again. Choose the default seeded sweep or the yellow cube grasp task. The physics engine measures tool displacement. Other robot instances keep their own bases and home positions. When the recording completes, click **Fine-tune OpenVLA**, then **Open training run**. In **Training → Manage runs**, select that checkpoint and **Run benchmark → Scene editor · held-out motion** to evaluate its predictions on the original held-out episode. [Training dashboard guide](training-benchmarks.en.md)
+5. To record labeled data, choose **Run → Demonstrations**, select the robot and click **Run simulation** again. Choose the default seeded sweep or the yellow cube grasp task. The physics engine measures tool displacement. Other robot instances keep their own bases and home positions. When the recording completes, click **Fine-tune OpenVLA**, then **Open training run**. In **Data & training → Manage runs**, select that checkpoint and **Run benchmark → Scene editor · held-out motion** to evaluate its predictions on the original held-out episode. [Training dashboard guide](training-benchmarks.en.md)
 
 This layout reproduces the recorded four-object scene. In the transform inspector, enter the three numbers in X, Y, Z order.
 
@@ -28,6 +36,10 @@ This layout reproduces the recorded four-object scene. In the transform inspecto
 | RoArm-M3 | −0.12, −0.04, 0.04 | 0, 0, 10 | 1, 1, 1 |
 | White corrugated box | 0.03, 0.11, 0.05 | 0, 0, 0 | 0.15, 0.15, 0.15 |
 | Yellow cube | 0.11, 0.03, 0.045 | 0, 0, 0 | 1, 1, 1 |
+
+A workspace editor can open a running scene and choose **Cancel** beside its status. **Cancelling…** means the request was accepted. The worker stops the native process group, removes the Isaac container if needed and then releases the GPU reservation. Allow up to 15 seconds under normal conditions. If Docker is unavailable, the reservation stays in place until cleanup can be confirmed. **Cancelled** preserves the record without a completed score. Repeating the request leaves finished runs unchanged.
+
+If a policy study shows **Unreadable record**, other campaigns remain available. Restore the affected `job.json` from a trusted backup. DOZO checks the original workspace and source grants before showing a damaged row. Only a platform administrator viewing legacy resources can see a row with no recoverable ownership information.
 
 ## Manage scene files
 
@@ -41,7 +53,7 @@ Two operators editing the same file cannot silently overwrite each other. On a c
 
 Open **Simulation → Online library**, or choose **Browse online library** in the scene editor. The default search reads NVIDIA’s current catalog. Enter a public Hugging Face dataset URL or owner/name to switch publishers. Search for `crate black`. The right-hand card shows the license, file count and package size. The highlighted model opens in 3D automatically, including after a search, page change or reopening the library. Select another row to switch models. A short delay avoids converting rows you pass over. On a first visit, you can rotate the geometry while materials load. The camera keeps its position when the textures arrive. A model above the download limit can still be previewed within the separate preview limits. Drag with the left mouse button to orbit or with the right button to pan. Use the wheel to zoom. On a touchscreen, drag with one finger to orbit and two to pan or pinch. **Reset preview view** fits the whole model again. The list loads small publisher images only as rows become visible. Packages with missing images show an asset icon. **Download to library** downloads the pinned model to the Simulation Computer, verifies its files and generates the local editor mesh. Once **In local library** appears, choose **Back to editor** and drag the asset into any scene. A previously installed version is reused. The commit field can pin an earlier release. **Package details** allows manual registration of a specific entry USD. View-only connections can browse and preview. The card first displays a lightweight poster, up to 512 pixels on its longest edge. Choose **Publisher image** to view the original at its supplied resolution.
 
-The list groups packages on the current page by name prefix. Scroll within the list and use **Previous** or **Next** at the bottom. Selecting a package updates the preview and details in place. Download stays disabled until the selected package and revision are verified. If you manage assets, you can switch between **Browse dataset** and **Package details** without losing the list position or an unfinished entry. **Package details** opens the selected package when available. After you edit the form it reopens your draft. Choose **Use selected package** to replace that draft or **Start blank** for manual registration. The initial dimensions are placeholders until installation reads the USD model.
+The list groups packages on the current page by name prefix. Scroll within the list and use **Previous** or **Next** at the bottom. Selecting a package updates the preview and details in place. Download stays disabled until the selected package and revision are verified. A platform administrator downloads and registers packages, and can switch between **Browse dataset** and **Package details** without losing the list position or an unfinished entry. **Package details** opens the selected package when available. After you edit the form it reopens your draft. Choose **Use selected package** to replace that draft or **Start blank** for manual registration. The initial dimensions are placeholders until installation reads the USD model.
 
 Installing online assets requires OpenUSD on the research host. Without it you can still search the catalog, inspect publisher images and cached previews, and place assets already installed in the scene library.
 
@@ -84,7 +96,7 @@ The command prints a fresh result path under `/opt/dozo/current/var/dozo/scenes/
 
 ## From native frames to an OpenVLA checkpoint
 
-Each demonstration saves upright native RGB as `uint8 [T,H,W,3]` and action labels as `float32 [T,7]`. Row `t` pairs the frame **before** control with the measured movement over the following sample interval. Columns 0–2 are world-frame TCP translation in meters. Columns 3–5 are the rotation vector of `R_after @ R_before.T` in radians. Column 6 stores gripper state, with −1 open in this capture. The loader maps that open state to OpenVLA's +1 convention. The current demonstration keeps the gripper open throughout.
+Each demonstration saves upright native RGB as `uint8 [T,H,W,3]` and action labels as `float32 [T,7]`. Row `t` pairs the frame **before** control with the measured movement over the following sample interval. Columns 0–2 are world-frame TCP translation in meters. Columns 3–5 are the rotation vector of `R_after @ R_before.T` in radians. Column 6 stores gripper state, with −1 open in this capture. The loader maps that open state to OpenVLA's +1 convention. The sweep demonstration keeps the gripper open throughout. A grasp demonstration also records the closed state as +1, which the loader maps to 0.
 
 The capture uses separate episode IDs and seeds for fitting and validation. Normalization uses training-episode actions. The loader selects equally spaced frames inside each episode, verifies input checksums, and stores split assignments, step indices and checkpoint identity. OpenVLA LoRA fits image, instruction and action triples. A completed demonstration measures scripted arm motion. Held-out action agreement measures offline prediction. A learned closed-loop skill would require running the adapted policy in the scene with a task-specific success predicate. [Scene loader](../dozo/robot_learning/policies/vla/openvla/openvla_scene.py) · [OpenVLA training parameters and tensors](../dozo/robot_learning/policies/vla/openvla/openvla-finetune.en.md) · [OpenVLA project](https://openvla.github.io/)
 
@@ -136,7 +148,7 @@ Publish changes to the research host using the [research release procedure](proj
 
 | Relative to the research host deployment root | Contents |
 | --- | --- |
-| `configs/{simulation,research,vla,evaluation}/` | Installed scene, training and evaluation configuration. Edit the source checkout and reapply its overlay to reproduce a change. |
+| `configs/{simulation,research,robot_learning,evaluation}/` | Installed scene, training and evaluation configuration. Edit the source checkout and reapply its overlay to reproduce a change. |
 | `cache/scene-studio/kit/` | Dedicated Isaac shader cache for downloaded scenes. The renderer runs offline with read-only inputs, a writable run directory and a fresh Kit home. A first render with an empty cache can take longer. |
 | `var/dozo/scenes/assets/<cache-key>/` | Immutable `package/`, source file and hash inventory in `manifest.json`, measured `geometry.json`, geometry fallback `preview.obj`. |
 | `var/dozo/scenes/discovery/{blobs,meshes}/` | Verified source blobs and reusable material GLBs on the research host. The scene file stores the pinned asset reference. Native simulation reads the installed package. |
@@ -210,7 +222,7 @@ Each `assets[]` entry has a stable `id`, displayed `label`, `kind` (robot, box, 
 | `camera_direction` | `[0.44,1.12,1.14]` | World-space direction from the scene center toward the camera. It is normalized before use. |
 | `camera_fovy_deg` | `43` | Vertical field of view in degrees. Increasing it widens the view. |
 | `min_view_radius_m` | `0.38` | Minimum radius used when framing small or empty scenes. |
-| `preview_safety_timeout_s` | `420` | Maximum wall-clock runtime for either native run mode. |
+| `preview_safety_timeout_s` | `420` | Wall-clock limit in seconds for a preview, demonstration, open-jaw control or adapter run, and for the Isaac Lab replay of a recording. A method run adds the selection model's `episode_wall_time_s`. A policy test uses `policy.timeout_s`, or `grasp_policy_timeout_s` for the grasp task. |
 | `dynamic_box_density_kg_m3` | `600` | Density for a built-in dynamic cube. Mass scales with its volume. |
 | `jpeg_quality` | `84` | Quality of the current JPEG shown in the live view. |
 | `dome_intensity` | `440` | Isaac environment dome-light intensity. |
@@ -261,10 +273,10 @@ From the source checkout, activate a Python environment with NumPy installed, th
 ## Train and test a checkpoint in the editor
 
 1. Open a saved layout or place a RoArm and props in an empty scene, then **Save scene**. Choose an engine supported by every placed asset. The NVIDIA USD carton used here runs in Isaac.
-2. Under **Scene simulation**, choose **Run → Demonstrations**, the robot and **Run simulation**. When the recording finishes, select it under scene training. Check the training and validation episode/frame counts, click **Fine-tune OpenVLA**, and follow the optimizer step and **Open training run** link. A new revision needs its own demonstration to train from that layout.
+2. Under **Scene simulation**, choose **Run → Demonstrations**, the robot and **Run simulation**. When the recording finishes, select it under **Train from demonstrations**. Check the training and validation episode/frame counts, click **Fine-tune OpenVLA**, and follow the optimizer step and **Open training run** link. A new revision needs its own demonstration to train from that layout.
 3. Click **Test this checkpoint**, or choose **Run → Policy test**, then choose a **Policy robot** and **Policy checkpoint**. The card shows adapter size, validation errors, data source and checkpoint hash. **Unavailable checkpoints** explains compatibility. A policy trained on another scene can be tested when its action schema is supported.
 4. Click **Run policy test**. The native simulated camera publishes an image before each inference. The browser displays the latest frame and decision number. Model startup can take longer than later decisions. The simulation can advance between browser updates. Open the same link later for the H.264 replay, decision trace, arrays and task score.
-5. For a separate offline comparison select **Training → Run benchmark → Scene editor · held-out motion**. It evaluates the base and adapted models on identical frames. For a closed-loop trial review actual tool motion and the task verdict in the scene.
+5. For a separate offline comparison select **Data & training → Manage runs → Run benchmark → Scene editor · held-out motion**. It evaluates the base and adapted models on identical frames. For a closed-loop trial review actual tool motion and the task verdict in the scene.
 
 For T decisions, the policy archive stores `rgb[T,H,W,3]` as uint8 RGB, `final_rgb[H,W,3]`, predicted and measured actions with shape `[T,7]` and six joint targets per step. Seven action elements mean world-frame translations in meters, rotation-vector increments in radians, and a binary gripper command. Five arm joints approximate the requested pose through damped inverse kinematics. The sixth actuates the jaw. The stable data contract allows compatible scenes to be compared across engines.
 

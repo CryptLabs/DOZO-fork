@@ -1,7 +1,11 @@
+import gzip
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from scripts.check_repo import ROOT, check_language
+from scripts.check_repo import ROOT, check_credentials, check_language, is_study_file
 
 
 class SourceLanguageTest(unittest.TestCase):
@@ -34,3 +38,36 @@ class SourceLanguageTest(unittest.TestCase):
             with self.subTest(sample=sample):
                 with self.assertRaisesRegex(ValueError, f"manual.zh-CN.md:{number}:"):
                     check_language(path, word + "\n" + sample)
+
+    def test_a_record_may_quote_a_person_and_nothing_else_in_another_language(self):
+        path, word = ROOT / "verification/study/PROTOCOL.md", chr(0x4e2d)
+        check_language(path, f'The order of the day ("{word}, run it").')
+        check_language(path, f'He said "{word}" about `run --help` and "{word}" again.')
+        for sample in (word, f'"quoted" {word} "quoted"', f'An open quote "{word}\nends here"', f'Run `print("{word}")`.',
+                       f'"a" ``echo "{word}"`` "b"'):
+            with self.subTest(sample=sample), self.assertRaisesRegex(ValueError, "PROTOCOL.md:1:"):
+                check_language(path, sample)
+        with self.assertRaisesRegex(ValueError, "PROTOCOL.md:2:"):
+            check_language(path, f'```python\nprint("{word}")\n```')
+        with self.assertRaisesRegex(ValueError, "README.md:1:"):
+            check_language(ROOT / "docs/README.md", f'"{word}"')
+
+    def test_figures_and_compressed_records_belong_to_studies_and_match_their_suffix(self):
+        with TemporaryDirectory() as folder, patch("scripts.check_repo.ROOT", Path(folder)):
+            def write(name, data):
+                path = Path(folder) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                return path
+            self.assertTrue(is_study_file(write("papers/study/figure.pdf", b"%PDF-1.5")))
+            self.assertTrue(is_study_file(write("verification/study/rows.json.gz", b"\x1f\x8b\x08\x00")))
+            self.assertFalse(is_study_file(write("papers/study/main.tex", b"text")))
+            self.assertFalse(is_study_file(write("dozo/figure.pdf", b"%PDF-1.5")))
+            with self.assertRaises(AssertionError):
+                is_study_file(write("papers/study/key.pdf", b"-----BEGIN"))
+            key = b"-----BEGIN OPENSSH " + b"PRIVATE KEY-----"
+            check_credentials(write("verification/study/clean.json.gz", gzip.compress(b"x" * 3_000_000)))
+            for name, data in (("figure.pdf", b"%PDF-1.5 " + key), ("rows.json.gz", gzip.compress(b"x" * 1_048_570 + key)),
+                               ("log.tgz", gzip.compress(b"token gh" + b"p_" + b"a" * 36))):
+                with self.subTest(name=name), self.assertRaises(AssertionError):
+                    check_credentials(write("verification/study/" + name, data))

@@ -41,11 +41,14 @@ try {
   // training from a Scene editor recording. The OpenVLA setup guide opens its handbook section.
   await page.goto(origin + "/workbench/?view=runs#training");
   const trainingInputs = page.locator(".tl-main");
+  await page.getByText("Create or open a dataset version first.", {exact:false}).waitFor();
+  assert.equal(await page.locator(".tl-columns .empty").count(),1);
   await trainingInputs.getByText("Train on this version", {exact:true}).waitFor();
   assert.match(await trainingInputs.getByRole("link", {name:"Foundation models"}).getAttribute("href"), /\?view=foundation#training$/);
   await trainingInputs.getByRole("link", {name:"scene training"}).click();
   await page.getByRole("link", {name:"Record a demonstration in the Scene editor"}).waitFor();
   await page.goBack();
+  await page.getByRole("button", {name:"More", exact:true}).click();
   await page.getByRole("link", {name:"OpenVLA setup guide"}).click();
   await page.locator(".guide-content #reproduce-the-runtime").waitFor();
   assert.match(await page.locator(".guide-content").textContent(), /openvla_prepare/);
@@ -56,6 +59,7 @@ try {
   const channelFilter = page.getByRole("combobox", {name:"Data channel", exact:true});
   const graspChannel = "grasp-telemetry-v1", jointChannel = "robodojo-joint-control-v1";
   for (const [label, channel] of [["Grasp telemetry", graspChannel], ["Joint control", jointChannel]]) {
+    await page.getByRole("button", {name:"More", exact:true}).click();
     await page.getByRole("button", {name:"Recipes", exact:true}).click();
     const recipe = trainingCatalog.locator(".tl-catalog-item").filter({hasText:"Dataset channel · " + label});
     await recipe.getByRole("link", {name:"Open Datasets"}).click();
@@ -347,7 +351,7 @@ try {
   await nextPage;
   // Signals plots one signal of a source run per page of transitions. Hovering a marker shows its measured value,
   // and the transition table pages through every recorded signal.
-  await detail.getByRole("tab", { name: "Signals" }).click();
+  await detail.getByRole("group",{name:"Dataset views"}).getByRole("button", { name: "Signals" }).click();
   const samples = detail.getByRole("region", { name: "Trajectory explorer" });
   await choose(samples
     .getByRole("combobox", { name: "Source run", exact: true }), ids.mujoco);
@@ -390,15 +394,15 @@ try {
     .getByRole("button", { name: "Inspect transition 1", exact: true })
     .waitFor();
   // Version changes lists the added run, and Sources links to it.
-  await detail.getByRole("tab", { name: "Version changes" }).click();
+  await detail.getByRole("group",{name:"Dataset views"}).getByRole("button", { name: "Version changes" }).click();
   await detail.getByText(ids.mujoco, { exact: true }).waitFor();
-  await detail.getByRole("tab", { name: "Sources", exact: true }).click();
+  await detail.getByRole("group",{name:"Dataset views"}).getByRole("button", { name: "Sources", exact: true }).click();
   await detail.getByRole("link", { name: ids.mujoco }).waitFor();
   // Train on this version and Back return to the same Sources tab. After a reload, Cancel on the edited training
   // form asks first and then goes back to the version.
   const sourceUrl = page.url();
   const trainFromDataset = detail.getByRole("link", { name: "Train on this version" });
-  const sourceTab = detail.getByRole("tab", { name: "Sources", exact: true, selected: true });
+  const sourceTab = detail.getByRole("group",{name:"Dataset views"}).getByRole("button", { name: "Sources", exact: true, pressed: true });
   await trainFromDataset.click();
   const backToVersion = page.getByRole("button", { name: "Back to dataset version" });
   await backToVersion.waitFor();
@@ -448,7 +452,10 @@ try {
   const labelGet = url => url.pathname.startsWith("/api/data/versions/" + versionId + "/annotations/");
   let releaseGet;
   const blocked = new Promise(resolve => { releaseGet = resolve; });
-  await page.route(labelGet, async route => { await blocked; await route.continue(); });
+  await page.route(labelGet, async route => {
+    await blocked;
+    await route.fulfill({ status: 503, json: { error: "Labels temporarily unavailable." } });
+  });
   const beforeAnnotation = replayReads.length;
   // An old Annotation link without a version opens that tab of the newest version.
   await page.goto(origin + "/workbench/#annotation");
@@ -456,8 +463,14 @@ try {
   assert.equal(await page.getByPlaceholder("Anything a reviewer should know").count(), 0);
   releaseGet();
   const labels = page.getByRole("complementary", { name: "Episode labels" });
-  await labels.waitFor();
+  await labels.getByText(/Labels temporarily unavailable/).waitFor();
+  const saveLabel = labels.getByRole("button", {name:/Save and next/});
+  assert.ok(await saveLabel.isDisabled());
   await page.unroute(labelGet);
+  const retryLabels = page.waitForResponse(r => labelGet(new URL(r.url())) && r.status() === 200);
+  await labels.getByRole("button", { name:"Retry" }).click();
+  await retryLabels;
+  await saveLabel.and(page.locator(":enabled")).waitFor();
   // A selected episode shows its recorded frame and loads no video. Hovering a signal lane reads values from the
   // loaded page only; a frame beyond it says "Select to load". Play is the first read of the replay.
   await page.getByRole("button",{name:new RegExp(ids.mujoco)}).click();
@@ -496,7 +509,7 @@ try {
   await page.getByRole("link", {name:"Run history", exact:true}).first().click();
   await decideDraft(page, "Discard unsaved labels?");
   // Another tab of the version asks before it drops the labels.
-  await detail.getByRole("tab", {name:/^Episodes/}).click();
+  await detail.getByRole("group",{name:"Dataset views"}).getByRole("button", {name:/^Episodes/}).click();
   await page.getByRole("dialog", {name:"Discard unsaved labels?"}).getByRole("button", {name:"Cancel"}).click();
   await labels.getByRole("button", {name:"regrasp", pressed:true}).waitFor();
   await labels.getByRole("button", {name:"regrasp", pressed:true}).waitFor();
@@ -533,7 +546,7 @@ try {
   };
   page.on("request", trackManifest);
   for (const name of ["Augmentation", "Annotation"]) {
-    await detail.getByRole("tab", {name, exact:true}).click();
+    await detail.getByRole("group",{name:"Dataset views"}).getByRole("button", {name, exact:true}).click();
     await detail.getByRole("region", {name, exact:true}).waitFor();
     const url = new URL(page.url());
     assert.deepEqual([url.hash, url.searchParams.get("version"), url.searchParams.get("tab")], ["#data", firstVersion.id, name.toLowerCase()]);
@@ -545,7 +558,7 @@ try {
   // Old page links land on the same tab of the linked version, with Datasets highlighted.
   for (const name of ["Augmentation", "Annotation"]) {
     await page.goto(origin + "/workbench/?version=" + firstVersion.id + "#" + name.toLowerCase());
-    await detail.getByRole("tab", {name, exact:true, selected:true}).waitFor();
+    await detail.getByRole("group",{name:"Dataset views"}).getByRole("button", {name, exact:true, pressed:true}).waitFor();
     assert.equal(await selectedValue(versionSelect), firstVersion.id);
     assert.equal(new URL(page.url()).hash, "#data");
     assert.equal(await dataLink("Datasets").getAttribute("aria-current"), "page");
@@ -559,7 +572,7 @@ try {
   const hoverVideo = detail.getByRole("button",{name:"Open pairs of episode " + ids.mujoco});
   await hoverVideo.hover();
   await hoverVideo.locator("video").evaluate(v => v.readyState >= 2 || new Promise(resolve => v.addEventListener("loadeddata", resolve, {once:true})));
-  await detail.getByRole("tab", {name:"Augmentation", exact:true}).click();
+  await detail.getByRole("group",{name:"Dataset views"}).getByRole("button", {name:"Augmentation", exact:true}).click();
   assert.equal(new URL(page.url()).searchParams.get("version"), versionId);
   assert.equal(await page.evaluate(() => performance.timeOrigin), libraryDocument);
   // Shorten only this disposable browser's polling interval so a real concurrent
@@ -569,7 +582,7 @@ try {
   await page.goto(origin + "/workbench/#runs");
   await dataLink("Datasets").click();
   await graspCard.click();
-  await detail.getByRole("tab", {name:"Augmentation", exact:true}).click();
+  await detail.getByRole("group",{name:"Dataset views"}).getByRole("button", {name:"Augmentation", exact:true}).click();
   assert.equal(new URL(page.url()).searchParams.get("version"), versionId);
   assert.equal(await page.getByRole("switch", { name: "Mirror left / right" }).isDisabled(), true);
   await page.getByRole("switch", { name: "Gaussian noise" }).click();
@@ -597,7 +610,7 @@ try {
     assert.equal(await page.getByRole("switch", {name:"Gaussian noise"}).getAttribute("aria-checked"), "true");
     assert.equal(await page.getByRole("button", {name:"Save recipe"}).isEnabled(), true);
   }
-  await keepRecipe(() => detail.getByRole("tab", {name:"Annotation", exact:true}).click(), "tab");
+  await keepRecipe(() => detail.getByRole("group",{name:"Dataset views"}).getByRole("button", {name:"Annotation", exact:true}).click(), "tab");
   await keepRecipe(() => page.getByRole("link", {name:"Run history",exact:true}).first().click(), "confirm");
   await keepRecipe(() => page.evaluate(() => history.back()), "confirm");
   await keepRecipe(() => page.evaluate(() => location.reload()), "beforeunload");
@@ -735,19 +748,19 @@ try {
   });
   const completedJob = await verifyComplete(admitted, "CPU");
   // A dynamics checkpoint is compared in Metrics, not benchmarked. With one run, Metrics says how to get a second.
-  const compareMetrics = page.getByRole("link", { name: "Compare in Metrics" });
+  const compareMetrics = page.getByRole("link", { name: "Compare in Training metrics" });
   await compareMetrics.waitFor();
   assert.equal(await page.getByRole("button", { name: "Run benchmark", exact: true }).count(), 0);
   await compareMetrics.click();
   await page.getByRole("region", { name: "Metrics explorer" }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("job"), admitted.id);
   await page.getByText(/To compare curves, train another run with the same recipe and dataset version/).waitFor();
-  // On a phone, Manage training runs is a 40 px main action on the first screen. The run's log shows each attempt,
+  // On a phone, Manage runs is a 40 px main action on the first screen. The run's log shows each attempt,
   // the prediction evaluation fits with both splits, and the same values reflow into columns on a desktop.
   await page.setViewportSize({ width: 390, height: 844 });
   // Metrics scrolls to its curves on entry. Check the header from the top of the page.
   await page.locator(".app-main").evaluate(el => { el.scrollTop = 0; window.scrollTo(0, 0); });
-  const manageRun = page.locator("header").getByRole("button", { name: "Manage training runs", exact: true });
+  const manageRun = page.locator("header").getByRole("button", { name: "Manage runs", exact: true });
   await manageRun.waitFor();
   const manageBox = await manageRun.boundingBox();
   assert.ok(manageBox.y >= 0 && manageBox.y + manageBox.height < 770 && manageBox.height >= 40);
@@ -861,8 +874,9 @@ try {
   );
   // The run search and the recipe catalog stay reachable on a phone.
   assert.ok(
-    await page.getByRole("searchbox", { name: "Find a job" }).isVisible(),
+    await page.getByRole("searchbox", { name: "Find a run" }).isVisible(),
   );
+  await page.getByRole("button", {name:"More", exact:true}).click();
   await page.getByRole("button", { name: "Recipes", exact: true }).click();
   await page
     .getByRole("dialog", { name: "Recipe catalog" })
@@ -876,12 +890,13 @@ try {
   assert.equal(await selectedValue(page.getByRole("combobox", { name: "Primary run" })), submittedChild.id);
   assert.equal(await selectedValue(page.getByRole("combobox", { name: "Compare run" })), parentId);
   await page.goto(origin + "/workbench/?view=overview&job=" + parentId + "#training");
+  await page.getByRole("group", {name:"Activity type"}).getByRole("button", {name:"Feed"}).click();
   await page.getByRole("region", { name: "Feed", exact: true }).waitFor();
   assert.equal(await page.getByRole("region", { name: "Trials", exact: true }).count(), 0);
 
   // Follow the numerical prediction entry point from Benchmarks.
   await page.goto(origin + "/workbench/#benchmarks");
-  await page.getByRole("link", { name: "Test predictions in Checkpoints" }).click();
+  await page.getByRole("link", { name: "Open Checkpoints" }).click();
   const checkpointList = page.getByRole("region", { name: "Checkpoint list" });
   await checkpointList.getByRole("button", { name: /^Manage / }).first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
@@ -1104,6 +1119,39 @@ try {
   const previous = await (await page.request.get(versionUrl)).json();
   assert.equal(previous.digest, secondVersion.digest);
   assert.equal(previous.split_policy.plan_id,secondVersion.split_policy.plan_id);
+  // An episode labeled Exclude is left out of the next version's selection, and "Select all" keeps it out. The form
+  // says why. Ticking the run confirms it, and the request names it.
+  await page.goto(origin + "/workbench/?version=" + versionId + "#annotation");
+  await page.getByRole("button",{name:new RegExp(ids.mujoco)}).click();
+  await labels.getByRole("group",{name:"Quality"}).getByRole("button",{name:"Exclude",exact:true}).click();
+  const labelSaved = page.waitForResponse(r => r.request().method() === "PUT" && r.url().includes("/annotations/"));
+  await labels.getByRole("button",{name:/^Save/}).first().click();
+  assert.equal((await labelSaved).status(),200);
+  await page.goto(origin + "/workbench/?version=" + versionId + "#data");
+  await detail.getByRole("button",{name:"Version details"}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"New version"}).click();
+  await builder.getByText(/1 run is labeled Exclude in this dataset and left out/).waitFor();
+  const excludedRun = builder.getByRole("checkbox",{name:"Include " + ids.mujoco});
+  assert.equal(await excludedRun.isChecked(),false);
+  assert.ok(await builder.getByRole("checkbox",{name:"Include " + ids["isaac-grasp"]}).isChecked());
+  await builder.getByRole("button",{name:/^Clear 1$/}).click();
+  await builder.getByRole("button",{name:/^Select all 1$/}).click();
+  assert.equal(await excludedRun.isChecked(),false);
+  await excludedRun.check();
+  await builder.getByText("Kept, labeled Exclude").waitFor();
+  assert.equal(await builder.getByText(/left out of the/).count(),0);
+  // Clear also takes back the confirmation, so "Select all" leaves the run out again.
+  await builder.getByRole("button",{name:/^Clear 2$/}).click();
+  await builder.getByRole("button",{name:/^Select all 1$/}).click();
+  assert.equal(await excludedRun.isChecked(),false);
+  await builder.getByText(/left out of the/).waitFor();
+  await excludedRun.check();
+  const confirmedSave = waitForDataset();
+  await saveVersion.click();
+  const confirmed = await confirmedSave;
+  assert.equal(confirmed.status(),201,await confirmed.text());
+  assert.deepEqual(confirmed.request().postDataJSON().keep_excluded,[ids.mujoco]);
+  assert.equal((await confirmed.json()).run_count,2);
   // A link to a missing dataset version says so on Training and on Datasets, and opens neither a form nor a detail.
   await page.goto(origin + "/workbench/?version=ds-missing#training");
   await page

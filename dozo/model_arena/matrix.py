@@ -11,7 +11,7 @@ workspace's own Hugging Face model imports and registered adapters into extra mo
 when it saves or refreshes a leaderboard import. That handler supplies the signed-in account
 and active workspace and requires editor access before a workspace default is changed.
 """
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 import json
 import sqlite3
@@ -102,7 +102,7 @@ def preferences(root, user, workspace, allowed):
     return _view(None, allowed)
 
 
-def save_preferences(root, user, workspace, allowed, body):
+def save_preferences(root, user, workspace, allowed, body, *, ownership=nullcontext()):
     """Save the account's own view, or with scope "workspace" the default every member starts from.
 
     Args:
@@ -113,6 +113,7 @@ def save_preferences(root, user, workspace, allowed, body):
         body: ``{"visible_benchmarks": [...] or None, "scope": "account" or "workspace",
             "revision": str}``. None restores the defaults. The caller has already required
             editor access for the workspace scope.
+        ownership: Rechecks the caller's access. It is held while the view is stored.
 
     Returns:
         dict: The updated view, as from ``preferences``. Saving an unchanged value returns the
@@ -132,7 +133,7 @@ def save_preferences(root, user, workspace, allowed, body):
         raise ValueError("Select one or more distinct available columns, or restore the defaults.")
     path = _database(root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+    with ownership, closing(sqlite3.connect(path, timeout=10)) as db, db:
         # Take the write lock before reading so the revision check and the write are atomic.
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS matrix_preferences (
@@ -160,7 +161,7 @@ def save_preferences(root, user, workspace, allowed, body):
         return _view((value, generation), allowed, default)
 
 
-def full_list(root, user, workspace, value=None):
+def full_list(root, user, workspace, value=None, *, ownership=nullcontext()):
     """This preference is independent of column edits and belongs to the active account/workspace.
 
     Args:
@@ -168,6 +169,7 @@ def full_list(root, user, workspace, value=None):
         user: The signed-in account.
         workspace: The active workspace.
         value: None to read; True to show every model or False to show the tracked models.
+        ownership: Rechecks the caller's access. It is held while a new value is stored.
 
     Returns:
         bool: The stored or newly saved value; False when nothing was saved.
@@ -182,7 +184,7 @@ def full_list(root, user, workspace, value=None):
         if type(value) is not bool:
             raise ValueError("Choose a model list.")
         path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+    with ownership, closing(sqlite3.connect(path, timeout=10)) as db, db:
         if value is not None:
             db.execute("""CREATE TABLE IF NOT EXISTS arena_model_scope (account TEXT, workspace TEXT,
                 full_list INTEGER NOT NULL, PRIMARY KEY(account,workspace))""")

@@ -37,6 +37,7 @@
   "agent_tokens_per_workspace": 24,
   "agent_artifact_bytes": 8388608,
   "agent_artifacts_per_workspace": 256,
+  "agent_artifact_expiry_hours": 168,
   "agent_inbox_page_size": 40,
   "agent_submissions_per_workspace": 2000,
   "external_suites": [

@@ -6,16 +6,23 @@ import stat
 
 # A web-facing ID uses one token per real directory. The separator is excluded
 # from directory names. Two bounded components also fit one POSIX trash marker.
+RUN = r"web-(isaac-grasp|mujoco|workcell|agentic|policy|preview)-[0-9a-f]{12}"
+
 PART = r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,110}"
 CLI_ID = rf"cli~{PART}(?:~{PART})?"
 
 
-def read(path):
+def read(path, *, strict=False):
+    """A cacheable read must distinguish an empty object from an unavailable file."""
     try:
         value = json.loads(path.read_bytes())
+        if not isinstance(value, dict):
+            raise ValueError("Expected a native record object.")
+        return value
     except (OSError, ValueError):
+        if strict:
+            raise
         return {}
-    return value if isinstance(value, dict) else {}
 
 
 def stat_as(path, kind):
@@ -36,18 +43,6 @@ def directory(path):
 
 def campaign(path):
     return regular(path / "summary.json") or regular(path / "protocol.json")
-
-
-def cli_ids(archives):
-    for path in archives.glob("*"):
-        if path.name.startswith("web-") or not re.fullmatch(PART, path.name) or not directory(path):
-            continue
-        if campaign(path):
-            for child in path.iterdir():
-                if re.fullmatch(PART, child.name) and directory(child):
-                    yield "cli~" + path.name + "~" + child.name
-        else:
-            yield "cli~" + path.name
 
 
 def cli_folder(archives, run_id):
@@ -73,8 +68,9 @@ def identify_cli(folder, result):
         if read(manifest).get("implementation") == "agentic_policy_base":
             return "isaac-grasp", "yellow_cube_grasp", "Agentic Policy Base"
 
-    # Both grasp writers finalize a named scene file and record measured lift.
-    if "minimum_hold_lift_mm" in result and "open_jaw_control" in result:
+    # Both grasp writers finalize a named scene file. They record the measured lift, or a target the model missed.
+    if "open_jaw_control" in result and ("minimum_hold_lift_mm" in result
+                                         or result.get("failure_reason") == "target_missed"):
         isaac = regular(folder / "scene.usdc") and "Isaac" in str(result.get("engine", ""))
         mujoco = regular(folder / "scene.xml")
         if isaac or mujoco:

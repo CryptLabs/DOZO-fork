@@ -1,4 +1,5 @@
 """Regression checks for the source, operations overlay and activation boundary."""
+from contextlib import closing
 from pathlib import Path
 import importlib.util
 from importlib.metadata import distribution
@@ -6,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -15,7 +17,9 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from dozo.core.paths import configuration_directory
-from scripts.deploy_project import ADAPTER_PROFILE, POLICY_PROFILE, activate, fingerprint, inventory, move_private_policy, protect_local_adapter_pins, publish_files
+from scripts.check_repo import check_installed_sources, check_jetson_gateway
+from scripts.deploy_project import (ADAPTER_PROFILE, POLICY_PROFILE, activate, check_unwritten, copy_installation, fingerprint, inventory,
+                                    move_private_policy, protect_local_adapter_pins, publish_files)
 from scripts.export_public_source import check_tree
 from scripts.stage_modules import operator_profile, stage
 from workbench import bundle
@@ -39,7 +43,7 @@ class ProjectReleaseTests(unittest.TestCase):
                 (Path(tmp) / name).write_text("Release")
             git("add", ".")
             check_tree(tmp, git("write-tree"))
-            for name in ("papers/workspace-studies.json", "configs/project/site.local.yaml",
+            for name in ("papers/private-study.json", "configs/project/site.local.yaml",
                          "configs/robot_learning/rsi.local.json", "configs/robot_learning/extensions/custom.json",
                          "configs/research/workbench.overrides.json"):
                 path = Path(tmp) / name
@@ -170,6 +174,12 @@ for package, store in (("dozo.data", "DatasetStore"), ("dozo.scenes", "SceneStor
     assert getattr(namespace, store) is getattr(import_module(package + ".store"), store)
 import dozo.assistant
 import dozo.model_arena
+# These modules read a data file beside them. It has to be in the installed package too.
+for module, resource in (("dozo.integrations.wheel_worker", "WheelRuntime.Dockerfile"),
+                         ("dozo.robot_learning.training.publisher.setup.native_linux", "molmoact2-cu128.txt")):
+    source = Path(import_module(module).__file__)
+    assert source.is_relative_to(Path(sys.argv[1]) / "dozo")
+    assert source.with_name(resource).read_text()
 assert callable(dozo.assistant.sessions) and callable(dozo.assistant.settings)
 assert dozo.model_arena.registry()["models"]
 for module in ("dozo.hardware.deployment.transfer", "dozo.robot_learning.policies.vla.openvla.openvla_actions",
@@ -190,7 +200,7 @@ assert {entry.name for entry in (Path(sys.argv[1]) / "dozo").glob("*.py")} == {"
             self.assertIn("usage:", result.stdout)
             for resource in ("policies/vla/openvla/openvla-requirements.txt", "policies/vla/openvla/openvla-finetune.en.md",
                              "policies/vla/openvla/openvla-finetune.zh-CN.md", "training/publisher/setup/xiaomi_robotics_1.sh",
-                             "training/publisher/setup/molmoact2-cu128.txt"):
+                             "training/publisher/setup/molmoact2-cu128.txt", "../integrations/WheelRuntime.Dockerfile"):
                 path = Path("dozo/robot_learning") / resource
                 self.assertEqual((package_root / path).read_bytes(), (repository / path).read_bytes())
             for name in ("servo-affine", "tcp-height-score", "joint-servo", "joint-accuracy"):
@@ -254,6 +264,51 @@ assert {entry.name for entry in (Path(sys.argv[1]) / "dozo").glob("*.py")} == {"
                 publish_files(candidate, overlay, inventory(overlay), migrated)
             self.assertEqual(json.loads((candidate / canonical).read_text()), {"device": "cuda:2"})
 
+    def test_every_edited_shipped_profile_stops_the_release_until_it_is_carried_over(self):
+        with TemporaryDirectory() as tmp:
+            host, source = Path(tmp).resolve() / "host", Path(tmp).resolve() / "incoming"
+            host.mkdir()
+            shipped = {"configs/project/hub.json": '{"limit":1}', "configs/project/site.json": '{"port":1}',
+                       "configs/project/notifications.json": '{"keep":500}', "configs/project/retired.json": "{}",
+                       "docs/guide.md": "one"}
+
+            def release(files):
+                shutil.rmtree(source, ignore_errors=True)
+                for rel, text in files.items():
+                    path = source / "overlay" / rel
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                (source / "release.json").write_text(json.dumps(
+                    {"role": "jetson", "files": inventory(source / "overlay"), "bundle_input_sha256": None}))
+
+            release(shipped)
+            activate("jetson", host, source)
+            for rel in ("configs/project/hub.json", "configs/project/site.json", "configs/project/retired.json"):
+                (host / rel).write_text('{"operator":true}')
+            newer = {rel: text + "\n" for rel, text in shipped.items() if "retired" not in rel}
+            for files, retired in ((shipped, "configs/project/retired.json\n"),
+                                   (newer, "configs/project/retired.json (the release no longer ships it)\n")):
+                release(files)
+                with self.assertRaisesRegex(ValueError, "unpublished settings") as stopped:
+                    activate("jetson", host, source)
+                message = str(stopped.exception)
+                self.assertIn("configs/project/hub.json", message)
+                self.assertIn("configs/project/site.local.json", message)
+                self.assertIn(retired, message)
+                self.assertNotIn("notifications.json", message)
+                self.assertNotIn("guide.md", message)
+                self.assertEqual((host / "configs/project/hub.json").read_text(), '{"operator":true}')
+                self.assertEqual((host / "docs/guide.md").read_text(), "one")
+
+            # The checkout carries one edit. The other one moved to the local file, and the shipped file is back.
+            newer["configs/project/hub.json"] = '{"operator":true}'
+            release(newer)
+            (host / "configs/project/site.json").write_text(newer["configs/project/site.json"])
+            (host / "configs/project/retired.json").unlink()
+            activate("jetson", host, source)
+            self.assertEqual((host / "configs/project/hub.json").read_text(), '{"operator":true}')
+            self.assertEqual((host / "docs/guide.md").read_text(), "one\n")
+
     def test_upgrade_retires_importable_packages_and_keeps_unmanaged_files(self):
         import py_compile
         with TemporaryDirectory() as tmp:
@@ -272,6 +327,63 @@ assert {entry.name for entry in (Path(sys.argv[1]) / "dozo").glob("*.py")} == {"
             publish_files(candidate, overlay, {}, previous)
             self.assertFalse((candidate / "runtime/retired").exists())
             self.assertEqual(private.read_text(), "operator")
+
+    def test_candidate_databases_are_private_copies_and_a_live_writer_stops_the_release(self):
+        with TemporaryDirectory() as tmp:
+            live, candidate = Path(tmp).resolve() / "live", Path(tmp).resolve() / "candidate"
+            path = live / "var/dozo/training/queue.sqlite3"
+            path.parent.mkdir(parents=True)
+            candidate.mkdir()
+            (live / "var/dozo/episode.bin").write_bytes(b"shared")
+            (live / "var/dozo/linked.sqlite3").symlink_to("training/queue.sqlite3")
+            with closing(sqlite3.connect(path)) as writer:
+                # An open connection keeps its last commits in the write-ahead log.
+                writer.execute("PRAGMA journal_mode=WAL")
+                with writer:
+                    writer.execute("CREATE TABLE jobs(id TEXT)")
+                    writer.execute("INSERT INTO jobs VALUES('kept')")
+                copied = copy_installation(live, candidate)
+                staged = candidate / path.relative_to(live)
+                for suffix in ("", "-wal", "-shm"):
+                    self.assertFalse(os.path.samefile(str(path) + suffix, str(staged) + suffix))
+                self.assertTrue((candidate / "var/dozo/episode.bin").samefile(live / "var/dozo/episode.bin"))
+                self.assertTrue((candidate / "var/dozo/linked.sqlite3").is_symlink())
+                with closing(sqlite3.connect(staged)) as db, db:
+                    self.assertEqual(db.execute("SELECT id FROM jobs").fetchall(), [("kept",)])
+                    db.execute("INSERT INTO jobs VALUES('candidate only')")
+                self.assertEqual(writer.execute("SELECT id FROM jobs").fetchall(), [("kept",)])
+                check_unwritten(live, copied)
+                with writer:
+                    writer.execute("INSERT INTO jobs VALUES('would be lost')")
+                with self.assertRaisesRegex(RuntimeError, "queue.sqlite3-wal"):
+                    check_unwritten(live, copied)
+
+    def test_a_commit_made_while_the_candidate_is_prepared_stops_the_exchange(self):
+        with TemporaryDirectory() as tmp:
+            host, source = Path(tmp).resolve() / "host", Path(tmp).resolve() / "incoming"
+            path = host / "var/dozo/training/queue.sqlite3"
+            path.parent.mkdir(parents=True)
+            (source / "overlay").mkdir(parents=True)
+            (source / "overlay/new.txt").write_text("release")
+            (source / "release.json").write_text(json.dumps(
+                {"role": "jetson", "files": inventory(source / "overlay"), "bundle_input_sha256": None}))
+
+            def commit(statement):
+                with closing(sqlite3.connect(path)) as db, db:
+                    return db.execute(statement).fetchall()
+
+            def publish_and_write(*args):
+                publish_files(*args)
+                commit("INSERT INTO jobs VALUES('late')")
+
+            commit("CREATE TABLE jobs(id TEXT)")
+            with patch("scripts.deploy_project.publish_files", publish_and_write), \
+                    self.assertRaisesRegex(RuntimeError, "queue.sqlite3"):
+                activate("jetson", host, source)
+            self.assertFalse((host / "new.txt").exists())
+            activate("jetson", host, source)
+            self.assertTrue((host / "new.txt").exists())
+            self.assertEqual(commit("SELECT id FROM jobs"), [("late",)])
 
     def test_private_policy_moves_once_without_overwriting_different_choices(self):
         with TemporaryDirectory() as tmp:
@@ -292,12 +404,44 @@ assert {entry.name for entry in (Path(sys.argv[1]) / "dozo").glob("*.py")} == {"
             self.assertEqual(target.read_text(), '{"model":"site-model"}')
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
+    def test_every_installed_file_matches_its_source(self):
+        repository = Path(__file__).resolve().parents[1]
+        # Exercise both Python overlays offline. make check runs this same comparison over the
+        # complete installation, including the Node worker and sealed browser distribution.
+        with TemporaryDirectory() as tmp:
+            for role in ("simulation", "jetson"):
+                with self.subTest(role=role):
+                    target = Path(tmp) / role
+                    stage(repository, target, station=role == "jetson")
+                    check_installed_sources(target, role)
+                    config = target / "configs/project/physical-station.example.json"
+                    self.assertTrue(config.is_file())
+                    config.write_text("{}")
+                    (target / "unlisted.py").write_text("")
+                    with self.assertRaises(ValueError) as raised:
+                        check_installed_sources(target, role)
+                    self.assertIn("physical-station.example.json differs", str(raised.exception))
+                    self.assertIn("unlisted.py has no source", str(raised.exception))
+
+    def test_jetson_gateway_imports(self):
+        repository = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "station"
+            subprocess.run(["bash", repository / "scripts/install_overlay.sh", "jetson", target],
+                           capture_output=True, text=True, check=True)
+            check_installed_sources(target, "jetson")
+            check_jetson_gateway(target)
+
     def test_station_entry_point_is_self_contained_and_matches_checkout(self):
         repository = Path(__file__).resolve().parents[1]
         with TemporaryDirectory() as tmp:
             target = Path(tmp).resolve() / "station"
+            retired = target / "bin/arm-a-supervised-probe"
+            retired.parent.mkdir(parents=True)
+            retired.write_text("old command")
             subprocess.run(["bash", repository / "scripts/install_overlay.sh", "jetson", target],
                            capture_output=True, text=True, check=True)
+            self.assertFalse(retired.exists())
             runtime = target / "workcell-policy"
             command = [sys.executable, "-m", "dozo.hardware.deployment.physical_trial", "--help"]
             env = {**os.environ, "PYTHONPATH": "", "PYTHONNOUSERSITE": "1"}

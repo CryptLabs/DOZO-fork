@@ -152,7 +152,7 @@
    ],
    [
     {
-     "text": "## π0.5 on LIBERO\n\nOpenPI reports **96.85%** on average across the four suites. Long is the hardest at 92.4%.\n\n| Suite | OpenPI | Episodes |\n|---|---|---|\n| Spatial | 98.8 | 500 |\n| Long | 92.4 | 500 |\n\nTen episodes give an interval about $\\pm 19$ points wide, so run the reference protocol:\n\n```python\nfrom scipy.stats import binomtest\nbinomtest(9, 10).proportion_ci(\"wilson\")\n```"
+     "text": "## π0.5 on LIBERO\n\nOpenPI reports **96.85%** on average across the four suites. Long is the hardest at 92.4%.\n\n| Suite | OpenPI | Episodes | Seed |\n|---|---|---|---|\n| Spatial | 98.8 | 500 | 9007199254740992 |\n| Long | 92.4 | 500 | 9007199254740993 |\n\nTen episodes give an interval about $\\pm 19$ points wide, so run the reference protocol:\n\n```python\nfrom scipy.stats import binomtest\nbinomtest(9, 10).proportion_ci(\"wilson\")\n```"
     }
    ]
   ]

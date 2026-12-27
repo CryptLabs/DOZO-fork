@@ -32,3 +32,23 @@ def calibration(root, identity, arm, capture):
         raise ValueError("The accepted calibration must match this physical arm and capture transform.")
     return {"id": identity, "revision": row["revision"], "camera_serial": row["camera_serial"],
             "arm_binding": row["arm"], "base_from_color": transform, "validation_sha256": digest_json(row["validation"])}
+
+
+def newer_calibration(root, accepted):
+    """The ID of the calibration that was accepted last for the arm and camera of ``accepted``, if it is a later one.
+
+    ``accepted`` is a ``calibration`` receipt. The receipt itself stays as it is: a capture pins its calibration,
+    and handover packages and derived scenes compare the whole receipt. Returns None without a later record.
+    """
+    latest = {}
+    for path in (root / "var/dozo/calibrations").glob("*/record.json"):
+        try:
+            with open_native(path) as handle:
+                row = json.load(handle)
+            if (row["id"] == accepted["id"] or (row["status"] == "accepted" and row["arm"] == accepted["arm_binding"]
+                    and row["camera_serial"] == accepted["camera_serial"])):
+                latest[row["id"]] = float(row.get("accepted_at") or 0)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            continue  # A damaged record cannot replace a calibration.
+    newest = max(latest, key=latest.get, default=None)
+    return newest if newest is not None and latest[newest] > latest.get(accepted["id"], 0) else None

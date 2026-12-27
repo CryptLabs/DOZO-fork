@@ -4,7 +4,8 @@ from tempfile import NamedTemporaryFile
 
 from PIL import Image, ImageOps, features
 
-from .assets import digest, locked, reserve_cache
+from dozo.core.records import digest_json as digest
+from .assets import locked, reserve_cache
 
 
 def open_tile(store, source, *, poster=False):

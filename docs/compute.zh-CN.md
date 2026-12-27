@@ -44,7 +44,7 @@ User=dozo
 WantedBy=multi-user.target
 ```
 
-agent 只依赖 Python 标准库。GPU 机器读取 `nvidia-smi`，Jetson 读取 `tegrastats`。它只发起对外请求，不执行收到的任何命令：它唯一会启动的工作是放到本机的已注册研究阶段，见下文。加 `--no-jobs` 启动则只上报监控数据。网关只接受通过 HTTPS 或本机回环地址发来的机器上报。无法直接访问网关的云 GPU 实例可以从 Simulation Computer 建立 SSH 隧道，例如 `ssh -R 9101:127.0.0.1:8080 pod`，然后用 `--server http://127.0.0.1:9101` 运行 agent。网关使用实验室证书时加 `--ca <file>`；需要上报的每块磁盘各加一个 `--disk <path>`。
+agent 只依赖 Python 标准库。GPU 机器读取 `nvidia-smi`，Jetson 读取 `tegrastats`。它只发起对外请求，不执行收到的任何命令：它唯一会启动的工作是放到本机的已注册研究阶段，见下文。加 `--no-jobs` 启动则只上报监控数据。网关只接受通过 HTTPS 发来的机器上报。无法直接访问网关的云 GPU 实例可以从 Simulation Computer 建立 SSH 隧道，例如 `ssh -R 9101:127.0.0.1:8765 pod`，其中 8765 是网关默认端口。网关只监听网络地址时，用该地址代替 127.0.0.1。先在网关上[把 `https://127.0.0.1:9101` 加入浏览器来源并部署](gateway-https.zh-CN.md)，然后用 `--server https://127.0.0.1:9101` 运行 agent。使用 `http://` 地址或未登记的来源会返回 HTTP 400。网关使用实验室证书时加 `--ca <file>`；需要上报的每块磁盘各加一个 `--disk <path>`。
 
 ## 重命名、暂停或移除机器
 
@@ -52,9 +52,11 @@ agent 只依赖 Python 标准库。GPU 机器读取 `nvidia-smi`，Jetson 读取
 
 点击 **Stop taking new jobs** 将其标记为暂停，正在运行的工作不会停止。点击 **Remove** 再点击 **Confirm removal** 会删除机器及其密钥；agent 下次上报时收到 HTTP 401 并退出。Simulation Computer 由部署管理，不能在这里移除。
 
-**What this machine is for** 列出工作类型、工作区、同时运行的作业数、每块 GPU 预留的显存和可用时间。管理员可在机器页面修改；每台机器的 **Keep free per GPU** 和 **Availability** 也可在 **Placement rules** 中统一修改。研究运行的分配会应用全部规则。**Keep free per GPU** 会先从每块 GPU 的可用显存中扣除，再判断 GPU 研究能否放上去。**Nights and weekends** 只在夜间时段（默认网关时间 20:00–08:00）和周末接收新运行。**Only when chosen by name** 的机器不参与 **Any free machine**。标有 **placed** 的工作类型由 DOZO 分配，其余只记录机器用途。
+**What this machine is for** 列出工作类型、工作区、同时运行的作业数、每块 GPU 预留的显存和可用时间。管理员可在机器页面修改；每台机器的 **Keep free per GPU** 和 **Availability** 也可在 **Placement rules** 中统一修改。研究运行的分配会应用全部规则。**Keep free per GPU** 会先从每块 GPU 的可用显存中扣除，再判断 GPU 研究能否放上去。已分配但尚未出现在最新上报中的运行也计算在内：它声明的显存（`gpu_memory_gb`）会在可用显存最多的 GPU 上预留。使用 0.3.4 或更高版本的 agent 时，每块 GPU 同时只接收一个研究运行，需要等待空卡的运行不会被分配过去。**Nights and weekends** 只在夜间时段（默认网关时间 20:00–08:00）和周末接收新运行。**Only when chosen by name** 的机器不参与 **Any free machine**。标有 **placed** 的工作类型由 DOZO 分配，其余只记录机器用途。
 
 Compute 页顶部的 **Hold new jobs** 会让所有已注册机器停止接收新的研究运行，直到点击 **Release new jobs**。已分配的运行继续进行，研究仍可在 Simulation Computer 上运行。
+
+如果本页上的修改已生效，但审计记录未能写入，通知会说明这一点。原因见服务日志。不要重复该修改。
 
 机器页面的 **Health** 检查机器是否在上报、agent 能否运行研究（0.2.0 及以上版本）、使用的 Python 版本，以及第一块磁盘是否至少有 10% 可用空间。显示 **Not answering** 的机器会给出重新启动 agent 的命令；agent 保留了密钥，无需新的加入码。
 
@@ -68,7 +70,7 @@ Compute 页顶部的 **Hold new jobs** 会让所有已注册机器停止接收�
 3. **By workspace and machine** 按工作区和机器拆分小时数。**No workspace** 是没有工作区的工作，例如尚未分配归属的历史作业。
 4. **Export CSV** 下载每天、每个工作区、每台机器一行的数据：`date`、`workspace`、`machine`、`machine_name`、`gpu_hours`。
 
-成员只能看到当前工作区的用量，平台管理员可以看到所有工作区。网关每分钟按运行的起止时间记账，打开 **Usage** 即可读取最近一次结算。数值队列按每次工作器认领到释放或完成的实际区间结算，覆盖两次采样之间结束的作业及重试。缺少起点的运行从首次观察到运行状态时起算。在 DOZO 之外启动的 GPU 工作和仅用 CPU 的运行不计入。账本保存在 `var/dozo/compute/registry.sqlite3`，保留 `usage_retention_days` 天，网关重启后仍在。
+成员只能看到当前工作区的用量，平台管理员可以看到所有工作区。网关每分钟按运行的起止时间记账，打开 **Usage** 即可读取最近一次结算。数值队列按每次工作器认领到释放或完成的实际区间结算，覆盖两次采样之间结束的作业及重试。缺少起点的运行从首次观察到运行状态时起算。工作进程被强制终止的运行计到最后一次观察到其运行时为止，**Queue** 不显示它的时长。在 DOZO 之外启动的 GPU 工作和仅用 CPU 的运行不计入。账本保存在 `var/dozo/compute/registry.sqlite3`，保留 `usage_retention_days` 天，网关重启后仍在。
 
 ## 修改分配规则
 
@@ -83,13 +85,13 @@ Compute 页顶部的 **Hold new jobs** 会让所有已注册机器停止接收�
 
 ## 在已注册的机器上运行研究
 
-网关将链接到样例目录的 JSON 文件按配置路径打包到远程代码包中。`workbench.overrides.json` 等本地覆盖配置保留在网关。
+网关将链接到样例目录的 JSON 文件按配置路径打包到远程代码包中。`workbench.overrides.json` 等本地覆盖配置保留在网关。因此，读取研究设置的方案在已注册机器上使用发布值，在 Simulation Computer 上使用已保存的值。运行会记录所用设置的版本，**Compare** 会列出差异。
 
 1. 在 **What this machine is for** 中为机器勾选 **Studies**，并设置可以使用它的工作区。
 2. 用装有方案所需依赖的解释器运行 agent，例如 `python3 dozo-agent.py --server https://lab.example --python /opt/venv/bin/python`。默认使用运行 agent 的解释器。
-3. 在 [Studies](/workbench/#studies) 中，**Run on** 提供 Simulation Computer、**Any free machine**（能接收该运行且最空闲的机器）以及每台已注册机器。不能接收该运行的机器会被禁用并注明原因：未上报、暂停接收新作业、未设置用于研究、不对该工作区开放、GPU 研究但机器没有 GPU、agent 版本过旧，或同时运行的作业数已满。
+3. 在 [Studies](/workbench/#studies) 中，**Run on** 提供 Simulation Computer、**Any free machine**（能接收该运行且最空闲的机器）以及每台已注册机器。不能接收该运行的机器会被禁用并注明原因：所有机器均暂停接收新作业、研究未设为在已注册机器上调度、未上报、该机器暂停接收新作业、不在夜间时段内、未设置用于研究、不对该工作区开放、GPU 研究但机器没有 GPU、每块 GPU 都有研究运行、可用显存不足、agent 版本过旧，或同时运行的作业数已满。
 
-agent 只运行 DOZO 研究注册表中的阶段。它下载网关指定的代码包（`dozo` 包、方案所在的包和 `configs/`，仅含 Python 与 JSON 文件）并校验 SHA-256，下载每个父运行的已固定文件并按摘要校验，然后以 `python -m <module> --phase … --out … --request …` 启动方案。`CUDA_VISIBLE_DEVICES` 设为可用显存最多的 GPU，CPU 研究则设为空。agent 每两秒发送一次日志和 `progress.json`。方案退出后，它上传写出的每个文件及其 SHA-256，网关再按本地运行的方式校验报告并固定文件。agent 默认在 `~/.cache/dozo-agent` 保存代码与运行目录。
+agent 只运行 DOZO 研究注册表中的阶段。它下载网关指定的代码包（`dozo` 包、方案所在的包和 `configs/`，仅含 Python 与 JSON 文件）并校验 SHA-256，下载每个父运行的已固定文件并按摘要校验，然后以 `python -m <module> --phase … --out … --request …` 启动方案。`CUDA_VISIBLE_DEVICES` 设为可用显存最多的 GPU 的 UUID，CPU 研究则设为空。agent 每两秒发送一次日志和 `progress.json`。方案退出后，它上传写出的每个文件及其 SHA-256，网关再按本地运行的方式校验报告并固定文件。agent 默认在 `~/.cache/dozo-agent` 保存代码与运行目录。
 
 0.3 版 agent 在 `--work/runs/<run-id>/delivery.json` 保存交付记录，包括文件摘要、大小、已确认文件和日志字节偏移。断线重连或 agent 重启后，使用相同网关和机器凭据补传结果。核验最终回执后，agent 先原子重命名结果目录，再删除文件。清理途中退出时，下次轮询会继续回收余下的文件。回执冲突、密钥被撤销或网关已关闭该运行时，交付记录标为 `blocked`，原文件保留供操作员检查。`blocked` 运行不计入 `--outbox-bytes`。检查完毕后删除 `--work/runs/<run-id>` 即可回收磁盘。先升级网关，再安装 0.3 agent。已有 0.2 agent 继续使用旧协议。
 
@@ -99,11 +101,19 @@ agent 只运行 DOZO 研究注册表中的阶段。它下载网关指定的代�
 
 从 0.3.3 版起，如果方案结束时仍有子进程打开日志，agent 会固定本次交付和重试使用的网关副本。此后写入的内容保留在 `<work>/retained-logs/` 下的原件中，即使日志没有超限也会保留。
 
+从 0.3.4 版起，每个 GPU 研究运行独占一张卡，直到运行结束。方案结束时，agent 会先停止其进程组中剩余的所有进程，再释放这张卡。锁文件为 `<work>/gpus/<uuid>.lock`。第二个运行使用另一张卡。如果没有空闲的卡，或空闲的卡都不满足 `gpu_memory_gb` 声明的显存，运行会显示 **Waiting for a free GPU**，有卡可用时再启动。等待时间计入该运行的时限。如果时限先到，方案不会启动，运行以 `timeout` 结束。Jetson 的 GPU 与其他工作共用，因此不加锁。使用不同 `--work` 目录的 agent 互相看不到对方的锁。
+
 从 0.3.2 版起，归档失败时 agent 仍会向网关交付结果。收到回执后，工作机会保留 `<work>/runs/<run-id>/log.txt` 中的完整日志，并将归档错误写入 `delivery.json`。请先核对回执、备份日志，再删除该运行目录。
 
 `--outbox-bytes` 控制接受新作业的本地积压字节阈值，默认为 10 GiB。例如 `--outbox-bytes 2147483648` 表示 2 GiB。开始新工作前，agent 还会检查最多 1 GiB 的可用空间。超过阈值时，已经生成的结果仍可继续交付。分配磁盘时应同时考虑运行中方案的文件和待交付结果。
 
-对在线节点使用 **Cancel run**，agent 下次上报时会停止运行。0.3 节点断线后，运行显示为待对账，并保留其名额。操作员在离线时显式取消会释放名额，并记录远端执行状态尚未确认。agent 用本机单调时钟执行网关下发的剩余运行时长，机器时钟偏差不会缩短运行；若重启导致进程退出状态丢失，会记录中断并交付可恢复的文件。移除已注册的机器会关闭其活动预约。0.2 节点超过 `job_silence_s` 未上报时，运行仍以 `supervisor_lost` 结束。
+从 0.3.5 版起，agent 只上报 `stage`、`done` 和 `total` 三个进度字段。运行认领成功后，若网关以 HTTP 400 或 409 拒绝进度或结果，agent 会通知网关运行失败，并保留本地运行目录供检查。断线后会重试这条通知。网关回复前会从剩余执行时间中扣除准备代码包的耗时。双方都支持占用计时时，agent 在取得 GPU 时上报距截止时间的剩余秒数，在释放时上报实际占用秒数。**Usage** 不计入准备、等卡和交付时间。机器失联时，占用估算最多计至执行截止时间。重连后会按实际释放时间校正，包括超出时限的清理用时。旧版 agent 仍使用网关记录的开始时间与截止时间上限。
+
+在 Linux 上，0.3.5 版 agent 还能处理 agent 和守护进程同时崩溃的情况。请沿用原网关、凭证和工作目录重启。若方案仍持有工作锁，agent 会等待 5 秒并重试加锁，再用 `/proc` 核对记录中的进程组组长启动时间。只有确认原代理和守护进程均已退出且启动时间一致，才会停止遗留进程组。其他系统、缺少启动时间的旧记录以及已离开原进程组的子进程需要在主机上检查。
+
+从 0.3.4 版起，每个方案由一个小的守护进程运行。即使网关没有响应，它也会执行时限。agent 退出时，例如重启或机器被移除，守护进程会停止方案及其进程组。重启后的 agent 交付已有文件，并报告方案已被停止。如果方案此前已经结束，其结果照常交付。更新或重启 agent 前，请等待运行中的研究结束。
+
+对在线节点使用 **Cancel run**，agent 下次上报时会停止运行。0.3 节点断线后，运行显示为待对账，并保留其名额。操作员在离线时显式取消会释放名额，并记录远端执行状态尚未确认。agent 用本机单调时钟执行网关下发的剩余运行时长，机器时钟偏差不会缩短运行；若进程退出状态丢失，会记录中断并交付可恢复的文件。移除已注册的机器会关闭其活动预约。0.2 节点超过 `job_silence_s` 未上报时，运行仍以 `supervisor_lost` 结束。
 
 ### 本机的 GPU 预约
 

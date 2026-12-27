@@ -1,12 +1,13 @@
 // Exercise reference evidence, scoped lab measurements and protected manual refresh through the browser.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
+import { checkFirstRow } from "./first-row.mjs";
 import { signInFixture } from "./gateway-login.mjs";
 
 const origin = process.argv[2];
 const browser = await chromium.launch({channel:"chrome"});
 try {
-  const ctx = await browser.newContext({viewport:{width:1440,height:1000}});
+  const ctx = await browser.newContext({viewport:{width:1440,height:900}});
   await signInFixture(ctx,origin);
   const page = await ctx.newPage();
   const errors = [];
@@ -40,6 +41,7 @@ try {
   const bases = data.models.filter(m => !m.parent_model && m.family !== "robodojo-entries");
   const firstCount = await matrix.locator('tbody th[scope="row"]').count();
   assert.ok(firstCount > 0 && firstCount <= bases.length);
+  await checkFirstRow("model matrix", matrix.locator("tbody th[scope=row]").first());
   assert.equal(data.full_list, false);
   assert.ok(data.models.every(m => data.tracked_models.includes(m.id)));
   assert.ok(!data.models.some(m => m.family === "robodojo-entries"));
@@ -68,7 +70,7 @@ try {
       return columns.top === upload.top && upload.right <= header.getBoundingClientRect().right;
     }), "Columns and Import stay together at " + width);
   }
-  await page.setViewportSize({width:1440,height:1000});
+  await page.setViewportSize({width:1440,height:900});
   // Open a reported score in the same ranking context, then revisit the matrix.
   const openLibero = matrix.getByRole("link",{name:/^OpenVLA · LIBERO .*76\.5 /});
   const liberoHeader = matrix.locator("thead").getByRole("link",{name:"LIBERO",exact:true});
@@ -139,15 +141,20 @@ try {
   const percentMap = main.getByRole("group",{name:"Suite scores (%)"});
   const pointsMap = main.getByRole("group",{name:"Suite scores (points)"});
   assert.equal(await pointsButton.getAttribute("aria-pressed"),"true");
+  await page.setViewportSize({width:1680,height:1200});
   await heatmapButton.click();
   for (const [panel, suite] of [[pointsMap,"average"],[percentMap,"success_rate"]]) {
     await panel.locator("svg text").first().waitFor();
+    const plot = await panel.getByRole("img", {name:/Suite heatmap/}).boundingBox();
+    const overlay = await panel.getByRole("link").first().locator("..").boundingBox();
+    assert.ok(Math.abs(plot.y + plot.height - overlay.y - overlay.height) < 1, "links end at the chart edge above Show data table");
     const labels = await panel.locator("svg text").allTextContents();
     assert.ok(["A","B"].every(letter => labels.includes(letter)), "column letters match the checkpoint legend");
     const expected = scores.map(score => data.published.find(p => p.model === score.model && p.benchmark === score.benchmark && p.suite === suite));
     assert.deepEqual(await panel.getByRole("link").allTextContents(),expected.map(p=>String(p.value)), "each unit has its own scale");
     assert.equal(await panel.getByRole("link").first().getAttribute("href"),expected[0].evidence_url);
   }
+  await page.setViewportSize({width:1440,height:900});
   await pointsButton.click();
   assert.equal(await main.locator(".arc-score-point").count(),4);
   await benchmarkSelect.click();
@@ -224,6 +231,19 @@ try {
   assert.equal(await fullList.isChecked(), true);
   data = await (await page.request.get(origin + "/api/arena")).json();
   assert.ok(data.models.some(m => m.family === "robodojo-entries"));
+  await go("?tab=robodojo-sim&group=ranked");
+  await page.setViewportSize({width:1440,height:900});
+  const fullBoard = main.locator(".ab-published");
+  const more = main.getByRole("button", {name:/^Show all [0-9]+$/});
+  await more.waitFor();
+  await checkFirstRow("published leaderboard", fullBoard.locator("tr:has(td.ab-model)").first());
+  assert.equal(await fullBoard.locator("td.ab-model").count(), 50);
+  const totalModels = Number((await more.innerText()).split(" ").at(-1));
+  assert.ok(totalModels > 50);
+  await more.click();
+  assert.equal(await fullBoard.locator("td.ab-model").count(), totalModels);
+  await go("");
+  await matrix.locator("tr.entrant").first().waitFor();
   assert.equal(new URL(await openLibero.getAttribute("href"), origin).searchParams.get("list"), "full");
   await page.goto(new URL(trackedLink, origin).href);
   assert.equal(await openRank.innerText(), expectedRank.replace("Arena ", ""));
@@ -393,6 +413,8 @@ try {
   await settings.waitFor({state:"hidden"});
   assert.equal(await matrix.locator(".mx-local").count(),0);
   await matrix.getByRole("columnheader",{name:/RoboDojo Sim/}).getByRole("link").click();
+  // The header opens the full family grouping. A large entrant family can fill the first 50 rows.
+  await more.click();
   const drilldown = main.getByRole("link",{name:variant.name,exact:false}).filter({hasText:variant.name}).first();
   await drilldown.waitFor();
   const boardRank = drilldown.locator("xpath=ancestor::tr").locator(".ar-rank");
@@ -432,7 +454,7 @@ try {
   await go("?q=OpenVLA");
   await main.getByRole("button",{name:"Clear all",exact:true}).click();
   await page.reload();
-  await main.getByText("No action needed",{exact:true}).waitFor();
+  await main.getByRole("link",{name:"Needs attention 0"}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("view"),"board");
   const arenaNav=page.locator("a.nav-link[href$='#arena']").first();
   assert.equal(new URL(await arenaNav.getAttribute("href"),origin).search,"");
@@ -441,8 +463,8 @@ try {
   await go("?tab=libero");
   await main.getByText("OpenVLA-OFT",{exact:true}).first().waitFor();
   assert.ok(await main.locator('[title*="· other protocol:"]').count(), "a deviating published checkpoint is ranked with a mark");
-  assert.equal(await main.locator(".ab-attn").count(),0, "verified publisher snapshots require no operator action");
-  await main.getByText("No action needed",{exact:true}).waitFor();
+  assert.equal(await main.getByRole("link",{name:"Needs attention 0"}).getAttribute("title"), "No action needed",
+    "verified publisher snapshots require no operator action");
   const receipt = data.published.find(p => p.model==="openvla" && p.benchmark==="libero" && p.suite==="average");
   assert.ok(await main.getByRole("link",{name:/^OpenVLA Average .*source/i}).getAttribute("href") === receipt.evidence_url);
   const memoryData = main.locator(".ab-plot-data");
@@ -694,13 +716,13 @@ try {
   assert.equal(new URL(page.url()).searchParams.has("checkpoint"),false);
   await main.getByRole("heading",{name:"Translation RMSE"}).waitFor();
   await main.getByRole("table", {name:"Recorded task results"}).getByText("Reach target", {exact:true}).first().waitFor();
-  const summaryValue = main.locator(".ab-kpi").filter({hasText:"Latest lab measurement"}).locator(".ab-kpi-val");
+  const summaryValue = main.locator(".ab-kpi").filter({hasText:"Latest lab"}).locator(".ab-kpi-val");
   assert.equal(await summaryValue.locator("span").innerText(),"controller units");
   assert.equal(await summaryValue.evaluate(el => el.scrollWidth <= el.clientWidth + 1
     && el.lastElementChild.scrollWidth <= el.lastElementChild.clientWidth + 1),true);
-  const activeTab = main.getByRole("tab",{selected:true});
+  const activeTab = main.getByRole("group",{name:"Benchmark",exact:true}).getByRole("button",{pressed:true});
   assert.equal(await activeTab.evaluate(el => {
-    const tab = el.getBoundingClientRect(), strip = el.closest('[role="tablist"]').getBoundingClientRect();
+    const tab = el.getBoundingClientRect(), strip = el.closest('[role="group"]').getBoundingClientRect();
     return tab.left >= strip.left - 1 && tab.right <= strip.right + 1;
   }),true,"the benchmark selected by a deep link is visible inside the tab strip");
   const nativeRows = main.locator(".ab-table.lab tbody tr");
@@ -743,7 +765,7 @@ try {
   assert.ok(nativeParents.includes(benchmarkLink.searchParams.get("checkpoint")));
   assert.equal(benchmarkLink.searchParams.get("tab"),"lab:pi05-libero-heldout-actions");
   await go("?tab=robocasa");
-  await main.getByRole("tab", {name:/RoboCasa/}).first().waitFor();
+  await main.getByRole("button", {name:/RoboCasa/}).first().waitFor();
   const xiaomi = main.locator("tr.ab-famrow").filter({has:page.getByText("Xiaomi",{exact:true})});
   assert.equal(await xiaomi.evaluate(group => {
     let models = 0;

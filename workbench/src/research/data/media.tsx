@@ -1,4 +1,3 @@
-import { Select } from "../../ui/Select";
 // Recorded frames for dataset episodes, shared by the Episodes, Pairs, Annotation and Augmentation views of a
 // dataset version, plus the header and split bar of the Datasets pages. Episode facts come from
 // GET /api/data/versions/{id}/episodes, pages of transitions from GET /api/data/versions/{id}/preview, and images
@@ -11,11 +10,9 @@ import { Icon } from "../../ui";
 import { useResearchSettings } from "../ResearchSettings";
 import {
   frameUrl,
-  rememberSelection,
   resource,
   runMedia,
   versionsPath,
-  type Dataset,
   type DatasetDetail,
   type Episode,
   type Sample,
@@ -27,7 +24,7 @@ import {
  * - `video`: one replay video for the whole episode, without per-frame times.
  * - `still`: a single recorded image of the run.
  * - `none`: the index says the run recorded no frames; `media.reason` says why.
- * - `unknown`: the Simulation Computer does not index media (`media` is null), so views try the run's latest frame.
+ * - `unknown`: the episode index did not answer for this run (`media` is null), so views try the run's latest frame.
  */
 export type FrameKind = "steps" | "video" | "still" | "none" | "unknown";
 
@@ -44,24 +41,35 @@ export function frameKind(episode: Episode): FrameKind {
 /**
  * The episodes of a dataset version, one per source run, with their facts, media and label status.
  *
- * Polls GET /api/data/versions/{id}/episodes?view=registry every `ui.versions_poll_ms`. While that read fails (for
+ * Polls GET /api/data/versions/{id}/episodes?view=registry every `ui.versions_poll_ms`. When that read is refused (for
  * example on a Simulation Computer without the episode index), the episodes are derived from the manifest's `sources`
- * with unknown media, duration, instruction and annotation. A failed refresh keeps the last successful index.
+ * with unknown media, duration, instruction and annotation. A timeout or a server error is delayed: it is read again
+ * and gives no fallback. A failed refresh keeps the last successful index.
  *
  * @param detail The version manifest (GET …/manifest), or null/undefined while it loads. Only the fallback needs it.
  * @param revision Bump to force an immediate re-read, for example after a label save.
  * @param id The version to read. Defaults to `detail.id`; pass it to start the index read before the manifest answers.
  * @returns `episodes` (undefined until the index or the fallback is available), `indexed` (true once the index has
- *   answered; media, labels and coverage are only meaningful then) and the read `error` ("" when none).
+ *   answered; media, labels and coverage are only meaningful then), `delayed` (no index yet and the read is being
+ *   repeated) and `note`, one sentence for the operator about a read that is pending, delayed, failed or without an
+ *   index on the server ("" once the index has answered).
  */
 export function useEpisodes(detail: DatasetDetail | null | undefined, revision = 0, id = detail?.id) {
   const config = useResearchSettings();
-  const { data, error } = usePoll<{ episodes: Episode[]; operator: boolean }>(
+  const read = usePoll<{ episodes: Episode[]; operator: boolean }>(
     // The index needs the version's id only, so it is read beside the manifest.
     id ? resource(versionsPath, id) + "/episodes?view=registry" : null,
     config.ui.versions_poll_ms,
     revision,
   );
+  const { data, error } = read;
+  const delayed = !data && read.delayed;
+  // Only a server without this route has no index. Any other failure says nothing about it.
+  const note = data ? ""
+    : read.unavailable && !read.accessDenied ? "This Simulation Computer does not index recorded media, so camera coverage is unavailable and frames may be missing."
+    : error ? "The episode index could not be read: " + error
+    : delayed ? "The episode index is delayed. Reading it again…"
+    : "Loading episodes…";
   const fallback: Episode[] | undefined =
     detail && error
       ? detail.sources.map((s) => ({
@@ -79,7 +87,7 @@ export function useEpisodes(detail: DatasetDetail | null | undefined, revision =
           annotation: null,
         }))
       : undefined;
-  return { episodes: data?.episodes ?? fallback, indexed: !!data, error };
+  return { episodes: data?.episodes ?? fallback, indexed: !!data, delayed, note };
 }
 
 /**
@@ -288,7 +296,7 @@ export function frameNote(episode: Episode) {
   const kind = frameKind(episode);
   if (kind === "video") return "Replay position estimated from simulated time; this channel has no per-frame timestamps.";
   if (kind === "still") return "Only one image was recorded for this run.";
-  if (kind === "unknown") return "This Simulation Computer does not index recorded media; showing the run's latest frame.";
+  if (kind === "unknown") return "The recorded frames of this run are not known; showing its latest frame.";
   return null;
 }
 

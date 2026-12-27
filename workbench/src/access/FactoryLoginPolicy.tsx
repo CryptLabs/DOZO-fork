@@ -1,3 +1,4 @@
+import { needsReload, writeJson } from "../write";
 import { useEffect, useRef, useState } from "react";
 import { Banner } from "../ui";
 import { Select } from "../ui/Select";
@@ -33,17 +34,11 @@ export function useFactoryLoginPolicy(active: boolean) {
   }, [active, attempt]);
   async function save() {
     if (!state || error || loading) throw Error("Load the current sign-in policy before saving.");
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: draft, revision: state.revision }),
+    const value = await writeJson<Policy>(endpoint, {body:{mode:draft, revision:state.revision}}).catch(error => {
+      if (needsReload(error)) setConflict(true);
+      if (unavailableRead(error)) { setState(null); edit(""); fail("Sign-in policy unavailable."); }
+      throw error;
     });
-    const value = await res.json();
-    if (!res.ok) {
-      if (res.status === 409) setConflict(true);
-      if (unavailableRead(res.status)) { setState(null); edit(""); fail("Sign-in policy unavailable."); }
-      throw Error(value.error || "Could not save sign-in policy.");
-    }
     setState(value);
     edit(value.mode);
   }

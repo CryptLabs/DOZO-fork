@@ -4,11 +4,13 @@
 // history dialog and RtxTelemetry read useHostTelemetry, which polls GET /api/telemetry (Onboard Computer) or
 // GET /api/sim/telemetry (Simulation Computer). Names, units and channels come from chartSpecs.tsx, line
 // colors from the --series-* tokens in theme.css, and every time follows Settings → Time zone (ui/time.tsx).
+import { ChartData } from "./ui/ChartData";
 import { useHostTelemetry } from "./hostTelemetry";
 import { site, siteLabels } from "./site";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { drawTail, historyPath } from "./chartTail";
-import { Dialog, Icon, Time, formatAt, useTimeFormat } from "./ui";
+import { Dialog, Icon, StatusBadge, Time, formatAt, useTimeFormat } from "./ui";
+import { staleLabel } from "./ui/copy";
 import { Select } from "./ui/Select";
 import uPlot from "uplot";
 import { useUiScale } from "./ui/useUiScale";
@@ -123,6 +125,7 @@ function Timeline<T extends { time: number }>({
   unavailable?: boolean;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [visible, setVisible] = useState(true);
   const legendId = useId();
   const ref = useRef<HTMLDivElement>(null);
   const plot = useRef<uPlot | null>(null);
@@ -328,11 +331,21 @@ function Timeline<T extends { time: number }>({
       }),
     );
   }, [spec, hidden]);
+  // Keep a scrolled-out monitoring plot mounted, including its legend and any
+  // open history dialog. Catch up to the latest window once it becomes visible.
+  useEffect(() => {
+    if (archived) return;
+    const target = ref.current?.closest(".monitoring-card");
+    if (!target) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [archived]);
   // Apply new rows to the plot's columns in place. A live window slides: when the new rows start inside the
   // previous ones, drop the samples that left the window and append only the new ones.
   useEffect(() => {
     const previous = priorRows.current;
-    if (previous === rows) return;
+    if (!visible || previous === rows) return;
     const columns = data.current, [times, ...values] = columns;
     const start = rows.length ? previous.indexOf(rows[0]) : -1;
     const retained = start < 0 ? 0 : previous.length - start;
@@ -363,7 +376,7 @@ function Timeline<T extends { time: number }>({
     // Animate the new tail only when the retained rows gained exactly one sample (old ones may have left the window).
     reveal.current = !archived && overlap > 0 && overlap + 1 === rows.length;
     plot.current?.setData(columns);
-  }, [archived, gapAfter, rows, spec]);
+  }, [archived, gapAfter, rows, spec, visible]);
   const allHidden = hidden.length === spec.channels.length;
   const toggle = (label: string) => {
     const next = hidden.includes(label)
@@ -392,7 +405,7 @@ function Timeline<T extends { time: number }>({
         <div className="chart-name">
           <ChartPath id={id} />
           <span className="chart-unit">
-            {paused && <>Not monitored · </>}{stale ? <span className="chart-stale">Last measured <ObservedTime at={measuredAt}/></span> : <>{spec.name} · {spec.unit}</>}
+            {paused && <>Not monitored · </>}{stale ? <span className="chart-stale"><StatusBadge status="warning" label={staleLabel(measuredAt)} /> <ObservedTime at={measuredAt}/></span> : <>{spec.name} · {spec.unit}</>}
           </span>
         </div>
         {!archived && <button type="button" className="chart-history-button" aria-label={"Browse " + spec.name + " history"} title="Browse recorded history" onClick={() => setHistoryOpen(true)}><Icon name="clock" size={13}/>History</button>}
@@ -438,12 +451,24 @@ function Timeline<T extends { time: number }>({
       <div className="plot" ref={ref} role="img" aria-label={spec.name + " (" + spec.unit + ")"} aria-describedby={legendId}>
       </div>
       {!Number.isFinite(measuredAt) && !allHidden && (
-        <span className="chart-empty">
+        <span className="empty-note">
           {archived ? "No recorded samples in this window" : unavailable ? "Telemetry unavailable · retrying" : rows.length ? "No measurements for these signals" : "Waiting for samples"}
         </span>
       )}
+      <ChartData label={spec.name + " (" + spec.unit + ")"} read={() => {
+        const channels = spec.channels.filter(([name]) => !hidden.includes(name));
+        return {
+          headers: ["Time", ...channels.map(([name]) => name + " (" + spec.unit + ")")],
+          rows: channels.length ? rows.map(row => [
+            time.full(row.time), ...channels.map(([, read]) => {
+              const value = read(row);
+              return typeof value === "number" && Number.isFinite(value) ? value : null;
+            }),
+          ]) : [],
+        };
+      }}/>
       {historyOpen && <HistoryDialog id={id} spec={spec} close={() => setHistoryOpen(false)} />}
-      {allHidden && <span className="chart-empty">All series hidden</span>}
+      {allHidden && <span className="empty-note">All series hidden</span>}
       {hover && rows.length > 0 && !allHidden && (
         <output
           className="chart-tooltip"

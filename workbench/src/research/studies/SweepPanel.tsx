@@ -3,8 +3,7 @@
 // Polls GET /api/studies/sweeps?study={id}, at the run cadence while a sweep is running or paused. Editors pause or
 // resume the sweep's queue, cancel its waiting runs, or stop it (POST /api/studies/sweeps/{id}/{action}, carrying the
 // catalog revision). Each run row opens the run once it has left the waiting state.
-import { useState } from "react";
-import { errorText } from "../../access/api";
+import { useAction } from "../../write";
 import { usePoll } from "../../data";
 import { site } from "../../site";
 import { Banner, Icon, StatusBadge, Time } from "../../ui";
@@ -33,8 +32,7 @@ function SweepCard({ sweep, revision, writable, phaseTitle, machineName, open, c
   sweep: Sweep; revision: string; writable: boolean; phaseTitle: (id: string) => string;
   machineName: (id: string) => string; open: (run: string) => void; changed: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
+  const {busy, error:problem, run} = useAction();
   const total = sweep.run_rows.length;
   const c = sweep.counts;
   // Queued runs have been admitted and wait only for the supervisor, so they count as running here.
@@ -45,16 +43,10 @@ function SweepCard({ sweep, revision, writable, phaseTitle, machineName, open, c
   // are kept in every case.
   async function act(action: "pause" | "resume" | "cancel" | "stop") {
     if (busy || !writable || !live) return;
-    setBusy(true);
-    setProblem("");
-    try {
+    await run(async () => {
       await controlSweep(revision, sweep.id, action);
       changed();
-    } catch (e) {
-      setProblem(errorText(e));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
   const share = (n: number | undefined) => (100 * (n ?? 0)) / Math.max(1, total) + "%";
   return (
@@ -118,12 +110,10 @@ export function SweepPanel({ studyId, refresh, ...card }: {
   studyId: string; refresh: number; revision: string; writable: boolean; phaseTitle: (id: string) => string;
   machineName: (id: string) => string; open: (run: string) => void; changed: () => void;
 }) {
-  const [fast, setFast] = useState(false);
   const listing = usePoll<{ sweeps: Sweep[] }>(`${sweepsPath}?study=${encodeURIComponent(studyId)}`,
-    fast ? site.ui.run_poll_ms : site.ui.library_poll_ms, refresh);
+    site.ui.run_poll_ms, refresh, true, {active: value => value.sweeps.some(sweep => LIVE.has(sweep.state))});
   const sweeps = listing.data?.sweeps ?? [];
   const live = sweeps.filter((s) => LIVE.has(s.state));
-  if (fast !== live.length > 0) setFast(live.length > 0);
   const shown = [...live, ...sweeps.filter((s) => !LIVE.has(s.state)).slice(0, ENDED_SHOWN)];
   if (!shown.length) return null;
   return (

@@ -12,7 +12,7 @@
 {"inputs":{"state":[0.04,-0.02]}}
 ```
 
-从 Hugging Face 接入时，可把推理清单放入模型仓库，将该 JSON 文件导入同一工作区。下载完成后打开导入详情，选择清单文件并登记。系统核验文件哈希，保存来源仓库、精确提交以及文件 SHA-256，并独立保存已验证的清单。以后删除本地下载副本也可以用已登记版本复现这次数值推理。普通的 Hugging Face 模型配置或分词器配置需要相应的模型运行时才能执行预测。
+从 Hugging Face 接入时，可把推理清单放入模型仓库，将该 JSON 文件导入同一工作区。下载完成后打开导入详情，在 **DOZO adapter manifest in this import** 填写清单文件的路径，点击 **Register from import**。系统核验文件哈希，保存来源仓库、精确提交以及文件 SHA-256，并独立保存已验证的清单。以后删除本地下载副本也可以用已登记版本复现这次数值推理。普通的 Hugging Face 模型配置或分词器配置需要相应的模型运行时才能执行预测。
 
 ### Transformer 和 OpenVLA 权重
 
@@ -89,7 +89,7 @@ python -m pip wheel --no-deps --no-build-isolation \
 | `max_dense_parameters` | 65,536 | 一份清单所有权重和偏置元素的总数上限。 |
 | `enabled_plugins` | `dozo-radial-step==1.0.0` | 站点管理员批准的扩展包列表，每项固定运行时 ID、包名及精确版本号。 |
 
-工作区 Viewer 可以查看版本及清单。Editor 和平台管理员可以登记、预测、归档和恢复。永久删除要求平台管理员先归档，并用该版本的完整 SHA-256 确认。管理其他工作区的数据时先切换到所属工作区。停用工作区前清除其适配器版本及 Hugging Face 导入。持久化登记表位于研究主机部署根目录的 `var/dozo/integrations/adapters.sqlite3`。
+工作区 Viewer 可以查看版本及清单。Editor 和平台管理员可以登记、预测、归档和恢复。永久删除要求平台管理员先归档，并用该版本的完整 SHA-256 确认。管理其他工作区的数据时先切换到所属工作区。停用工作区前清除其适配器版本、wheel 集合及 Hugging Face 导入。持久化登记表位于研究主机部署根目录的 `var/dozo/integrations/adapters.sqlite3`。
 
 ### HTTP 接口
 
@@ -97,8 +97,8 @@ python -m pip wheel --no-deps --no-build-isolation \
 
 | 方法与后缀 | 请求或返回 |
 | --- | --- |
-| GET 根路径 | 返回工作区版本列表、运行时及其可用状态、编辑权限和示例清单。 |
-| POST 根路径 | 发送完整清单或 `{"import_id":"hub-…","path":"adapter.json"}`。首次成功返回 201，内容与来源相同的重复提交返回 200。 |
+| GET 根路径 | 返回工作区版本列表、运行时及其可用状态、已安装的 wheel 集合、编辑权限、清单模板和示例清单。 |
+| POST 根路径 | 发送完整清单、`{"import_id":"hub-…","path":"adapter.json"}`，或引用已安装 wheel 集合的 `{"manifest":{…},"wheel_digest":"…"}`。首次成功返回 201，内容与来源相同的重复提交返回 200。 |
 | GET `/{id}/{version}` | 返回登记信息及原清单。 |
 | POST `/{id}/{version}/predict` | 发送 `{"inputs":{"state":[0.04,-0.02]}}`。结果含具名输出、清单摘要、运行时版本和推理毫秒数。 |
 | POST `/{id}/{version}/archive` 或 `/restore` | 发送 `{}`。归档保留版本信息和参数，恢复后即可重新运行。 |
@@ -126,9 +126,9 @@ python -m pip wheel --no-deps --no-build-isolation \
 
 对于没有附带清单的 wheel，打开 **Register adapter**，在 **Runtime source** 选择已安装的 wheel，再提交引用该包入口的清单。安装列表显示发行包名、版本、入口和摘要。每个工作区独立保存 wheel 集合。编辑者移除引用它的适配器登记后即可移除该集合。在相同基础镜像上重复提交相同文件可安全重试。
 
-研究主机需要可用的 Docker。首次上传时，DOZO 根据随发布提供的构建文件准备共享基础镜像。每次安装均固定镜像 ID、wheel 文件名和 SHA-256。迁移旧实验时需保留该镜像和安装数据库。上传的代码以非 root 用户在临时容器中运行，容器关闭网络、不挂载宿主文件。控制器和评分器各自在首次调用时启动，连续采样复用进程，运行结束或空闲超时即释放私有环境；下次调用从同一组固定文件加载。已有的站点级登记沿用原运行时。
+研究主机需要可用的 Docker。首次上传时，DOZO 根据随发布提供的构建文件准备共享基础镜像。每次安装均固定镜像 ID、wheel 文件名和 SHA-256。迁移旧实验时需保留该镜像和安装数据库。上传的代码以非 root 用户在临时容器中运行，容器关闭网络、不挂载宿主文件。控制器和评分器各自在首次调用时启动，连续采样复用进程，运行结束或空闲超时即释放私有环境；下次调用从同一组固定文件加载。同一账号在同一工作区对同一已登记的 wheel 版本连续点击 **Predict** 时，工作进程会保留到空闲超时。每次调用仍会核对权限和登记版本。已有的站点级登记沿用原运行时。
 
-站点配置默认每组 wheel 最多 16 MiB、32 个文件，每工作区最多 128 MiB、32 组安装，同时最多 8 个工作进程。每个工作进程限 512 MiB 内存，启动限时 60 秒，单次调用限时 10 秒，空闲 20 秒后回收。可按主机容量调整。登录后通过 `GET /api/integrations/adapters/wheels` 查询安装列表。向该接口 POST `files`（主包在前，每项含文件名 `name` 和 base64 字段 `data`）及布尔值 `register_manifests`，并使用适配器操作请求头，即可上传。手动登记向适配器根接口提交 `{manifest, wheel_digest}`。[工作区 wheel 配置](../configs/project/workspace-wheels.json)
+站点配置默认每组 wheel 最多 16 MiB、32 个文件，每工作区最多 128 MiB、32 组安装，同时最多 8 个工作进程。每个工作进程限 512 MiB 内存，启动限时 60 秒，单次调用限时 10 秒，空闲 20 秒后回收。可按主机容量调整：在源码目录中修改该配置并部署。若只在主机上修改，下次发布会停止并提示。登录后通过 `GET /api/integrations/adapters/wheels` 查询安装列表。向该接口 POST `files`（主包在前，每项含文件名 `name` 和 base64 字段 `data`）及布尔值 `register_manifests`，并使用适配器操作请求头，即可上传。主包附带的清单超过 16 份时，上传会被拒绝。移除集合可点击 **Remove wheel set**，或向 `/api/integrations/adapters/wheels/<digest>/delete` POST `{"digest":"<wheel set digest>"}`。手动登记向适配器根接口提交 `{manifest, wheel_digest}`。[工作区 wheel 配置](../configs/project/workspace-wheels.json)
 
 工作区编辑者随后可登记任一示例清单或自己的兼容清单。使用 **Bounded base-joint servo** 和 **Terminal base-joint accuracy** 时，可设置 48 个周期、通过阈值 0.8。得分为 `1 − abs(measured_base_rad − goal_rad) / scale_rad`。[控制器清单](../configs/integrations/joint-servo.json) · [评分器清单](../configs/integrations/joint-accuracy.json)
 

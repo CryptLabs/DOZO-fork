@@ -15,13 +15,11 @@ from dozo.data.integrity import IntegrityError, digest_json, verified_copy
 from dozo.core.research_config import research_config
 from dozo.simulation.recording import ARTIFACTS, load_receipt, replay_name, verified_result
 
-from access_gateway import research_can_edit
+from session import research_can_edit, visible_rows
 from policy_diagnostics import policy_diagnostics
 from workbench_http import send_file
-from workbench_native import (CLI_ID, cli_folder, identify_cli,
+from workbench_native import (CLI_ID, RUN, cli_folder, identify_cli,
                               read, regular as _file, stat_as as _stat, unfinalized_update)
-
-RUN = r"web-(isaac-grasp|mujoco|workcell|agentic|policy|preview)-[0-9a-f]{12}"
 
 RECORD_ID = rf"(?:{RUN}|{CLI_ID})"
 VIEWS = ("frame", "reference", "real", "left-wrist", "right-wrist", "hover")
@@ -57,8 +55,11 @@ def current_job(root):
     logs = root / "logs"
     web_writer = _lock_held(logs / "web-simulation.lock")
     job = read(logs / "web-simulation.json")
-    if not web_writer and job.get("state") in ("starting", "running"):
-        job["state"] = "interrupted"
+    if job.get("state") in ("starting", "running"):
+        if not web_writer:
+            job["state"] = "interrupted"
+        elif re.fullmatch(RUN, str(job.get("id", ""))) and (logs / (job["id"] + ".cancel")).is_file():
+            job["cancelling"] = True
     # A CLI simulation/observer also holds a lease but has no web run ID.
     unidentified = ((web_writer and not re.fullmatch(RUN, str(job.get("id", ""))))
                     or (not web_writer and any(_lock_held(logs / name) for name in
@@ -86,7 +87,7 @@ def web_report(root, run_id, current):
         report = {}
     if current[0].get("id") == run_id:
         # Prefer the per-run terminal record over an earlier global pointer.
-        if report.get("state") not in ("finished", "failed"):
+        if report.get("state") not in ("finished", "failed", "cancelled"):
             report.update(current[0])
     return report
 
@@ -182,8 +183,9 @@ def record(root, run_id, current, result=None, report=None):
                 recording_sha256=report.get("recording_sha256"), integrity_error=integrity_error,
                 result_sha256=(receipt["artifacts"].get("result") or {}).get("sha256") if receipt else None,
                 trajectory_sha256=(receipt["artifacts"].get("trajectory") or {}).get("sha256") if receipt else None,
+                native_records_sha256=(receipt.get("native_records") or {}).get("sha256") if receipt else None,
                 updated_at=timestamp, started_at=report.get("started_at"),
-                outcome=None if integrity_error else (report.get("outcome") or result.get("termination_reason")
+                outcome=None if integrity_error or state == "cancelled" else (report.get("outcome") or result.get("termination_reason")
                          or result.get("status") or result.get("episode_status")
                          or ("policy_error" if error and preset == "policy" else error)),
                 can_trash=not protected)
@@ -288,6 +290,47 @@ def serve_library(handler, root):
     return handler.json_reply(200, result, etag='"' + tag + '"')
 
 
+def cancel_run(handler, run, actor):
+    """Request cancellation of the named live web run. Replays only report its status."""
+    from dozo.core.run_guard import request_stop
+    from json_request import request_body
+    from session import ownership_write
+
+    if not re.fullmatch(RUN, run):
+        return handler.json_reply(404, {"error": "Unknown simulation run."})
+    try:
+        if handler.headers.get("Transfer-Encoding") or handler.headers.get("Content-Length", "0") != "0":
+            if request_body(handler, 512):
+                raise ValueError("Send an empty object to cancel a simulation.")
+        root = handler.server.launch_root
+        scope = getattr(handler, "resource_scope", None)
+        with index_lock(root / "logs"), ownership_write(handler):
+            if scope and not scope.allowed("run", run):
+                raise KeyError
+            current = current_job(root)
+            report = web_report(root, run, current)
+            if report.get("id") != run:
+                raise KeyError
+            reply = {"id": run, "state": report.get("state")}
+            if reply["state"] in ("starting", "running"):
+                if current[1] and current[0].get("id") == run:
+                    request_stop(root / "logs" / (run + ".cancel"))
+                    reply["cancelling"] = True
+                else:
+                    reply["state"] = "interrupted"
+        return handler.json_reply(200, reply)
+    except KeyError:
+        return handler.json_reply(404, {"error": "Unknown simulation run."})
+    except ValueError as error:
+        return handler.json_reply(400, {"error": str(error)})
+    except PermissionError as error:
+        if error.errno is not None:
+            raise
+        return handler.json_reply(403, {"error": "Active workspace editor access is required."})
+    except OSError:
+        return handler.json_reply(503, {"error": "Simulation record storage is unavailable."})
+
+
 def manage_run(handler, run_id, action):
     root = handler.server.launch_root
     # The HTTP route restricts IDs too. Keep filesystem access safe for other callers.
@@ -318,9 +361,9 @@ def _change_membership(handler, root, run_id, action):
                 return handler.json_reply(409, {"error": message})
             try:
                 marker = os.open(run_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
-            except FileExistsError:
+            except FileExistsError as error:
                 if not stat.S_ISREG(os.stat(run_id, dir_fd=fd, follow_symlinks=False).st_mode):
-                    raise OSError("Invalid trash marker")
+                    raise OSError("Invalid trash marker") from error
             else:
                 os.close(marker)
         else:
@@ -392,6 +435,35 @@ def _run_views(folder, preset, resource):
     return latest, views
 
 
+def serve(handler, path, actor):
+    if handler.command == "POST":
+        record = re.fullmatch(rf"/api/runs/(?P<run>{RECORD_ID})/(?P<action>[^/]+)", path)
+        if not record:
+            return handler.send_error(404)
+        action = record["action"]
+        if not handler.operator_request(action):
+            return handler.json_reply(403, {"error": "This change requires an authorized workspace role and a same-origin request."})
+        if action == "cancel":
+            return cancel_run(handler, record["run"], actor)
+        if handler.headers.get("Content-Length", "0") != "0" or handler.headers.get("Transfer-Encoding"):
+            return handler.json_reply(400, {"error": "This action takes no request body."})
+        return manage_run(handler, record["run"], action)
+    if path == "/api/runs/insights":
+        from workbench_insights import run_insights
+        root = handler.server.launch_root
+        try:
+            rows = library(root, current_job(root), operator=False)
+            return handler.json_reply(200, run_insights(root, visible_rows(handler, "run", rows)))
+        except OSError:
+            return handler.json_reply(503, {"error": "Run archive unavailable"})
+    stream = re.fullmatch(r"/api/runs/(web-(mujoco|isaac-grasp)-[a-f0-9]{12})/events", path)
+    if stream:
+        from live_events import grasp_events
+        return grasp_events(handler, stream[2], run_id=stream[1])
+    if not serve_run(handler, path):
+        return handler.send_error(404)
+
+
 def serve_run(handler, url):
     root = handler.server.launch_root
     if root is None or not url.startswith("/api/runs"):
@@ -403,12 +475,14 @@ def serve_run(handler, url):
                 serve_library(handler, root)
             else:
                 trash = trash_ids(root)
+                names = [path.name for path in archives.glob("web-*")
+                         if re.fullmatch(RUN, path.name) and path.name not in trash]
                 visible = []
-                for path in archives.glob("web-*"):
-                    if re.fullmatch(RUN, path.name) and path.name not in trash:
-                        info = _stat(path, stat.S_ISDIR)
-                        if info:
-                            visible.append((info.st_mtime, path.name))
+                # Newer runs of other workspaces must not use up the 100 places.
+                for name in visible_rows(handler, "run", names):
+                    info = _stat(archives / name, stat.S_ISDIR)
+                    if info:
+                        visible.append((info.st_mtime, name))
                 handler.json_reply(200, [name for _, name in sorted(visible, reverse=True)[:100]])
         except OSError:
             handler.json_reply(503, {"error": "Simulation record storage is unavailable."})
@@ -536,6 +610,7 @@ def serve_run(handler, url):
         job = current[0]
         fields = (
             "status",
+            "failure_reason",
             "native_success",
             "native_control_steps",
             "decisions",
@@ -552,7 +627,11 @@ def serve_run(handler, url):
             "reason",
             "error",
         )
-        data = {k: result[k] for k in fields if k in result}
+        # A cancelled run may contain a partial native result. Preserve its files without
+        # presenting a provisional score as a terminal verdict.
+        data = {} if row["state"] == "cancelled" else {k: result[k] for k in fields if k in result}
+        if report.get("cancelling"):
+            data["cancelling"] = True
         if job.get("id") == run_id and job.get("error"):
             data["error"] = job["error"]
         data.update(

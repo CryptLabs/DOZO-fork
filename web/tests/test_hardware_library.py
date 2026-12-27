@@ -1,11 +1,15 @@
 """Hardware library through the research gateway: packages, checks, entries, sources and access."""
 
+from contextlib import contextmanager
 from functools import lru_cache
 import hashlib
+import importlib.util
 from http.client import HTTPConnection
 from io import BytesIO
 import json
 import math
+import shutil
+import sqlite3
 import time
 from pathlib import Path
 import sys
@@ -165,6 +169,40 @@ class HardwareLibraryTest(unittest.TestCase):
         self.assertEqual({c["id"]: c["status"] for c in missing["checks"]}["meshes"], "fail")
         store = self.root / "var/dozo/hardware/packages"
         self.assertEqual([p.name for p in store.iterdir() if p.name.startswith(".")], [])
+
+    def test_a_damaged_or_encrypted_archive_names_the_file_it_cannot_read(self):
+        content = b"<robot/>" * 40
+        def patched(method, offset, value):
+            """One field of the only member, changed in its local header and in the central directory."""
+            data = BytesIO()
+            with zipfile.ZipFile(data, "w", method) as z:
+                z.writestr("m/robot.urdf", content)
+            raw = bytearray(data.getvalue())
+            for start in (6, raw.index(b"PK\1\2") + 8):
+                raw[start + offset:start + offset + 2] = value.to_bytes(2, "little")
+            return bytes(raw)
+        bad_crc = archive({"robot.urdf": content}, "m").replace(content, b"<ROBOT/>" + content[8:])
+        def broken(method):
+            """The first byte of the compressed stream is wrong."""
+            data = BytesIO()
+            with zipfile.ZipFile(data, "w", method) as z:
+                z.writestr("m/robot.urdf", content)
+            raw = bytearray(data.getvalue())
+            raw[30 + len("m/robot.urdf")] = 0xff
+            return bytes(raw)
+        for name, data in (("wrong CRC", bad_crc), ("damaged stream", broken(zipfile.ZIP_DEFLATED)),
+                           ("damaged bzip2 stream", broken(zipfile.ZIP_BZIP2)),
+                           ("encrypted", patched(zipfile.ZIP_STORED, 0, 1)),
+                           ("unsupported method", patched(zipfile.ZIP_STORED, 2, 99))):
+            with self.subTest(name):
+                status, body = self.upload(data)
+                self.assertEqual(status, 400, body)
+                self.assertIn("robot.urdf", body["error"])
+        store = self.root / "var/dozo/hardware/packages"
+        self.assertEqual([p.name for p in store.iterdir() if p.name != "packages.lock"], [])
+        # A full disk is not a fault of the archive.
+        with patch("dozo.hardware.packages._write", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.upload(archive({"robot.urdf": content}))[0], 503)
 
     def test_access_viewer_editor_and_other_workspace(self):
         self.request(body=self.entry())
@@ -366,8 +404,64 @@ class HardwareLibraryTest(unittest.TestCase):
                     </material><link name="body"/></robot>""", "assets/lens.png": b"image"}
         self.assertEqual(self.upload(archive(textured))[1]["robot"]["textures"], {"../assets/lens.png": "assets/lens.png"})
 
+    def test_mjcf_joints_inherit_their_defaults_as_mujoco_resolves_them(self):
+        arm = """<mujoco model="arm"><compiler angle="{angle}"/>
+          <default><joint damping="1" range="{narrow}"/>
+            <default class="arm"><joint axis="0 0 1" range="{wide}"/>
+              <default class="finger"><joint axis="0 1 0" type="slide" range="0 .04"/></default></default></default>
+          <default><joint range="{late}"/></default>
+          <worldbody><body name="base" childclass="arm"><joint name="shoulder"/><geom size=".05"/>
+              <body name="left"><joint name="left" class="finger"/><geom size=".01"/></body>
+              <body name="right" childclass="finger"><frame pos="0 0 .1"><joint name="right" range="0 .03"/></frame><geom size=".01"/>
+                <body name="tip"><joint name="tip"/><geom size=".01"/></body></body>
+              <body name="plain"><joint name="plain" class="main"/><geom size=".01"/></body>
+              <include file="parts/wrist.xml"/></body>
+            <body name="free"><joint name="free" type="free"/><geom size=".01"/></body></worldbody></mujoco>"""
+        wrist = """<mujocoinclude><body name="wrist"><joint name="wrist"/><geom size=".01"/></body></mujocoinclude>"""
+        types = {"shoulder": "hinge", "left": "slide", "right": "slide", "tip": "slide", "plain": "hinge", "wrist": "hinge", "free": "free"}
+        for angle, scale in (("radian", 1), ("degree", 180 / math.pi)):
+            text = arm.format(angle=angle, narrow=f"0 {scale}", wide=f"{-2 * scale} {2 * scale}", late=f"0 {.5 * scale}")
+            manifest = self.upload(archive({"arm.xml": text, "parts/wrist.xml": wrist}))[1]
+            checks = {c["id"]: c["status"] for c in manifest["checks"]}
+            self.assertEqual((checks["parse"], checks["defaults"]), ("pass", "pass"))
+            rows = {row["name"]: row for row in manifest["robot"]["joints"]}
+            self.assertEqual({name: row["type"] for name, row in rows.items()}, types)
+            limits = {name: (row["unit"], row["lower"], row["upper"] and round(row["upper"], 6)) for name, row in rows.items()}
+            self.assertEqual({name: limits[name] for name in ("left", "right", "tip", "plain")},
+                             {"left": ("m", 0, .04), "right": ("m", 0, .03), "tip": ("m", 0, .04), "plain": ("rad", 0, .5)})
+            self.assertAlmostEqual(rows["wrist"]["lower"], -2)
+            if importlib.util.find_spec("mujoco") is None:
+                continue  # The table above holds the values that MuJoCo compiled.
+            import mujoco
+            model = mujoco.MjModel.from_xml_string(text, {"parts/wrist.xml": wrist.encode()})
+            self.assertEqual([model.joint(i).name for i in range(model.njnt)], list(rows))
+            for name, row in rows.items():
+                joint = model.joint(name)
+                self.assertEqual(mujoco.mjtJoint(int(joint.type[0])).name, "mjJNT_" + row["type"].upper())
+                if row["type"] != "free":
+                    self.assertAlmostEqual(joint.range[0], row["lower"])
+                    self.assertAlmostEqual(joint.range[1], row["upper"])
+        broken = self.upload(archive({"arm.xml": text.replace('class="main"', 'class="absent"'), "parts/wrist.xml": wrist}))[1]
+        rows = {row["name"]: row for row in broken["robot"]["joints"]}
+        self.assertEqual((rows["plain"]["type"], rows["plain"]["unit"], rows["plain"]["upper"]), ("unknown", None, None))
+        self.assertEqual(rows["left"]["type"], "slide")
+        self.assertEqual({c["id"]: c["status"] for c in broken["checks"]}["defaults"], "review")
+
+    def test_mjcf_joints_without_limits_show_none(self):
+        arm = """<mujoco model="arm"><compiler angle="radian"/>
+          <default><joint range="-1 1"/><default class="turns"><joint limited="false"/></default></default>
+          <worldbody><body><joint name="plain"/><joint name="own" limited="false"/><joint name="class" class="turns"/>
+            <joint name="again" class="turns" limited="true"/><geom size=".05"/></body></worldbody></mujoco>"""
+        rows = {row["name"]: row for row in self.upload(archive({"arm.xml": arm}))[1]["robot"]["joints"]}
+        limits = {name: (row["lower"], row["upper"]) for name, row in rows.items()}
+        self.assertEqual(limits, {"plain": (-1, 1), "own": (None, None), "class": (None, None), "again": (-1, 1)})
+        if importlib.util.find_spec("mujoco"):
+            import mujoco
+            model = mujoco.MjModel.from_xml_string(arm)
+            self.assertEqual({name for name in rows if model.jnt_limited[model.joint(name).id]}, {"plain", "again"})
+
     def test_only_expired_never_saved_packages_can_be_collected(self):
-        from hardware_library import collect_drafts
+        from hardware_library import library_update
         a = self.upload(archive({"m.urdf": "<robot name='original'/>"}))[1]["id"]
         b = self.upload(archive({"m.urdf": "<robot name='updated'/>"}))[1]["id"]
         draft = self.upload(archive({"m.urdf": "<robot name='canceled'/>"}))[1]["id"]
@@ -379,10 +473,11 @@ class HardwareLibraryTest(unittest.TestCase):
         self.assertEqual({row["package"] for row in lifecycle["drafts"]}, {draft})
         self.assertEqual({row["package"] for row in lifecycle["versions"]}, {a, b})
         soon = time.time() + packages.limits()["draft_retention_s"]
-        with self.research.accounts.transaction() as db:
-            collect_drafts(db, self.root, now=soon - 10)
-            self.assertTrue((packages.store_root(self.root) / draft).is_dir())
-            collect_drafts(db, self.root, now=soon + 10)
+        with library_update(self.research.accounts, self.root, now=soon - 10):
+            pass
+        self.assertTrue((packages.store_root(self.root) / draft).is_dir())
+        with library_update(self.research.accounts, self.root, now=soon + 10):
+            pass
         self.assertEqual(self.request(f"{BASE}/packages/{draft}")[0], 404)
         # An unclassified pre-upgrade folder has no trustworthy history; show it for inspection and preserve it.
         old = packages.store_root(self.root) / ("0" * 64)
@@ -390,6 +485,218 @@ class HardwareLibraryTest(unittest.TestCase):
         self.assertEqual(self.request(BASE + "/packages")[1]["unclassified"], [old.name])
         for identity in (a, b):
             self.assertEqual(self.request(f"{BASE}/packages/{identity}")[0], 200)
+
+    def test_cleanup_preserves_rollback_and_concurrent_reupload(self):
+        from hardware_library import library_update
+        data = archive({"arm.urdf": "<robot name='draft'/>"})
+        identity = self.upload(data)[1]["id"]
+        folder = packages.store_root(self.root) / identity
+        accounts = self.research.accounts
+        transaction = accounts.transaction
+        expired = time.time() + packages.limits()["draft_retention_s"] + 10
+
+        @contextmanager
+        def fail_commit(write=True):
+            with transaction(write=write) as db:
+                yield db
+                if write:
+                    raise RuntimeError("commit failed")
+
+        with patch.object(accounts, "transaction", fail_commit), self.assertRaisesRegex(RuntimeError, "commit failed"):
+            with library_update(accounts, self.root, now=expired):
+                pass
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(packages.read_manifest(self.root, identity)["id"], identity)
+        self.assertEqual(self.request(BASE + "/packages")[1]["drafts"][0]["package"], identity)
+        remove = shutil.rmtree
+
+        def reupload(path, *args, **kwargs):
+            if path.name.startswith(".expired-"):
+                with transaction() as db:
+                    # Both possible paths must remain collectible if we roll the gateway back here.
+                    rows = db.execute("SELECT package FROM hardware_package_drafts WHERE touched < 0")
+                    self.assertEqual({row[0] for row in rows}, {identity, path.name})
+                packages.store_archive(self.root, BytesIO(data))
+            remove(path, *args, **kwargs)
+
+        with patch("hardware_library.shutil.rmtree", reupload):
+            with library_update(accounts, self.root, now=expired):
+                pass
+        self.assertEqual(packages.read_manifest(self.root, identity)["id"], identity)
+        self.assertEqual(list(folder.parent.iterdir()), [folder])
+
+    def test_rolled_back_save_cannot_pin_an_attached_retired_draft(self):
+        from hardware_library import library_update
+
+        accounts = self.research.accounts
+        data = archive({"m.urdf": "<robot name='original'/>"})
+        identity = self.upload(data)[1]["id"]
+        existing = self.request(body=self.entry())[1]["entries"][0]
+        expired = time.time() + packages.limits()["draft_retention_s"] + 10
+        with patch("pathlib.Path.rename", side_effect=OSError("busy")), self.assertLogs(level="WARNING"):
+            with library_update(accounts, self.root, now=expired):
+                pass
+        with self.assertRaises(KeyError):
+            packages.read_manifest(self.root, identity)
+        # Even a stale, already validated manifest cannot bypass the retirement marker.
+        create = self.entry(id="other", name="Other", package=identity)
+        update = self.entry(revision=existing["revision"], package=identity)
+        with patch("hardware_library._retiring", return_value=False), patch.object(packages, "read_manifest", return_value={"id": identity}):
+            for entry in (create, update):
+                self.assertEqual(self.request(body=entry)[0], 409)
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "retired"), accounts.transaction() as db:
+            db.execute("UPDATE hardware_library SET package=? WHERE model_id=?", (identity, existing["id"]))
+        with accounts.transaction(write=False) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM hardware_package_versions").fetchone())
+            self.assertEqual(list(map(tuple, db.execute("SELECT id,revision FROM hardware_models"))),
+                             [(existing["id"], existing["revision"])])
+        # A deliberate new upload issues a fresh receipt and can be published.
+        self.assertEqual(self.upload(data)[1]["id"], identity)
+        self.assertEqual(self.request(body=update)[0], 200)
+
+    def test_rollback_reader_cannot_see_retired_packages_before_the_directory_move(self):
+        from hardware_library import library_update
+
+        authority = self.research.accounts
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                data = archive({"m.urdf": f"<robot name='draft-{legacy}'/>", "manifest.json": b'{"vendor":1}'})
+                identity = self.upload(data)[1]["id"]
+                folder = packages.store_root(self.root) / identity
+                if legacy:
+                    (folder / packages.METADATA).replace(folder / "manifest.json")
+                self.assertEqual(packages.read_manifest(self.root, identity)["id"], identity)
+                self.assertTrue(packages.package_file(self.root, identity, "m.urdf").is_file())
+                expired = time.time() + packages.limits()["draft_retention_s"] + 10
+                with patch("pathlib.Path.rename", side_effect=OSError("busy")), self.assertLogs(level="WARNING"):
+                    with library_update(authority, self.root, now=expired):
+                        pass
+                self.assertTrue(folder.is_dir())
+                # A rolled-back reader only consults the filesystem, even with a warm metadata cache.
+                with self.assertRaises(KeyError):
+                    packages.read_manifest(self.root, identity)
+                with self.assertRaises(KeyError):
+                    packages.package_file(self.root, identity, "m.urdf")
+                self.assertEqual(self.upload(data)[1]["id"], identity)
+                self.assertEqual(packages.package_file(self.root, identity, "manifest.json").read_bytes(), b'{"vendor":1}')
+
+    def test_reupload_clears_indexes_left_by_a_stop_before_commit(self):
+        data = archive({"m.urdf": "<robot name='draft'/>", "manifest.json": b'{"v":1}'})
+        identity = self.upload(data)[1]["id"]
+        folder = packages.store_root(self.root) / identity
+        # The process exited before SQLite could record the hidden backup.
+        backup = folder / (".expired-" + "a" * 32)
+        backup.mkdir()
+        for name in ("manifest.json", packages.METADATA):
+            (folder / name).replace(backup / name)
+        self.assertEqual(self.upload(data)[1]["id"], identity)
+        self.assertFalse(backup.exists())
+        self.assertEqual(packages.package_file(self.root, identity, "manifest.json").read_bytes(), b'{"v":1}')
+
+    def test_commit_acknowledgement_failure_does_not_expose_the_retired_indexes(self):
+        from hardware_library import library_update
+
+        accounts = self.research.accounts
+        transaction = accounts.transaction
+        data = archive({"m.urdf": "<robot name='draft'/>", "manifest.json/extra.json": b'{"v":1}'})
+        identity = self.upload(data)[1]["id"]
+        folder = packages.store_root(self.root) / identity
+        expired = time.time() + packages.limits()["draft_retention_s"] + 10
+
+        @contextmanager
+        def lost_reply(write=True):
+            with transaction(write=write) as db:
+                yield db
+            if write:
+                raise OSError("commit response lost")
+
+        with patch.object(accounts, "transaction", lost_reply), self.assertRaisesRegex(OSError, "response lost"):
+            with library_update(accounts, self.root, now=expired):
+                pass
+        with self.assertRaises(KeyError):
+            packages.read_manifest(self.root, identity)
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(self.upload(data)[1]["id"], identity)
+        self.assertEqual(list(folder.glob(".expired-*")), [])
+        self.assertEqual(packages.package_file(self.root, identity, "manifest.json/extra.json").read_bytes(), b'{"v":1}')
+        with library_update(accounts, self.root, now=expired):
+            pass
+        self.assertFalse(folder.exists())
+
+    def test_rollback_can_collect_either_path_of_an_interrupted_retirement(self):
+        from hardware_library import library_update
+
+        class Interrupted(BaseException):
+            pass
+
+        accounts = self.research.accounts
+        store = packages.store_root(self.root)
+        for operation in ("pathlib.Path.rename", "hardware_library.shutil.rmtree"):
+            with self.subTest(operation=operation):
+                data = archive({"arm.urdf": f"<robot name='{operation}'/>"})
+                identity = self.upload(data)[1]["id"]
+                expired = time.time() + packages.limits()["draft_retention_s"] + 10
+                with patch(operation, side_effect=Interrupted), self.assertRaises(Interrupted):
+                    with library_update(accounts, self.root, now=expired):
+                        pass
+                self.assertEqual(self.request(f"{BASE}/packages/{identity}")[0], 404)
+                receipt = self.request(BASE + "/packages")[1]
+                self.assertEqual((receipt["drafts"], receipt["unclassified"]), ([], []))
+                # The previous gateway knows only this predicate and the path stored in the draft row.
+                with accounts.transaction() as db, packages.package_lock(self.root):
+                    cutoff = expired - packages.limits()["draft_retention_s"]
+                    rows = db.execute("""SELECT package FROM hardware_package_drafts WHERE touched < ?
+                        AND package NOT IN (SELECT package FROM hardware_package_versions)
+                        ORDER BY touched LIMIT 64""", (cutoff,)).fetchall()
+                    self.assertEqual(len(rows), 2)
+                    for row in rows:
+                        folder = store / row["package"]
+                        if folder.is_dir():
+                            self.assertLessEqual(folder.stat().st_mtime, cutoff)
+                            shutil.rmtree(folder)
+                        db.execute("DELETE FROM hardware_package_drafts WHERE package=?", (row["package"],))
+                self.assertFalse((store / identity).exists())
+                self.assertFalse(list(store.glob(".expired-*")))
+                # Re-upgrading must not let a stale receipt retire an identical reupload.
+                self.assertEqual(self.upload(data)[1]["id"], identity)
+                self.assertEqual(self.request(f"{BASE}/packages/{identity}")[0], 200)
+                with accounts.transaction(write=False) as db:
+                    self.assertIsNone(db.execute("SELECT 1 FROM hardware_package_retirements").fetchone())
+                if operation == "pathlib.Path.rename":
+                    self.assertEqual(self.request(body=self.entry(package=identity))[0], 200)
+
+    def test_interrupted_retirement_retries_without_removing_a_reupload(self):
+        from hardware_library import library_update
+
+        accounts = self.research.accounts
+        store = packages.store_root(self.root)
+        for failed, reupload in (("rename", False), ("rename", True), ("remove", True), ("child", False)):
+            with self.subTest(failed=failed, reupload=reupload):
+                data = archive({"arm.urdf": f"<robot name='draft-{failed}-{reupload}'/>"})
+                identity = self.upload(data)[1]["id"]
+                folder = store / identity
+                expired = time.time() + packages.limits()["draft_retention_s"] + 10
+                operation = "pathlib.Path.rename" if failed == "rename" else "hardware_library.shutil.rmtree"
+                error = FileNotFoundError("missing child") if failed == "child" else OSError("busy")
+                log = self.assertNoLogs(level="WARNING") if failed == "child" else self.assertLogs(level="WARNING")
+                with patch(operation, side_effect=error), log:
+                    with library_update(accounts, self.root, now=expired):
+                        pass
+                self.assertEqual(folder.is_dir(), failed == "rename")
+                self.assertEqual(len(list(store.glob(".expired-*"))), int(failed != "rename"))
+                if reupload:
+                    # The filesystem publishes before the account transaction records a fresh draft.
+                    packages.store_archive(self.root, BytesIO(data))
+                with library_update(accounts, self.root, now=expired):
+                    pass
+                self.assertFalse(list(store.glob(".expired-*")))
+                self.assertEqual(folder.is_dir(), reupload)
+                if reupload:
+                    self.assertEqual(packages.read_manifest(self.root, identity)["id"], identity)
+                with library_update(accounts, self.root, now=expired) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM hardware_package_drafts").fetchone()[0], 0)
+                with accounts.transaction() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM hardware_package_retirements").fetchone()[0], 0)
 
     def test_catalog_revalidation_detects_a_missing_index(self):
         package = self.upload(roarm())[1]["id"]

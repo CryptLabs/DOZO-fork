@@ -10,9 +10,10 @@ import { LoadingState } from "../../ui/LoadingState";
 import type { TooltipComponentOption } from "echarts/components";
 import { VideoPlayer } from "../../ui/VideoPlayer";
 import { Select } from "../../ui/Select";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Banner, EmptyState, Icon, PageHeader, PanelPending, ResearchPlot, Segmented, useToast } from "../../ui";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Banner, EmptyState, Icon, PageHeader, PanelPending, ResearchPlot, type PlotTheme, Segmented, useToast } from "../../ui";
 import { resource } from "../api";
+import { checkpointPath, type Catalog } from "./checkpointData";
 import { usePoll } from "../../data";
 import { site } from "../../site";
 import { arenaPath, type Arena } from "../arena/arenaApi";
@@ -30,7 +31,7 @@ import {
   manageRunsHref,
   pageHref,
   readParam,
-  selectionColor,
+  compareColors,
   specOf,
   taskColumns,
   useRunDetails,
@@ -77,16 +78,16 @@ export default function ComparePage() {
     const linked = readParam("runs").split(",").filter(Boolean).slice(0, MAX);
     return linked.length ? linked : null;
   });
-  const ids = selection ?? [];
+  const ids = useMemo(() => selection ?? [], [selection]);
   const [suiteParam, setSuite] = useState(readParam("suite"));
   const [onlyDiff, setOnlyDiff] = useState(true);
 
   // Linked IDs that are not saved policy checkpoints here (another workspace, Trash, a dynamics model, a typo) are
   // reported, not compared.
-  const selected = ids.map((id) => checkpoints.find((c) => c.id === id)).filter((c): c is VlaRun => !!c);
+  const selected = useMemo(() => ids.map((id) => checkpoints.find((c) => c.id === id)).filter((c): c is VlaRun => !!c), [ids, checkpoints]);
   const missing = index ? ids.filter((id) => !checkpoints.some((c) => c.id === id)) : [];
 
-  const benchRuns = latest.filter((r) => ids.includes(r.parent_id || ""));
+  const benchRuns = useMemo(() => latest.filter((r) => ids.includes(r.parent_id || "")), [latest, ids]);
   // Latest has at most one attempt per checkpoint and suite. Only wait for
   // Arena if at least two saved checkpoints completed the same suite.
   const candidates = useMemo(() => {
@@ -144,18 +145,20 @@ export default function ComparePage() {
   const suites = (index?.suites ?? []).filter((s) => benchRuns.some((r) => r.suite === s.id));
   const suite = suites.find((s) => s.id === suiteParam) ?? suites[0];
   /** A checkpoint's newest attempt on a suite (default: the selected suite) and its report once read. */
-  const benchFor = (run: VlaRun, suiteId = suite?.id) => {
+  const benchFor = useCallback((run: VlaRun, suiteId = suite?.id) => {
     const r = benchRuns.find((b) => b.parent_id === run.id && b.suite === suiteId);
     return r ? { run: r, detail: benches[r.id] } : undefined;
-  };
+  }, [benchRuns, benches, suite?.id]);
 
   // Wait for the registry so a linked selection is not cleared from the URL before it can be resolved.
   useEffect(() => {
     if (index) writeParams({ runs: ids.join(","), suite: suiteParam });
   }, [ids, suiteParam, !!index]);
 
-  // Selection order: the first is Primary, the second Compare, as on the Training page.
-  const color = (r: VlaRun) => selectionColor(Math.max(0, ids.indexOf(r.id)));
+  // The same creation order as the Checkpoints list, with distinct colors for any collisions.
+  const catalog = usePoll<Catalog>(checkpoints.length ? checkpointPath : null, site.ui.library_poll_ms);
+  const colors = useMemo(() => compareColors(ids, catalog.data?.checkpoints ?? checkpoints), [ids, catalog.data, checkpoints]);
+  const color = useCallback((r: VlaRun) => colors[Math.max(0, ids.indexOf(r.id))], [colors, ids]);
   // Reasons the arena gave for unranked results, collected while the summary rows render and listed below them.
   // The list must render after the rows, because the rows fill this set.
   const unranked = new Set<string>();
@@ -265,7 +268,7 @@ export default function ComparePage() {
           <span className="ev-chip" key={r.id}>
             <span className="dot" style={{ background: color(r) }} />
             <span className="mono">{checkpointName(r)}</span>
-            <button className="icon-btn" aria-label={"Remove " + checkpointName(r) + " from comparison"} onClick={() => remove(r.id)}>
+            <button className="icon-btn sm" aria-label={"Remove " + checkpointName(r) + " from comparison"} onClick={() => remove(r.id)}>
               <Icon name="close" size={12} stroke={2} />
             </button>
           </span>
@@ -279,7 +282,7 @@ export default function ComparePage() {
           disabled={selected.length >= MAX || checkpoints.length <= selected.length}
           onValueChange={(value) => value && setIds([...ids.filter((id) => checkpoints.some((c) => c.id === id)), value])}
         >
-          <option value="">{selected.length >= MAX ? `Up to ${MAX} checkpoints` : "+ Add checkpoint"}</option>
+          <option value="">{selected.length >= MAX ? `Up to ${MAX} checkpoints` : checkpoints.length <= selected.length ? "No more checkpoints to add" : "+ Add checkpoint"}</option>
           {checkpoints
             .filter((c) => !ids.includes(c.id))
             .map((c) => (
@@ -438,14 +441,14 @@ type BenchFor = (run: VlaRun) => { run: VlaRun; detail?: VlaDetail } | undefined
  */
 function TaskBars({ suite, kind, selected, color, benchFor, comparable, pending }: { pending: boolean; comparable: boolean; suite: { id: string; label: string; headline_metric?: "translation_rmse" }; kind: string; selected: VlaRun[]; color: (r: VlaRun) => string; benchFor: BenchFor }) {
   const spec = specOf(headlineKey(kind, suite.headline_metric));
-  const results = selected.map((r) => benchFor(r)?.detail?.benchmark).filter((b) => !!b);
-  const tasks = taskColumns(results);
+  const results = useMemo(() => selected.map((r) => benchFor(r)?.detail?.benchmark).filter((b) => !!b), [benchFor, selected]);
+  const tasks = useMemo(() => taskColumns(results), [results]);
   const observed = results.flatMap(result => result.tasks.map(task => task.metrics[spec.key])).filter(isNum);
   const ceiling = spec.fraction ? 1 : Math.max(0, ...observed);
   const axis = spec.fraction ? "0–100%" : "0–" + formatMetric(ceiling, spec) + " native controller units";
   // Width of the value axis labels in px at the base scale; the reading labels below are inset to match.
   const left = 60;
-  const groups = tasks.map((task, i) => {
+  const groups = useMemo(() => tasks.map((task, i) => {
     const cells = selected.map(run => {
       const attempt = benchFor(run);
       const result = attempt?.detail?.benchmark?.tasks.find(t => t.id === task.id);
@@ -459,7 +462,34 @@ function TaskBars({ suite, kind, selected, color, benchFor, comparable, pending 
     const name = "T" + (i + 1);
     const reading = [name + " · " + task.label, ...cells.map(cell => cell.reading)].join("\n");
     return { task, name, cells, gain, reading };
-  });
+  }), [tasks, selected, benchFor, comparable, spec]);
+  const option = useCallback(({color:token, scale}: PlotTheme) => {
+    const tooltip: TooltipComponentOption = {
+      trigger: "axis", renderMode: "richText", confine: true,
+      backgroundColor: token("--surface-raised"), borderColor: token("--stroke"),
+      textStyle: { color: token("--text"), fontSize: 12 * scale },
+      axisPointer: { type: "shadow", shadowStyle: { color: token("--rule-soft") } },
+      formatter: params => groups[(Array.isArray(params) ? params[0] : params)?.dataIndex]?.reading ?? "",
+    };
+    return {
+      tooltip,
+      grid: { left: left * scale, right: 0, top: 10 * scale, bottom: 10 * scale, outerBoundsMode: "none" },
+      xAxis: { type: "category", data: groups.map(group => group.name), axisTick: { show: false },
+        axisLabel: { show: false }, axisLine: { lineStyle: { color: token("--stroke") } } },
+      yAxis: { type: "value", min: 0, max: ceiling || 1, interval: (ceiling || 1) / 4,
+        axisLabel: { color: token("--muted"), fontSize: 11 * scale,
+          formatter: (v: number) => ceiling > 0 || v === 0 ? formatMetric(v, spec, 0) : "" },
+        splitLine: { show: ceiling > 0, lineStyle: { color: token("--rule") } } },
+      series: selected.map((run, index) => ({
+        type: "bar", name: checkpointName(run), barMaxWidth: 44 * scale,
+        itemStyle: { color: token(color(run)), borderRadius: [3, 3, 0, 0] },
+        data: groups.map(({ cells }) => {
+          const { value, partial } = cells[index];
+          return { value: isNum(value) ? value : "-", itemStyle: { opacity: partial ? 0.55 : 1 } };
+        }),
+      })),
+    };
+  }, [groups, ceiling, selected, color, spec]);
   return (
     <section className="card ev-card ev-detail" aria-labelledby="bars-title">
       <div className="ev-detail-head">
@@ -473,33 +503,10 @@ function TaskBars({ suite, kind, selected, color, benchFor, comparable, pending 
       ) : (
         <div className="table-scroll">
           <div style={{ minWidth: (left + groups.length * 144) / 16 + "rem", maxWidth: Math.max(420, left + groups.length * 228) / 16 + "rem" }}>
-            <ResearchPlot height={172} label={spec.label + " by task · " + suite.label} option={({ color: token, scale }) => {
-              const tooltip: TooltipComponentOption = {
-                trigger: "axis", renderMode: "richText", confine: true,
-                backgroundColor: token("--surface-raised"), borderColor: token("--stroke"),
-                textStyle: { color: token("--text"), fontSize: 12 * scale },
-                axisPointer: { type: "shadow", shadowStyle: { color: token("--rule-soft") } },
-                formatter: params => groups[(Array.isArray(params) ? params[0] : params)?.dataIndex]?.reading ?? "",
-              };
-              return {
-                tooltip,
-                grid: { left: left * scale, right: 0, top: 10 * scale, bottom: 10 * scale, outerBoundsMode: "none" },
-                xAxis: { type: "category", data: groups.map(group => group.name), axisTick: { show: false },
-                  axisLabel: { show: false }, axisLine: { lineStyle: { color: token("--stroke") } } },
-                yAxis: { type: "value", min: 0, max: ceiling || 1, interval: (ceiling || 1) / 4,
-                  axisLabel: { color: token("--muted"), fontSize: 11 * scale,
-                    formatter: (v: number) => ceiling > 0 || v === 0 ? formatMetric(v, spec, 0) : "" },
-                  splitLine: { show: ceiling > 0, lineStyle: { color: token("--rule") } } },
-                series: selected.map((run, index) => ({
-                  type: "bar", name: checkpointName(run), barMaxWidth: 44 * scale,
-                  itemStyle: { color: token(color(run)), borderRadius: [3, 3, 0, 0] },
-                  data: groups.map(({ cells }) => {
-                    const { value, partial } = cells[index];
-                    return { value: isNum(value) ? value : "-", itemStyle: { opacity: partial ? 0.55 : 1 } };
-                  }),
-                })),
-              };
-            }} />
+            <ResearchPlot height={172} label={spec.label + " by task · " + suite.label}
+              table={() => ({headers:["Task", ...selected.map(checkpointName)],
+                rows:groups.map(({task,cells}) => [task.label, ...cells.map(cell => cell.text)])})}
+              option={option} />
             <div className="ev-bar-labels" style={{ paddingLeft: left / 16 + "rem" }}>
               {groups.map(({ task, name, cells, gain, reading }) => (
                 <div className="ev-bar-label" key={task.id} role="img" aria-label={reading + (gain ? " · " + gain.text : "")}>

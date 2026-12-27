@@ -3,17 +3,18 @@
 /* Compute status line above the run panels: active runs, the CPU queue and workers and GPU runner readiness, each
    with its icon, wrapping on narrow widths. */
 .tl-status {
+  margin-bottom: var(--space-3);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 24px;
-  font-size: 13px;
+  gap: var(--space-2) var(--space-6);
+  font-size: var(--fs-13);
   color: var(--muted);
 }
 .tl-status > span {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 /* Manage runs layout: the run library (300–380 px, sticky so it stays beside a long inspector) and the inspector
    (.tl-main, growing to fill the rest) in a wrapping flex row. The row is the "run-panels" size container. */
@@ -21,44 +22,45 @@
   container: run-panels / inline-size;
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: var(--space-4);
   align-items: flex-start;
 }
 .tl-library {
   flex: 1 0 300px;
   max-width: 380px;
-  padding: 12px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-2);
   position: sticky;
-  top: 16px;
-  max-height: calc(100vh - 32px);
+  top: calc(var(--sticky-top) + 16px);
+  max-height: calc(100vh - 32px - var(--sticky-top));
 }
 /* Library: heading, search on the page background, filters and the scrolling run list. A run is a button row; the
    open run (aria-pressed) takes --accent-soft with an --accent edge. */
 .tl-library-head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 4px 6px 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 .tl-search {
+  flex: 1 1 128px;
+  min-width: 0;
   background: var(--bg);
 }
 .tl-filters {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
-.tl-filters .input,
+.tl-filters .tl-filter,
 .tl-select {
-  height: var(--control-md);
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: var(--radius-element);
+  font-size: var(--fs-13);
   padding: 0 8px;
   background: var(--surface-raised);
 }
-.tl-filters .input {
+.tl-filters .tl-filter {
   flex: 1 1 0;
   min-width: 0;
 }
@@ -69,7 +71,7 @@
 .tl-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
   overflow-y: auto;
   min-height: 0;
   margin: 0 -4px;
@@ -83,7 +85,7 @@
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   text-align: left;
   color: var(--text);
 }
@@ -97,16 +99,16 @@
 .tl-item-top {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
-.tl-item-top > .label {
+.tl-item-top > .tl-run-type {
   flex: 1 1 0;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .tl-item-name {
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow-wrap: anywhere;
 }
 /* The inspector column; it takes the full width when the page shows a single run without the library. */
@@ -141,36 +143,36 @@
 .tl-inspector {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
 }
 .tl-head-card {
   padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
 }
 .tl-head-row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 12px 16px;
+  gap: var(--space-3) var(--space-4);
 }
 .tl-ident {
   flex: 1 1 320px;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .tl-name {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .tl-name > .mono {
-  font-size: 20px;
+  font-size: var(--fs-20);
   line-height: 28px;
   font-weight: 500;
   overflow-wrap: anywhere;
@@ -178,7 +180,7 @@
 .tl-inline {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-05);
   font: inherit;
   color: var(--muted);
 }
@@ -188,67 +190,62 @@
 .tl-progress {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
 }
-.tl-progress > .label {
+.tl-progress > .mono {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .tl-facts {
   border-radius: var(--radius-element);
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .tl-facts .stat-value {
-  font-size: 20px;
+  font-size: var(--fs-20);
   overflow-wrap: anywhere;
 }
 /* Phone: the run facts take two columns. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .tl-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 /* A fact whose value is a word (a state or a recipe) rather than a number uses the text face at 16 px. */
 .tl-fact-text {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font: 600 16px/28px var(--sans);
+  gap: var(--space-1);
+  font: 600 var(--fs-16)/28px var(--sans);
 }
 /* Placeholder rows of the inspector skeleton while the first read is pending. */
 .tl-skeleton-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
+  gap: var(--space-4);
 }
 .tl-skeleton-row > span {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-2);
 }
-/* Inspector panels: padded cards with an icon, title and tools in the head; .tl-empty and .tl-foot are the
+/* Inspector panels: padded cards with an icon, title and tools in the head; .empty-note and .tl-foot are the
    quiet empty and footnote lines. Two panels pair side by side down to 380 px each. */
 .tl-panel {
   padding: 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
 }
 .tl-panel-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   min-height: var(--control-md);
 }
 .tl-panel-icon {
   color: var(--faint);
   display: inline-flex;
-}
-.tl-empty {
-  margin: 0;
-  padding: 12px 0;
-  color: var(--muted);
 }
 .tl-foot {
   margin: 0;
@@ -259,7 +256,7 @@
 .tl-pair {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
-  gap: 12px;
+  gap: var(--space-3);
   align-items: start;
 }
 /* Rows of the action-evaluation baseline table: the baseline row reads --muted and the run's own row is bold. The
@@ -283,7 +280,7 @@ tr.tl-strong th {
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .tl-lineage > li {
   flex: 1 1 150px;
@@ -300,7 +297,7 @@ tr.tl-strong th {
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   text-align: left;
   color: var(--text);
   text-decoration: none;
@@ -311,19 +308,19 @@ tr.tl-strong th {
 .tl-lineage > li[aria-current] > * {
   border-color: var(--accent);
 }
-.tl-lineage .label {
+.tl-lineage .tl-lineage-kind {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
-.tl-lineage .mono.label {
+.tl-lineage .tl-lineage-meta {
   display: block;
   overflow-wrap: anywhere;
   white-space: normal;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .tl-lineage-name {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
   line-height: 1.4;
   white-space: normal;
@@ -335,7 +332,7 @@ tr.tl-strong th {
 .tl-chart-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
-  gap: 12px;
+  gap: var(--space-3);
 }
 .tl-chart {
   min-width: 0;
@@ -353,12 +350,8 @@ tr.tl-strong th {
 .tl-drag .icon { margin-right: 4px; color: var(--faint); }
 .tl-chart-actions {
   display: inline-flex;
-  gap: 4px;
+  gap: var(--space-1);
   margin: -6px -8px 0 -4px;
-}
-.tl-chart-actions .icon-btn {
-  width: var(--control-sm);
-  height: var(--control-sm);
 }
 /* Chart order list: one row per chart with its checkbox and move buttons. .tl-checks is the column of panel
    checkboxes in the Visible panels dialog. */
@@ -370,7 +363,7 @@ tr.tl-strong th {
 .tl-order li {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   padding: 4px 0;
   border-top: 1px solid var(--rule-soft);
 }
@@ -378,10 +371,10 @@ tr.tl-strong th {
   flex: 1 1 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   color: var(--text);
 }
-.tl-order li > .label {
+.tl-order li > .tl-order-no {
   margin-right: 8px;
 }
 .tl-checks {
@@ -390,18 +383,13 @@ tr.tl-strong th {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .tl-checks label {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   color: var(--text);
-}
-/* Every checkbox and radio on a page that loads this sheet takes --accent. */
-input[type="checkbox"],
-input[type="radio"] {
-  accent-color: var(--accent);
 }
 
 /* Action error by dimension: one grid row per action dimension with its name, two bars (base model in
@@ -412,38 +400,38 @@ input[type="radio"] {
 }
 .tl-dims-key {
   display: flex;
-  gap: 16px;
+  gap: var(--space-4);
   padding-bottom: 6px;
 }
 .tl-dims-key > span {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .tl-dim {
   display: grid;
   grid-template-columns: 112px 1fr 56px 56px;
-  gap: 12px;
+  gap: var(--space-3);
   align-items: center;
   padding: 6px 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .tl-dim > :first-child {
   color: var(--muted);
 }
 .tl-dim .mono {
   text-align: right;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .tl-dim-bars {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--space-05);
 }
 .tl-dim-bars i {
   display: block;
   height: 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   min-width: 1px;
 }
 
@@ -452,18 +440,18 @@ input[type="radio"] {
 .tl-bench {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .tl-bench-head {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-end;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .tl-bench-head h3 {
   margin: 2px 0 0;
-  font-size: 16px;
+  font-size: var(--fs-16);
   font-weight: 600;
 }
 .tl-score {
@@ -475,7 +463,7 @@ input[type="radio"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 20px;
+  gap: var(--space-1) var(--space-5);
 }
 .tl-evidence b {
   color: var(--text);
@@ -484,21 +472,21 @@ input[type="radio"] {
 .tl-evidence .text-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   margin-left: auto;
 }
 .tl-episode {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   padding: 10px 12px;
   border-radius: var(--radius-element);
   background: var(--accent-soft);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .tl-rollout-camera {
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 0;
   min-width: 0;
 }
@@ -506,26 +494,26 @@ input[type="radio"] {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .tl-rollout-camera > :is(canvas, .dozo-player) {
   display: block;
   width: 100%;
   height: clamp(180px, 36vh, 420px);
   border-radius: var(--radius-element);
-  background: #111;
+  background: var(--media-frame);
   object-fit: contain;
 }
 .tl-rollout-camera > p { margin: 0; padding: 14px; background: var(--surface-raised); }
 .tl-episode > span:first-child {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .tl-task-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   padding: 0;
   font-weight: 400;
   color: var(--text);
@@ -553,13 +541,13 @@ input[type="radio"] {
 .tl-replay {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   background: var(--surface-raised);
 }
 .tl-task {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-3);
 }
 .tl-task > p {
   margin: 0;
@@ -568,7 +556,7 @@ input[type="radio"] {
   width: 100%;
   max-height: 420px;
   border-radius: var(--radius-element);
-  background: #000;
+  background: var(--media-letterbox);
 }
 
 /* Key-value rows (Run details): a 132 px --faint label column and values that wrap anywhere, divided by
@@ -579,13 +567,13 @@ input[type="radio"] {
 .tl-kv > div {
   display: flex;
   align-items: flex-start;
-  gap: 16px;
+  gap: var(--space-4);
   padding: 9px 0;
   border-top: 1px solid var(--rule-soft);
 }
 .tl-kv dt {
   flex: 0 0 132px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 20px;
   color: var(--faint);
 }
@@ -593,7 +581,7 @@ input[type="radio"] {
   flex: 1 1 0;
   min-width: 0;
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -611,14 +599,14 @@ input[type="radio"] {
   padding: 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 2px 12px;
+  gap: var(--space-05) var(--space-3);
 }
 .tl-files a {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 6px 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--muted);
   text-decoration: none;
 }
@@ -647,7 +635,7 @@ input[type="radio"] {
   padding: 14px 20px 16px;
   max-height: 320px;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 20px;
   color: var(--muted);
   background: var(--bg);
@@ -657,7 +645,7 @@ input[type="radio"] {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
-.tl-log > .tl-empty {
+.tl-log > .empty-note {
   padding: 14px 20px;
 }
 
@@ -666,7 +654,7 @@ input[type="radio"] {
 .tl-catalog {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 10px;
+  gap: var(--space-2);
   margin: 8px 0 18px;
 }
 .tl-catalog-item {
@@ -676,7 +664,7 @@ input[type="radio"] {
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   color: var(--text);
 }
 .tl-catalog-item.off {
@@ -685,7 +673,7 @@ input[type="radio"] {
 .tl-recipe-top {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .tl-recipe-top b {
   flex: 1 1 0;
@@ -693,13 +681,13 @@ input[type="radio"] {
 }
 .tl-recipe-top .chip {
   height: 20px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   background: transparent;
 }
 .tl-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-3);
 }
 .tl-form .field > span:first-child {
   color: var(--text);
@@ -710,18 +698,18 @@ input[type="radio"] {
 .tl-launch-page {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: var(--space-6);
 }
 .tl-ready {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
+  gap: var(--space-1);
+  font-size: var(--fs-13);
 }
 .tl-launch {
   display: flex;
   flex-wrap: wrap;
-  gap: 24px;
+  gap: var(--space-6);
   align-items: flex-start;
 }
 .tl-launch-form {
@@ -730,19 +718,19 @@ input[type="radio"] {
   max-width: 820px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .tl-step {
   padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-3);
 }
 .tl-step-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .tl-step-n {
   width: 24px;
@@ -752,7 +740,7 @@ input[type="radio"] {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   flex: none;
 }
@@ -772,7 +760,7 @@ input[type="radio"] {
 .tl-static {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   color: var(--muted);
 }
 /* Field errors in the launch forms keep their icon on the message's line. This rule is not scoped, so it applies
@@ -780,14 +768,14 @@ input[type="radio"] {
 .field-error {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 /* Recipe and checkpoint choices: card-like radio options whose native input is visually hidden; the chosen option
    takes the accent (and the focused one a ring), an unavailable one reads --faint. */
 .tl-recipes {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 10px;
+  gap: var(--space-2);
 }
 .tl-recipe {
   position: relative;
@@ -797,7 +785,7 @@ input[type="radio"] {
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   cursor: pointer;
 }
 .tl-recipe input {
@@ -815,7 +803,7 @@ input[type="radio"] {
 .tl-recipe.off {
   color: var(--faint);
 }
-.tl-recipe .label {
+.tl-recipe .tl-recipe-info {
   line-height: 18px;
 }
 /* Mode radios, the checkpoint list (40 px rows, the chosen one on --accent-dim), parameter fields and the
@@ -823,12 +811,12 @@ input[type="radio"] {
 .tl-radios {
   display: flex;
   flex-wrap: wrap;
-  gap: 20px;
+  gap: var(--space-5);
 }
 .tl-radios label {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   cursor: pointer;
 }
 .tl-radios input,
@@ -843,10 +831,10 @@ input[type="radio"] {
   padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
 }
 .tl-checkpoints legend {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
   padding: 0 6px;
 }
@@ -857,7 +845,7 @@ input[type="radio"] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
+  gap: var(--space-1) var(--space-2);
   cursor: pointer;
 }
 .tl-checkpoints > label:hover {
@@ -879,9 +867,9 @@ input[type="radio"] {
 }
 .tl-checkpoints .mono:first-of-type {
   flex: 0 0 160px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
-.tl-checkpoints .label:not(.mono) {
+.tl-checkpoints .tl-checkpoint-data {
   flex: 1 1 0;
 }
 .tl-checkpoints > p {
@@ -890,7 +878,7 @@ input[type="radio"] {
 .tl-params {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 14px;
+  gap: var(--space-3);
 }
 .tl-suites {
   list-style: none;
@@ -900,7 +888,7 @@ input[type="radio"] {
 .tl-suites li {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 10px 0;
   border-top: 1px solid var(--rule-soft);
 }
@@ -911,7 +899,7 @@ input[type="radio"] {
   margin-top: 3px;
   color: var(--faint);
 }
-.tl-suites .label {
+.tl-suites .tl-suite-info {
   display: block;
 }
 /* Launch summary: a sticky column beside the form with the chosen settings as right-aligned rows. */
@@ -922,9 +910,9 @@ input[type="radio"] {
   padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
   position: sticky;
-  top: 16px;
+  top: calc(var(--sticky-top) + 16px);
 }
 .tl-summary dl {
   margin: 0;
@@ -932,7 +920,7 @@ input[type="radio"] {
 .tl-summary dl > div {
   display: flex;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-4);
   padding: 9px 0;
   border-top: 1px solid var(--rule-soft);
 }
@@ -941,14 +929,14 @@ input[type="radio"] {
 }
 .tl-summary dd {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-13);
   text-align: right;
   overflow-wrap: anywhere;
 }
 
 /* Phone: the library and summary stop sticking and take the full width, panels pad 16 px, the head buttons share
    a 44 px row, and the dimension grid and key-value labels narrow. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .tl-library,
   .tl-summary {
     position: static;
@@ -965,9 +953,9 @@ input[type="radio"] {
     padding: 16px;
   }
   .tl-name > .mono {
-    font-size: 16px;
+    font-size: var(--fs-16);
   }
-  .tl-head-row > .btn {
+  .tl-head-row > button {
     flex: 1 1 0;
     height: 44px;
   }
@@ -976,7 +964,7 @@ input[type="radio"] {
   }
   .tl-dim {
     grid-template-columns: 92px 1fr 48px 48px;
-    gap: 8px;
+    gap: var(--space-2);
   }
   .tl-kv dt {
     flex-basis: 104px;
@@ -985,14 +973,14 @@ input[type="radio"] {
     flex-basis: auto;
   }
   .tl-status {
-    gap: 8px 16px;
+    gap: var(--space-2) var(--space-4);
   }
 }
 /* Task statistics: three columns, two on a phone. Tables in panels keep their cells on one line and scroll. */
 .tl-task .stat-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-@media (max-width: 719px) {
+@media (width < 720px) {
   .tl-task .stat-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1003,7 +991,7 @@ input[type="radio"] {
 }
 
 /* Phone: the baseline table wraps its cells, and the log wraps long lines and separates entries with a hairline. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .tl-panel .tl-baseline :is(th, td) {
     padding: 8px 4px;
     white-space: normal;
@@ -1027,5 +1015,5 @@ input[type="radio"] {
 /* GPU choice and wall time, grouped as one block with controls on the shared size scale. */
 .compute-allocation { margin: 0; padding: 12px 14px 14px; border: 1px solid var(--rule); border-radius: var(--radius-element); }
 .compute-allocation > legend { padding: 0 4px; }
-.compute-allocation .input { height: var(--control-md); font-size: var(--fs-13); }
+.compute-allocation .compute-wall-time { font-size: var(--fs-13); }
 .compute-allocation > .dozo-select { width: 100%; }

@@ -5,10 +5,12 @@
 // that reproduces the view. Nothing here writes to the server; the selection is also kept for this browser tab
 // (setComparePicks) so the Compare tab and the Overview tray show the same models.
 // Source: design/prototype/ArenaCompare.dc.html.
+import { ChartData } from "../../ui/ChartData";
+import { copyText } from "../../write";
 import { navigateInApp } from "../../appNavigation";
 import { routeHref } from "../../routes";
-import { useEffect, useState, type ReactNode } from "react";
-import { EmptyState, Icon, ResearchPlot, Segmented, Time, useToast } from "../../ui";
+import { useCallback, useMemo, useEffect, useState, type ReactNode } from "react";
+import { EmptyState, Icon, ResearchPlot, type PlotTheme, Segmented, Time, useToast } from "../../ui";
 import { Select } from "../../ui/Select";
 import type { ArenaProps } from "./ArenaPage";
 import ArenaNav, { comparePicks, setComparePicks, useUrlState } from "./ArenaNav";
@@ -91,18 +93,27 @@ function SuiteHeatmap({ entries, suites, sources }: {
   entries: Entry[]; suites: Suite[]; sources: ReturnType<typeof sourceById>;
 }) {
   const columns = entries.map((_, i) => "ABCD"[i]);
-  // Plot insets at scale 1, in px: the suite label gutter and the column letter band. The link overlay below uses
-  // the same values in rem (÷ 16), so both follow the root font size together.
-  const left = 96, top = 32;
-  // A sequential ramp from the shared scale tokens rather than the series palette: here color encodes the score,
-  // while the column letter names the model.
-  const palette = ["--scale-1", "--scale-2", "--scale-3"];
   return <>
     <span className="arc-legend label">
       {entries.map((e, i) => <span key={e.model.id}><b>{columns[i]}</b> {e.checkpoint.name}</span>)}
     </span>
     <span className="label">Verified reference scores only. A dash means no comparable score. Select a score to open its source.</span>
-    {[...new Set(suites.map(suiteUnit))].map(unit => {
+    {[...new Set(suites.map(suiteUnit))].map(unit =>
+      <UnitHeatmap key={unit} entries={entries} unit={unit} suites={suites} sources={sources}/>)}
+  </>;
+}
+
+function UnitHeatmap({entries, suites, unit, sources}: {
+  entries:Entry[]; suites:Suite[]; unit:string; sources:ReturnType<typeof sourceById>;
+}) {
+  // Plot insets at scale 1, in px: the suite label gutter and the column letter band. The link overlay below uses
+  // the same values in rem (÷ 16), so both follow the root font size together.
+  const left = 96, top = 32;
+  // A sequential ramp from the shared scale tokens rather than the series palette: here color encodes the score,
+  // while the column letter names the model.
+  const palette = useMemo(() => ["--scale-1", "--scale-2", "--scale-3"], []);
+  const {columns, group, cells, data} = useMemo(() => {
+      const columns = entries.map((_, i) => "ABCD"[i]);
       // Percent and point suites never share one color scale: each unit gets its own heatmap.
       const group = suites.filter(s => suiteUnit(s) === unit);
       const cells = group.flatMap((suite, y) => entries.map((entry, x) => ({
@@ -111,40 +122,45 @@ function SuiteHeatmap({ entries, suites, sources }: {
       // ECharts points [model column, suite row, value]. A cell without a comparable score gets no point and shows
       // only the overlay's dash. Each model column is at least 52 px wide, each suite row 44 px tall.
       const data = cells.flatMap(({ x, y, score }) => score ? [[x, y, score.value]] : []);
-      if (!data.length) return <span className="label" key={unit}>No comparable scores in {unit}.</span>;
-      return <div key={unit} role="group" aria-label={`Suite scores (${unit})`} style={{ overflowX: "auto" }}>
-        <span className="arc-legend label"><span>
-          {sourceScore(0, unit)}
-          <i className="mx-scale" style={{ width: "7.5rem", background: `linear-gradient(90deg, ${palette.map(v => "var(" + v + ")").join(", ")})` }} />
-          {sourceScore(100, unit)}
-        </span></span>
-        <div style={{ position: "relative", minWidth: (left + columns.length * 52) / 16 + "rem" }}>
-          <ResearchPlot label={`Suite heatmap (${unit})`} height={top + group.length * 44} option={({ color, scale }) => ({
-            grid: { left: left * scale, top: top * scale, right: 0, bottom: 0, outerBoundsMode: "none" },
-            xAxis: { type: "category", position: "top", data: columns, axisLine: { show: false }, axisTick: { show: false },
-              axisLabel: { interval: 0, color: color("--text"), fontWeight: 600 } },
-            yAxis: { type: "category", inverse: true, data: group.map(s => s.label), axisLine: { show: false }, axisTick: { show: false },
-              axisLabel: { interval: 0, color: color("--text"), width: (left - 10) * scale, overflow: "break" } },
-            visualMap: { show: false, min: 0, max: 100, dimension: 2, inRange: { color: palette.map(color) } },
-            series: [{ type: "heatmap", data, silent: true, itemStyle: { borderColor: color("--surface"), borderWidth: 3 * scale } }],
-          })} />
-          {/* Native links keep each source keyboard accessible. Missing cells have no heatmap value. */}
-          <div className="mono" style={{ display: "grid", position: "absolute", inset: `${top / 16}rem 0 0 ${left / 16}rem`,
-            gridTemplateColumns: `repeat(${columns.length}, 1fr)`, gridTemplateRows: `repeat(${group.length}, 1fr)`, fontSize: "0.75rem" }}>
-            {cells.map(({ entry, suite, score }) => {
-              const key = entry.model.id + "/" + suite.id;
-              const name = entry.checkpoint.name + " · " + suite.label;
-              const style = { display: "grid", placeItems: "center", color: "var(--text)", outlineOffset: "-3px" };
-              if (!score) return <span key={key} style={style} aria-label={name + " · no comparable score"}>—</span>;
-              const tip = name + " · " + sourceScore(score.value, unit) + " · source " + score.source;
-              return <a key={key} style={style} title={tip} aria-label={tip} href={score.evidence_url || sources.get(score.source)?.url}
-                target="_blank" rel="noreferrer">{score.value}</a>;
-            })}
-          </div>
-        </div>
-      </div>;
-    })}
-  </>;
+      return {columns, group, cells, data};
+  }, [entries, suites, unit]);
+  const option = useCallback(({color, scale}:PlotTheme) => ({
+    grid: { left: left * scale, top: top * scale, right: 0, bottom: 0, outerBoundsMode: "none" },
+    xAxis: { type: "category", position: "top", data: columns, axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { interval: 0, color: color("--text"), fontWeight: 600 } },
+    yAxis: { type: "category", inverse: true, data: group.map(s => s.label), axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { interval: 0, color: color("--text"), width: (left - 10) * scale, overflow: "break" } },
+    visualMap: { show: false, min: 0, max: 100, dimension: 2, inRange: { color: palette.map(color) } },
+    series: [{ type: "heatmap", data, silent: true, itemStyle: { borderColor: color("--surface"), borderWidth: 3 * scale } }],
+  }), [columns, group, data, palette]);
+  if (!data.length) return <span className="label" key={unit}>No comparable scores in {unit}.</span>;
+  return <div key={unit} role="group" aria-label={`Suite scores (${unit})`} style={{ overflowX: "auto" }}>
+    <span className="arc-legend label"><span>
+      {sourceScore(0, unit)}
+      <i className="mx-scale" style={{ width: "7.5rem", background: `linear-gradient(90deg, ${palette.map(v => "var(" + v + ")").join(", ")})` }} />
+      {sourceScore(100, unit)}
+    </span></span>
+    <div style={{ position: "relative", minWidth: (left + columns.length * 52) / 16 + "rem" }}>
+      <ResearchPlot label={`Suite heatmap (${unit})`} height={top + group.length * 44}
+        option={option} />
+      {/* Native links keep each source keyboard accessible. Missing cells have no heatmap value. */}
+      <div className="mono" style={{ display: "grid", position: "absolute", inset: `${top / 16}rem 0 0 ${left / 16}rem`,
+        gridTemplateColumns: `repeat(${columns.length}, 1fr)`, gridTemplateRows: `repeat(${group.length}, 1fr)`, fontSize: "0.75rem" }}>
+        {cells.map(({ entry, suite, score }) => {
+          const key = entry.model.id + "/" + suite.id;
+          const name = entry.checkpoint.name + " · " + suite.label;
+          const style = { display: "grid", placeItems: "center", color: "var(--text)", outlineOffset: "-3px" };
+          if (!score) return <span key={key} style={style} aria-label={name + " · no comparable score"}>—</span>;
+          const tip = name + " · " + sourceScore(score.value, unit) + " · source " + score.source;
+          return <a key={key} style={style} title={tip} aria-label={tip} href={score.evidence_url || sources.get(score.source)?.url}
+            target="_blank" rel="noreferrer">{score.value}</a>;
+        })}
+      </div>
+    </div>
+    <ChartData label={`Suite heatmap (${unit})`}
+      read={() => ({headers:["Suite", "Model", "Score (" + unit + ")"],
+        rows:cells.map(({suite,entry,score}) => [suite.label, entry.checkpoint.name, score?.value])})} />
+  </div>;
 }
 
 /**
@@ -205,7 +221,7 @@ export default function ArenaComparePage({ arena, refresh }: ArenaProps) {
         <span key={e.model.id} className="arc-pick" style={{ borderColor: tint(e.color, 40), background: tint(e.color, 8) }}>
           <FamilyMark model={e.model} family={families.get(e.model.family)} size={20} />
           <a href={arenaHref("model", { model: e.model.id, benchmark })}>{e.model.name}</a>
-          <button type="button" className="icon-btn" aria-label={"Remove " + e.model.name} title={"Remove " + e.model.name} onClick={() => update(ids.filter((x) => x !== e.model.id))}>
+          <button type="button" className="icon-btn sm" aria-label={"Remove " + e.model.name} title={"Remove " + e.model.name} onClick={() => update(ids.filter((x) => x !== e.model.id))}>
             <Icon name="close" size={14} />
           </button>
         </span>
@@ -220,7 +236,7 @@ export default function ArenaComparePage({ arena, refresh }: ArenaProps) {
       <span className="spacer" />
       <a className="btn ghost" href={routeHref("compare")} title="Your own checkpoints, scored on the Simulation Computer">Compare lab checkpoints</a>
       {/* Copies this view's absolute URL. Without a Clipboard API (insecure origin) the call is skipped: no copy, no toast. */}
-      <button type="button" className="btn" onClick={() => navigator.clipboard?.writeText(new URL(compareHref(benchmark), location.href).href).then(() => toast({ tone: "success", title: "Link copied" }), () => toast({ tone: "danger", title: "Could not copy the link" }))}>
+      <button type="button" className="btn" onClick={() => void copyText(new URL(compareHref(benchmark), location.href).href, "Link", toast)}>
         <Icon name="link" size={16} />Copy link
       </button>
     </div></>
@@ -387,7 +403,7 @@ export default function ArenaComparePage({ arena, refresh }: ArenaProps) {
           <div className="arc-plot">
             {rows.map(({ suite: s, verdict: v }) => (
               <div key={s.id} className={"arc-plot-row" + (s.id === "average" ? " avg" : "")}>
-                <span className="arp-suite"><span>{s.label}</span><span className="label">{suiteUnit(s)} · {protocol?.label}</span></span>
+                <span className="arp-suite"><span>{s.label}</span><span className="label arp-suite-note">{suiteUnit(s)} · {protocol?.label}</span></span>
                 <span className="arp-track tall" style={{ height: entries.length * 24 }}>
                   {entries.map((e, i) => {
                     // Every cited value is plotted at its position on the 0–100 axis, one 24 px lane per model; only
@@ -471,7 +487,7 @@ export default function ArenaComparePage({ arena, refresh }: ArenaProps) {
 function Cells({ k, d, children }: { k: string; d?: string; children: ReactNode }) {
   return (
     <>
-      <span className="arc-rowhead"><span>{k}</span>{d && <span className="label">{d}</span>}</span>
+      <span className="arc-rowhead"><span>{k}</span>{d && <span className="label arc-description">{d}</span>}</span>
       {children}
     </>
   );

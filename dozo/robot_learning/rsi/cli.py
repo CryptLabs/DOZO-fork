@@ -10,8 +10,8 @@ driver thread, then starts waiting RSI generation runs that have room, so a host
 makes progress; other studies' waiting runs are left to the gateway's dispatcher. It prints one line per
 event. ``drain`` stops new generations before a release: running lines finish their current generation and
 admit no next one until ``undrain`` or the next gateway start. ``list`` prints one JSON object per line,
-newest first; a line whose record cannot be read is listed last, with its ID and its ``error``. Every
-command exits 2 when the rsi research component is not installed on ``ROOT``.
+workspace by workspace and newest first in each; a line whose record cannot be read comes last in its
+workspace, with its ID and its ``error``. Every command exits 2 when the rsi research component is not installed on ``ROOT``.
 """
 
 import argparse

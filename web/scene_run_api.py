@@ -1,16 +1,17 @@
 """Read or launch native runs of an immutable authored scene."""
 import json
 from tempfile import TemporaryFile
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from dozo.data.integrity import IntegrityError, verified_copy
 from dozo.data.native import open_native
 from dozo.core.research_config import ConfigChanged, research_config
-from dozo.simulation.protocols import digest
+from dozo.core.records import digest_json as digest
 from dozo.scenes import runtime
 from dozo.scenes.library import FileConflict
 from dozo.scenes.tasks import GraspYellowCube
-from workbench_http import send_file
+from workbench_http import send_file, SYSTEM_FAILURES, fault_reply
+from session import ownership_write
 from workspace_scope import native_publication
 
 
@@ -19,6 +20,20 @@ def serve_scene_runs(handler,path,writing=False,body=None,template=None):
     bits=urlsplit(path).path.rstrip('/').split('/')[4:]
     try:
         if writing:
+            if len(bits) == 2 and bits[1] == "cancel" and handler.command == "POST":
+                from dozo.core.run_guard import request_stop
+                if body != {}:
+                    raise ValueError("Send an empty object to cancel a scene run.")
+                folder = runtime.run_folder(root, bits[0])
+                scope = getattr(handler, "resource_scope", None)
+                with ownership_write(handler):
+                    if scope and not scope.allowed("scene-run", bits[0]):
+                        raise KeyError
+                    job = runtime.status(folder)
+                    if job["state"] in runtime.ACTIVE:
+                        request_stop(folder / "cancel")
+                        job = runtime.status(folder)
+                return handler.json_reply(200, job)
             if bits or handler.command!='POST':
                 return handler.json_reply(404,{'error':'Unknown scene operation'})
             options = {"template": template} if template else {}
@@ -27,6 +42,8 @@ def serve_scene_runs(handler,path,writing=False,body=None,template=None):
                                                         not body.get("family_id") or not body.get("world_id"))):
                 raise ValueError("Only a world-bound policy or method run can be prospectively sealed.")
             if "family_id" in body or "world_id" in body:
+                if "mode" not in body:
+                    raise ValueError("A world-bound scene run requires mode.")
                 if body.get("mode") == "adapter":
                     raise ValueError("Workspace adapter tasks run on an authored scene.")
                 from dozo.scenes.worlds import WorldStore, selected_scene
@@ -64,7 +81,14 @@ def serve_scene_runs(handler,path,writing=False,body=None,template=None):
         if not bits:
             scope = getattr(handler, "resource_scope", None)
             include = (lambda key: scope.visible("scene-run", key)) if scope else None
-            return handler.json_reply(200, {'runs': runtime.list_runs(root, include)})
+            query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+            scene_id = query.get("scene_id", [None])[0]
+            rows = runtime.list_runs(root, include, scene_id=scene_id)
+            for row in rows:
+                for field in ("artifact_sha256", "plan_digest", "report_sha256"):
+                    row.pop(field, None)
+            from dozo.scenes import SceneStore
+            return handler.json_reply(200, {"runs": rows, "revision": SceneStore(root).revision()})
         folder=runtime.run_folder(root,bits[0])
         if not (folder/'job.json').is_file():
             raise KeyError
@@ -108,13 +132,11 @@ def serve_scene_runs(handler,path,writing=False,body=None,template=None):
         if path.is_symlink():
             raise KeyError
         return send_file(handler, path, mime=mime, allow_ranges=key=='policy_data')
-    except PermissionError:
-        return handler.json_reply(403,{'error':'Active workspace editor access is required.'})
     except (KeyError,FileNotFoundError):
         return handler.json_reply(404,{'error':'Unknown scene run, file, or scene'})
     except (ConfigChanged,IntegrityError,FileConflict) as exc:
         return handler.json_reply(409,{'error':str(exc)})
     except (ValueError,TypeError) as exc:
         return handler.json_reply(400,{'error':str(exc)})
-    except OSError as exc:
-        return handler.json_reply(503,{'error':'Native simulation unavailable: '+str(exc)})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "Native simulation is unavailable. See the service log.")

@@ -1,5 +1,7 @@
+import copy
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -67,6 +69,37 @@ class SiteConfigTests(unittest.TestCase):
             self.assertEqual(loaded["response_cache_entries"], 48)
             self.assertEqual(loaded["response_cache_bytes"], 8 * 1024 * 1024)
             self.assertEqual(loaded["response_cache_item_bytes"], 1024 * 1024)
+
+    def test_both_manuals_give_the_shipped_values_and_ranges(self):
+        shipped, docs = json.loads(FILE.read_text()), Path(__file__).resolve().parents[2] / "docs"
+        tables = {}
+        for edition in ("en", "zh-CN"):
+            rows = re.findall(r"^\| `([a-z_.]+)` \| ([^|]+) \| ([^|]+) \| [^|]+ \|$",
+                              (docs / f"site-setup.{edition}.md").read_text(), re.M)
+            tables[edition] = [(key, default, re.sub(r"(?<=\d) \S+ (?=\d)", " to ", bounds)) for key, default, bounds in rows]
+        self.assertGreater(len(tables["en"]), 30)
+        self.assertEqual([row[:2] for row in tables["en"]], [row[:2] for row in tables["zh-CN"]])
+        for (key, default, bounds), (_, _, other) in zip(tables["en"], tables["zh-CN"]):
+            *groups, name = key.split(".")
+            with self.subTest(setting=key):
+                changed = copy.deepcopy(shipped)
+                owner = changed
+                for group in groups:
+                    owner = owner[group]
+                self.assertEqual(str(owner[name]), default)
+                numbers = re.fullmatch(r"([\d.]+) to ([\d.]+)", bounds)
+                if numbers:
+                    self.assertEqual(bounds, other)
+                    # The settings whose range names this one take their lowest value.
+                    changed["camera"].update(publish_fps=1, preview_fps=1, remote_fps=1)
+                    changed["ui"]["response_cache_item_bytes"] = 1
+                    for limit, step in ((float(numbers[1]), -1), (float(numbers[2]), 1)):
+                        owner[name] = int(limit) if limit.is_integer() else limit
+                        changed["telemetry"]["chart_window_s"] = 2 * changed["telemetry"]["interval_s"]
+                        validate_site(copy.deepcopy(changed))
+                        owner[name] = int(limit + step)
+                        with self.assertRaises(ValueError):
+                            validate_site(copy.deepcopy(changed))
 
     def test_browser_profile_publishes_configured_workcell_devices(self):
         profile = read_site(FILE)

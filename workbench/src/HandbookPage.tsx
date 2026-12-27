@@ -1,3 +1,4 @@
+import { PageHeader } from "./ui";
 import { LoadingState } from "./ui/LoadingState";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { readJson, unavailableRead } from "./access/api";
@@ -57,6 +58,20 @@ export default function HandbookPage() {
   const term = query.trim();
   const searchKey = lang + ":" + term;
   const article = useRef<HTMLElement>(null);
+  const [current, highlight] = useState<string>();
+  useEffect(() => {
+    const container = article.current?.closest(".guide-content");
+    if (!container || !doc?.data) return;
+    const headings = doc.data.toc.map(h => article.current?.querySelector<HTMLElement>("#"+CSS.escape(h.id)));
+    const update = () => {
+      const top = container.getBoundingClientRect().top + 32;
+      const visible = headings.filter(h => h && h.getBoundingClientRect().top <= top);
+      highlight(visible.at(-1)?.id ?? headings[0]?.id);
+    };
+    update();
+    container.addEventListener("scroll", update, {passive:true});
+    return () => container.removeEventListener("scroll", update);
+  }, [doc?.data]);
   useEffect(()=>{
     if (!term || index?.denied) { setResults(undefined); return; }
     let active = true;
@@ -79,7 +94,7 @@ export default function HandbookPage() {
   const failure = failureMessage(() => setRetry(n=>n+1));
   const stale = <p className="label" role="status">{t.stale} <button className="btn sm" onClick={()=>setRetry(n=>n+1)}>{t.retry}</button></p>;
   return <section className="operator-guide" aria-label={t.guide} lang={lang}>
-    <header className="guide-bar"><h1>{t.guide}</h1><nav aria-label="Language">{(["en","zh-CN"] as const).map(l=><a key={l} lang={l} aria-current={l===lang?"true":undefined} href={handbookHref(topic,l,l===lang ? section ?? "" : translatedSection)}>{l==="en"?"English":translation.language}</a>)}</nav></header>
+    <div className="guide-bar"><PageHeader title={t.guide} compact><nav aria-label="Language">{(["en","zh-CN"] as const).map(l=><a key={l} lang={l} aria-current={l===lang?"true":undefined} href={handbookHref(topic,l,l===lang ? section ?? "" : translatedSection)}>{l==="en"?"English":translation.language}</a>)}</nav></PageHeader></div>
     <aside className="guide-index"><input type="search" className="input" value={query} placeholder={t.search} aria-label={t.search} onChange={e=>setQuery(e.target.value)}/>
       {query.trim() ? <div aria-live="polite">{index?.denied ? failure : results?.key!==searchKey ? t.loading : results.error ? failureMessage(() => retrySearch(n=>n+1)) : !results.hits?.length ? t.none : results.hits.map(hit=><a key={hit.id} href={resultLink(hit.url,lang)} onClick={()=>setQuery("")}>{handbookExcerpt(hit.content,term)}</a>)}</div> :
         <nav aria-label={t.topics}>{index?.error && (index.data ? stale : failure)}{!index?.data && !index?.error && <LoadingState label={t.loading} />}{index?.data?.groups.map(group=><section key={group.title}><h2>{group.title}</h2>{group.children.map(item=><a key={item.slug} aria-current={item.slug===topic?"page":undefined} href={handbookHref(item.slug,lang)}>{item.title}</a>)}</section>)}</nav>}</aside>
@@ -88,6 +103,6 @@ export default function HandbookPage() {
       {/* A guide may document an optional page; link only the pages this installation has. */}
       {doc.data.routes.some(installed) && <nav aria-label={t.open} className="guide-deep-links"><span>{t.open}</span>{doc.data.routes.filter(installed).map(id=><a key={id} href={routeHref(id)}>{routeById[id].label}</a>)}</nav>}
       <article ref={article} dangerouslySetInnerHTML={{__html:doc.data.html}}/></>}</div>
-    <aside className="guide-outline"><nav aria-label={t.onPage}><h2>{t.onPage}</h2>{doc?.data?.toc.map(h=><a key={h.id} href={handbookHref(topic,lang,h.id)}>{h.content}</a>)}</nav></aside>
+    <aside className="guide-outline"><nav aria-label={t.onPage}><h2>{t.onPage}</h2>{doc?.data?.toc.map(h=><a key={h.id} aria-current={current === h.id ? "location" : undefined} href={handbookHref(topic,lang,h.id)}>{h.content}</a>)}</nav></aside>
   </section>;
 }

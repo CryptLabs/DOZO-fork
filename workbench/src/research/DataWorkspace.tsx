@@ -6,6 +6,8 @@
 // (GET /api/scenes/worlds/development-episodes, read while that section is open). A viewer gets the same views
 // read-only. The view is kept in the address (?version=ID, ?create=new|version, ?source=RUN, ?channel=ID) so
 // Back, reloads and deep links restore it.
+import { editorCan } from "../ui/copy";
+import { opensElsewhere } from "../ui/opensElsewhere";
 import { routeHref } from "../routes";
 import { navigateInApp } from "../appNavigation";
 import { PhysicalTraining, type PhysicalRelease } from "./PhysicalTraining";
@@ -275,7 +277,7 @@ function Library({
       {error && <Banner tone="danger">{error}</Banner>}
       {data && !operator && (
         <Banner tone="neutral" icon="lock">
-          Read-only access. A workspace editor can create dataset versions.
+          Read-only access. {editorCan("create dataset versions")}
         </Banner>
       )}
       <section className="ds-stats" aria-label="Dataset summary">
@@ -298,17 +300,15 @@ function Library({
           <span className="label">Eligible runs not in any version</span>
           {sourceCheck > 0 && !sources.data && !sources.error
             ? <LoadingState label="Checking eligible runs…" />
-            : <>
-              {sourceCheck > 0 && <span className="stat-value">{unversioned?.toLocaleString() ?? "—"}</span>}
-              <button className="text-btn" type="button" onClick={() => checkSources(n => n + 1)}>
-                {sourceCheck ? "Check again" : "Check eligible runs"}
-              </button>
-            </>}
+            : <span className="stat-value">{unversioned?.toLocaleString() ?? "—"}</span>}
           {sources.error && <span role="alert">{sources.error}</span>}
         </div>
       </section>
       <div className="ds-toolbar ds-library-filter" role="search" aria-label="Filter datasets">
         <h2 className="h2">Dataset versions</h2>
+        <button className="btn" type="button" onClick={() => checkSources(n => n + 1)}>
+          {sourceCheck ? "Check again" : "Check eligible runs"}
+        </button>
         <label className="search ds-search">
           <Icon name="search" />
           <input
@@ -433,6 +433,7 @@ function DatasetCard({ family, open }: { family: Dataset[]; open: (id: string) =
               href={"?version=" + encodeURIComponent(latest.id) + "#data"}
               className="ds-stretch"
               onClick={(e) => {
+                if (opensElsewhere(e)) return;
                 e.preventDefault();
                 open(latest.id);
               }}
@@ -477,7 +478,7 @@ function DatasetCard({ family, open }: { family: Dataset[]; open: (id: string) =
             </button>
           ))}
         <span className="spacer" />
-        <span className="label ds-inline">
+        <span className="label ds-inline ds-card-hint">
           <Icon name="branch" size={13} />
           {delta}
         </span>

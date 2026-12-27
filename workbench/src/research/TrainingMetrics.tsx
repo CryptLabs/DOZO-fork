@@ -75,7 +75,7 @@ function MetricCurve({
         (time ? "elapsed time" : "training step")
       }
     >
-      {empty && <p className="tc-empty">No measurements on this axis.</p>}
+      {empty && <p className="empty-note centered">No measurements on this axis.</p>}
     </TrainingChart>
   );
 }
@@ -187,7 +187,7 @@ export function TrainingMetrics({
         measured.length > 0 && (
           <>
             <Select
-              className="input tl-select"
+              className="input compact tl-select"
               aria-label="Metric group"
               value={current}
               onValueChange={setGroup}
@@ -231,14 +231,14 @@ export function TrainingMetrics({
       }
     >
       {!measured.length ? (
-        <p className="tl-empty">
+        <p className="empty-note">
           Training metrics appear after the trainer writes its first
           measurements.
         </p>
       ) : (
         <>
           {!visible.length && (
-            <p className="tl-empty">
+            <p className="empty-note">
               All charts in this group are hidden. Use Customize to show them
               again.
             </p>
@@ -281,21 +281,21 @@ export function TrainingMetrics({
                     <span className="tl-chart-actions">
                       <button
                         type="button"
-                        className="btn icon-btn"
+                        className="btn sm icon-only"
                         aria-label={"Expand " + m.label}
                         title={"Expand " + m.label}
                         onClick={() => setFocus(m)}
                       >
-                        <Icon name="expand" size={13} />
+                        <Icon name="expand" size={16} />
                       </button>
                       <button
                         type="button"
-                        className="btn icon-btn"
+                        className="btn sm icon-only"
                         aria-label={"Hide " + m.label}
                         title={"Hide " + m.label}
                         onClick={() => toggle(m.key)}
                       >
-                        <Icon name="eye-off" size={13} />
+                        <Icon name="eye-off" size={16} />
                       </button>
                     </span>
                   }
@@ -333,7 +333,7 @@ export function TrainingMetrics({
                   />
                   {metric.label}
                 </label>
-                <span className="label mono" aria-hidden="true">
+                <span className="label mono tl-order-no" aria-hidden="true">
                   {metric.key}
                 </span>
                 <button

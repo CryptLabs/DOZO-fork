@@ -50,7 +50,14 @@ try {
   await revalidated;
   await nav.getByRole("link",{name:"Manage runs",exact:true}).click();
   await page.waitForURL("**/?view=runs#training");
+  await accountItem(page, "Settings");
+  const historyErrors = [];
+  const recordError = error => historyErrors.push(error.message);
+  page.on("pageerror", recordError);
   await page.goBack();
+  await page.locator("#user-menu").waitFor({state:"hidden"});
+  page.off("pageerror", recordError);
+  assert.deepEqual(historyErrors, [], "Back closes the avatar menu without a click event");
   assert.equal(new URL(page.url()).hash,"#data");
   assert.equal(await page.evaluate(() => performance.timeOrigin),marker);
   assert.equal(documents,1);
@@ -83,7 +90,7 @@ try {
   // Sections fold from the keyboard, the sidebar collapses to an icon rail, and Settings opens as a modal
   // with focus in its body and returns focus to the avatar, all without a reload.
   const simulationGroup = nav.getByRole("button", {name:"Simulation section"});
-  const trainingGroup = nav.getByRole("button", {name:"Training section"});
+  const trainingGroup = nav.getByRole("button", {name:"Data & training section"});
   await simulationGroup.press("Enter");
   assert.equal(await simulationGroup.getAttribute("aria-expanded"), "false");
   assert.equal(await runs.count(), 0);
@@ -126,7 +133,7 @@ try {
   await query.pressSequentially("training metrics");
   assert.equal(await query.inputValue(), "training metrics", "Fast typing keeps every character");
   // Training metrics are a section of the Training overview.
-  await finder.getByRole("option", { name:/^Overview/ }).waitFor();
+  await finder.getByRole("option", { name:/^Training\b/ }).waitFor();
   await query.fill("scores");
   await finder.getByRole("option", { name:/Benchmarks/ }).waitFor();
   for (const [action, result] of [
@@ -145,6 +152,19 @@ try {
   assert.equal(await finder.getByRole("button", {name:"Resize window"}).count(), 0, "The command palette is not a window");
   await query.fill("unknown destination");
   await finder.getByText("No matching pages or records").waitFor();
+  const unread = finder.getByText("could not be searched.");
+  assert.equal(await unread.count(), 0, "Every list was read");
+  await finder.getByRole("button", { name:"Close search" }).click();
+  // A list that fails is named, with and without other results. A list the account may not read is not a failure.
+  const lists = [["**/api/data/versions*", 503], ["**/api/studies/catalog*", 503], ["**/api/scenes/files*", 403]];
+  for (const [url, status] of lists) await page.route(url, route => route.fulfill({ status, json:{ error:"Unavailable." } }));
+  await search.click();
+  for (const term of ["unknown destination", "training"]) {
+    await query.fill(term);
+    // The two lists fail one after the other, and the notice names each once it has.
+    await finder.getByText("Datasets and studies could not be searched. Close search and open it again to retry.", { exact:true }).waitFor();
+  }
+  for (const [url] of lists) await page.unroute(url);
   await query.fill("training");
   await finder.getByRole("button", { name:"Close search" }).click();
   await finder.waitFor({ state:"hidden" });
@@ -158,12 +178,39 @@ try {
   const analysis = page.getByRole("tablist", {name:"Archive analysis view"});
   await analysis.waitFor();
   await page.goBack();
-  await page.getByRole("button", {name:"Open analysis"}).waitFor();
+  await page.getByRole("button", {name:"Analysis", exact:true, pressed:false}).waitFor();
   await page.goForward();
   await analysis.waitFor();
-  await page.getByRole("button", {name:"Close analysis"}).click();
+  await page.getByRole("button", {name:/^Runs/}).click();
   await page.waitForURL("**/#runs");
   await analysis.waitFor({state:"hidden"});
+
+  // A record selected by ID is resolved again on each opening. A withdrawn record must
+  // disappear even if its ID is still present in this account's browser preferences.
+  const machineList = "**/api/compute/state?part=machines";
+  const snapshot = await (await context.request.get(base + "/api/compute/state?part=machines")).json();
+  assert.ok(snapshot.machines[0]?.hardware, "The fixture needs a complete machine record");
+  let machines = [{...snapshot.machines[0], id:"search-fixture", name:"Test bench 31"}];
+  await page.route(machineList, route => route.fulfill({json:{...snapshot, machines}}));
+  await search.click();
+  await query.fill("search-fixture");
+  await finder.getByRole("option", {name:/Test bench 31.*Machine/}).click();
+  await page.waitForURL("**/?machine=search-fixture#compute");
+  await page.getByRole("heading", {level:1, name:"Test bench 31", exact:true}).waitFor();
+  await page.goBack();
+  await page.waitForURL("**/#runs");
+  await search.click();
+  await finder.getByRole("option", {name:/Test bench 31.*Recent/}).waitFor();
+  await query.press("Escape");
+  machines = [];
+  const fresh = page.waitForResponse(machineList);
+  await search.click();
+  await fresh;
+  await query.fill("search-fixture");
+  await finder.getByText("Searching records…").waitFor({state:"hidden"});
+  assert.equal(await finder.getByText("Test bench 31").count(), 0);
+  await query.press("Escape");
+  await page.unroute(machineList);
 
   // Task words open their deep links, and Back returns to Run history.
   for (const [term, url] of [
@@ -212,7 +259,7 @@ try {
   for (const [group, labels] of [
     ["Simulation", ["Simulation", "Scene editor", "Run history"]],
     // Annotation and Augmentation are tabs of a dataset version, not sidebar pages.
-    ["Data", ["Datasets"]],
+    ["Data & training", ["Datasets"]],
     ["Evaluation", ["Benchmarks", "Checkpoints", "Compare checkpoints"]],
   ]) {
     const section = nav.getByRole("group", {name:group, exact:true});
@@ -264,22 +311,23 @@ try {
   await page.locator(".phone-bar .page-search").waitFor();
   assert.equal(await phoneMenu.getAttribute("aria-expanded"), "false");
   await phoneMenu.click();
-  // The phone menu marks the current page. The Sections bar marks Simulation as the location while the
-  // Scene editor is open and as the page on Simulation itself, without a reload.
+  // The menu marks the current page and switches to Simulation without a reload.
   const mobileEditor = menu.getByRole("link", {name:"Scene editor", exact:true});
   await mobileEditor.click();
   await menu.waitFor({state:"hidden"});
   await page.waitForURL(editorURL);
   await editorTitle.waitFor();
-  const simulation = page.getByRole("navigation", {name:"Sections"}).getByRole("link", {name:"Simulation", exact:true});
-  assert.equal(await simulation.getAttribute("aria-current"), "location");
+  const bar = page.getByRole("navigation", {name:"Shortcuts"});
+  await bar.getByRole("button", {name:/^Research assistant/}).waitFor();
+  assert.deepEqual(await bar.locator("a,button").allTextContents(), ["Home", "Jobs", "Assistant", "Status", "Menu"]);
+  assert.ok(await bar.locator("a,button").evaluateAll(items => items.every(item => item.offsetWidth >= 44 && item.offsetHeight >= 44)));
   await phoneMenu.click();
   assert.equal(await mobileEditor.getAttribute("aria-current"), "page");
-  await menu.getByRole("button", {name:"Close menu"}).click();
-  await simulation.click();
+  await menu.getByRole("link", {name:"Simulation", exact:true}).click();
   await page.waitForURL("**/#simulation");
   await main.getByRole("heading", {name:"Simulation", level:1, exact:true}).waitFor();
-  assert.equal(await simulation.getAttribute("aria-current"), "page");
+  await bar.getByRole("link", {name:"Status", exact:true}).click();
+  await page.waitForURL("**/?view=status#hardware");
   assert.equal(await page.evaluate(() => performance.timeOrigin), searchOrigin);
   // The account destinations end the phone menu with Sign out last, and Settings opens from there.
   await phoneMenu.click();

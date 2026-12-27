@@ -2,10 +2,11 @@
 import hashlib
 import json
 
+from dozo.data import joint_control
 from dozo.data.integrity import IntegrityError
 from dozo.data.native import open_native, regular
 from dozo.core.research_config import research_config
-from dozo.simulation.protocols import digest
+from dozo.core.records import digest_json as digest
 
 
 ARTIFACTS = {
@@ -61,6 +62,10 @@ def seal(report, folder):
             raise IntegrityError("The recorded outcome differs from the finalized simulation result.")
     receipt = {key: report.get(key) for key in CONDITIONS}
     receipt.update(schema="dozo.simulation.recording.v1", artifacts=outputs)
+    # One digest over the files that the joint-control data channel reads. Older receipts lack it.
+    native = joint_control.records_digest(folder)
+    if native is not None:
+        receipt["native_records"] = native
     report.update(recording=receipt, recording_sha256=digest(receipt))
 
 

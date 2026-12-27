@@ -21,7 +21,7 @@
   margin: 0;
   padding: 16px 20px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .arp-none a {
   text-decoration: underline;
@@ -34,7 +34,7 @@
   color: var(--muted);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .arp-crumb-here {
   color: var(--text);
@@ -46,7 +46,7 @@
   padding: 22px 24px 18px;
   display: flex;
   flex-wrap: wrap;
-  gap: 20px;
+  gap: var(--space-5);
   align-items: flex-start;
 }
 .arp-hero-text {
@@ -54,22 +54,22 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .arp-title {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px 12px;
+  gap: var(--space-1) var(--space-3);
 }
 .arp-title h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--fs-20);
   line-height: 28px;
   font-weight: 600;
 }
 .arp-title a {
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow-wrap: anywhere;
 }
 .arp-title a:hover {
@@ -82,17 +82,17 @@
 .arp-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .arp-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .arp-stats {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px 0;
+  gap: var(--space-3) 0;
   padding: 14px 6px;
   border-top: 1px solid var(--rule);
   background: color-mix(in srgb, var(--bg) 30%, transparent);
@@ -100,7 +100,7 @@
 .arp-stat {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
   padding: 0 18px;
   border-left: 1px solid var(--rule);
   flex: 1 1 200px;
@@ -112,10 +112,10 @@
 .arp-stat-v {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .arp-stat-v > .mono:first-child {
-  font-size: 20px;
+  font-size: var(--fs-20);
   line-height: 28px;
 }
 .arp-stat-v .accent {
@@ -125,21 +125,21 @@
   color: var(--warn);
 }
 .arp-stat-d {
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 
 /* Cards: two columns that collapse below 440 px each, a heading row, and a --rule-soft footer. */
 .arp-two {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
-  gap: 12px;
+  gap: var(--space-3);
   align-items: start;
 }
 .arp-card {
   padding: 16px 20px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-2);
   min-width: 0;
 }
 .arp-table-card {
@@ -149,14 +149,14 @@
 .arp-head {
   display: flex;
   align-items: baseline;
-  gap: 6px 12px;
+  gap: var(--space-1) var(--space-3);
   flex-wrap: wrap;
 }
 .arp-head.pad {
   padding: 14px 20px;
 }
 .arp-head .h2 {
-  font-size: 16px;
+  font-size: var(--fs-16);
   line-height: 24px;
 }
 .arp-foot {
@@ -170,30 +170,30 @@
 .arp-kv {
   display: grid;
   grid-template-columns: 140px minmax(0, 1fr) auto;
-  gap: 12px;
+  gap: var(--space-3);
   align-items: baseline;
   padding: 8px 0;
   border-top: 1px solid var(--rule-soft);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
-.arp-kv > .label {
-  font-size: 13px;
+.arp-kv > .arp-key {
+  font-size: var(--fs-13);
 }
 .arp-kv-v {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 8px;
+  gap: var(--space-1) var(--space-2);
   min-width: 0;
 }
 .arp-ckpts {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
   min-width: 0;
 }
 .arp-ckpts a {
-  font-size: 12px;
+  font-size: var(--fs-12);
   overflow-wrap: anywhere;
 }
 .arp-ckpts a:hover {
@@ -203,18 +203,18 @@
 /* Hardware fit: one group per reference budget, each mode a row with its name and requirement, the memory bar and
    the fit chip aligned to the end. */
 .arp-hw {
-  gap: 14px;
+  gap: var(--space-3);
 }
 .arp-hw-group {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .arp-hw-name {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
+  gap: var(--space-1) var(--space-2);
   color: var(--muted);
 }
 .arp-hw-name b {
@@ -224,7 +224,7 @@
 .arp-hw-row {
   display: grid;
   grid-template-columns: 170px minmax(80px, 1fr) 96px;
-  gap: 12px;
+  gap: var(--space-3);
   align-items: center;
 }
 .arp-hw-row > .ar-chip {
@@ -233,10 +233,10 @@
 .arp-hw-k {
   display: flex;
   flex-direction: column;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
-.arp-hw-k .label {
-  font-size: 11px;
+.arp-hw-k .arp-provenance {
+  font-size: var(--fs-11);
 }
 
 /* Results table and dot plot: a grid row per suite (suite, source, value, then tracks) with the average row
@@ -249,12 +249,12 @@
 .arp-res-row {
   display: grid;
   grid-template-columns: minmax(110px, 0.8fr) minmax(180px, 1.5fr) 80px minmax(150px, 1fr) minmax(150px, 1fr) minmax(150px, 1fr);
-  gap: 12px;
+  gap: var(--space-3);
   align-items: center;
   padding: 8px 20px;
   min-height: 54px;
   border-top: 1px solid var(--rule-soft);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .arp-res-row > * {
   min-width: 0;
@@ -270,7 +270,7 @@
   font-weight: 600;
 }
 .arp-res-row.axis {
-  min-height: 24px;
+  min-height: var(--target-min);
   border-top: 0;
   padding-top: 0;
 }
@@ -278,13 +278,13 @@
   display: flex;
   flex-direction: column;
 }
-.arp-suite .label {
-  font-size: 11px;
+.arp-suite .arp-suite-note {
+  font-size: var(--fs-11);
 }
 .arp-axis {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--faint);
 }
 .arp-track {
@@ -309,7 +309,7 @@
   top: 4.5px;
   height: 2px;
   opacity: 0.6;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 .arp-dot {
   position: absolute;
@@ -324,7 +324,7 @@
   position: absolute;
   left: -2px;
   top: -3px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 16px;
   cursor: default;
 }
@@ -333,10 +333,10 @@
   max-width: 100%;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .arp-src > span:last-child {
   overflow: hidden;
@@ -352,11 +352,12 @@ a.arp-src:hover {
 .arp-lab {
   border-top: 1px solid var(--rule);
 }
+.arp-lab > .arp-link { margin-inline: var(--space-4); min-height: 32px; }
 .arp-lab-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
+  gap: var(--space-1) var(--space-3);
   padding: 12px 20px 6px;
   color: var(--accent);
 }
@@ -367,8 +368,8 @@ a.arp-src:hover {
   flex: 1 1 240px;
   color: var(--text);
 }
-.arp-lab-name .label {
-  font-size: 11px;
+.arp-lab-name .arp-checkpoint-id {
+  font-size: var(--fs-11);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -380,18 +381,18 @@ a.arp-src:hover {
 .arp-lab-row {
   display: grid;
   grid-template-columns: minmax(180px, 1.4fr) 76px minmax(110px, 1fr) 90px 90px;
-  gap: 12px;
+  gap: var(--space-3);
   align-items: center;
   padding: 6px 20px 6px 48px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .arp-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   justify-self: end;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .arp-link:hover {
   color: var(--text);
@@ -400,11 +401,11 @@ a.arp-src:hover {
 /* Arena page header: the title and the tool row. */
 .arc-top {
   flex-wrap: wrap;
-  gap: 10px 12px;
+  gap: var(--space-2) var(--space-3);
 }
 .arc-h {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--fs-16);
   font-weight: 600;
 }
 /* Picked models above the comparison: one bordered chip per model, its border in the model's series color (set
@@ -413,16 +414,12 @@ a.arp-src:hover {
   height: 32px;
   padding: 0 2px 0 6px;
   border: 1px solid;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--fs-13);
   font-weight: 500;
-}
-.arc-pick .icon-btn {
-  width: 26px;
-  height: 26px;
 }
 .arc-add {
   min-width: 140px;
@@ -431,12 +428,12 @@ a.arp-src:hover {
 .arc-banner {
   display: flex;
   align-items: flex-start;
-  gap: 10px 14px;
+  gap: var(--space-2) var(--space-3);
   padding: 12px 16px;
-  border-radius: 12px;
+  border-radius: var(--radius-container);
   background: color-mix(in srgb, var(--info) 6%, transparent);
   border: 1px solid color-mix(in srgb, var(--info) 25%, transparent);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .arc-banner > .icon {
   color: var(--info);
@@ -446,7 +443,7 @@ a.arp-src:hover {
 .arc-banner > div {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .arc-banner b {
@@ -456,7 +453,7 @@ a.arp-src:hover {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: var(--space-1) var(--space-2);
   overflow-wrap: anywhere;
 }
 /* One card per compared model with a 3 px stripe in its series color across the top, the name, and its average
@@ -464,7 +461,7 @@ a.arp-src:hover {
    inline). */
 .arc-cards {
   display: grid;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .arc-card {
   position: relative;
@@ -472,7 +469,7 @@ a.arp-src:hover {
   padding: 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
 }
 .arc-stripe {
@@ -483,7 +480,7 @@ a.arp-src:hover {
 .arc-card-head {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .arc-name {
   display: flex;
@@ -492,7 +489,7 @@ a.arp-src:hover {
   min-width: 0;
 }
 .arc-name a {
-  font-size: 16px;
+  font-size: var(--fs-16);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -502,35 +499,32 @@ a.arp-src:hover {
 .arc-nums {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .arc-nums > span {
   display: flex;
   flex-direction: column;
 }
 .arc-big {
-  font-size: 20px;
+  font-size: var(--fs-20);
   line-height: 30px;
 }
 .arc-big.small {
-  font-size: 16px;
-}
-.arc-big .label {
-  font-size: 11px;
+  font-size: var(--fs-16);
 }
 /* Legends: round series dots for the compare plot and square state keys for the source health chart. */
 .arc-legend,
 .arsrc-legend {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 6px 12px;
+  gap: var(--space-1) var(--space-3);
 }
 .arc-legend span,
 .arsrc-legend span,
 .arc-colhead {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .arc-legend i,
 .arc-colhead i {
@@ -541,7 +535,7 @@ a.arp-src:hover {
 .arsrc-legend i {
   width: 8px;
   height: 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 .arsrc-legend b {
   color: var(--text);
@@ -555,7 +549,7 @@ a.arp-src:hover {
 .arc-plot-row {
   display: grid;
   grid-template-columns: 170px minmax(240px, 1fr) 220px;
-  gap: 16px;
+  gap: var(--space-4);
   align-items: center;
   min-height: 46px;
   padding: 6px 0;
@@ -575,13 +569,13 @@ a.arp-src:hover {
   background-size: 16.666% 100%;
 }
 .arc-verdict {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 @container (max-width: 662px) {
   .arc-plot-row {
     grid-template-columns: minmax(0, 1fr);
-    gap: 5px;
+    gap: var(--space-1);
     padding: 10px 0;
     overflow-wrap: anywhere;
   }
@@ -597,7 +591,7 @@ a.arp-src:hover {
 .arc-grid {
   display: grid;
   width: 100%;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .arc-grid > * {
   padding: 9px 12px;
@@ -622,8 +616,8 @@ a.arp-src:hover {
 .arc-rowhead > :first-child {
   color: var(--text);
 }
-.arc-rowhead .label {
-  font-size: 11px;
+.arc-rowhead .arc-description {
+  font-size: var(--fs-11);
 }
 .arc-cell .ar-chip {
   max-width: 100%;
@@ -632,33 +626,28 @@ a.arp-src:hover {
   padding-block: 3px;
   white-space: normal;
   overflow-wrap: anywhere;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
 }
 .arc-cell {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: var(--space-1);
 }
 /* The "Only differences" checkbox above the compare facts grid. */
 .arc-check {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--fs-13);
   color: var(--muted);
   cursor: pointer;
-}
-.arc-check input {
-  accent-color: var(--accent);
-  width: 16px;
-  height: 16px;
 }
 /* "Reading this comparison" notes: one line per note with a colored dot. */
 .arc-notes p {
   margin: 0;
   display: flex;
-  gap: 10px;
+  gap: var(--space-2);
   align-items: baseline;
   color: var(--muted);
 }
@@ -686,12 +675,12 @@ a.arp-src:hover {
   height: 36px;
   padding: 0 4px 0 12px;
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .arsrc-pulling > .icon {
   color: var(--accent);
@@ -706,26 +695,27 @@ a.arp-src:hover {
 }
 .arsrc-count {
   height: 18px;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* Pull panel: a segmented bar with one segment per source (colored by state inline; the source being read
    sweeps with an --accent sheen that reduced motion turns off). */
 .arsrc-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   margin-top: -8px;
 }
 .arsrc-bar {
   display: flex;
-  gap: 3px;
+  gap: var(--space-05);
   height: 10px;
   margin: 0 20px 14px;
 }
 .arsrc-bar span {
   flex: 1 1 0;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
+/* Override the inline progress fill during an indeterminate source read. */
 .arsrc-bar .live {
   background: linear-gradient(90deg, var(--accent-deep), var(--accent), var(--accent-deep)) 0 0 / 200% 100% !important;
   animation: arsrc-sheen 1.4s linear infinite;
@@ -736,7 +726,8 @@ a.arp-src:hover {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .arsrc-bar .live {
+  /* Override the inline progress fill during an indeterminate source read. */
+.arsrc-bar .live {
     animation: none;
   }
 }
@@ -761,7 +752,7 @@ a.arp-src:hover {
 .arsrc-list :is(th, td):first-child {
   position: sticky;
   left: 0;
-  z-index: 1;
+  z-index: var(--z-raised);
   background: var(--surface);
   width: min(40vw, 26%);
 }
@@ -790,7 +781,7 @@ a.arp-src:hover {
 .arsrc-source {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
 }
 .arsrc-title {
@@ -803,8 +794,8 @@ a.arp-src:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.arsrc-title .label {
-  font-size: 11px;
+.arsrc-title .arsrc-host {
+  font-size: var(--fs-11);
   white-space: nowrap;
 }
 .arsrc-title a:hover {
@@ -832,7 +823,7 @@ a.arp-src:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   padding: 14px 20px;
   background: linear-gradient(90deg, color-mix(in srgb, var(--warn) 10%, transparent), transparent 60%);
 }
@@ -848,7 +839,7 @@ a.arp-src:hover {
 .arsrc-model {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .arsrc-was {
   color: var(--faint);
@@ -862,12 +853,12 @@ a.arp-src:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   padding: 12px 20px;
   border-top: 1px solid var(--rule);
   background: color-mix(in srgb, var(--surface-raised) 50%, transparent);
 }
-.arsrc-foot > .label {
+.arsrc-foot > .arsrc-note {
   flex: 1 1 240px;
 }
 /* Source health history: one stacked column per recorded pull (heights set inline per state), with the pull times
@@ -876,7 +867,7 @@ a.arp-src:hover {
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
-  gap: 8px;
+  gap: var(--space-2);
   align-items: end;
   height: 96px;
   max-width: 720px;
@@ -885,8 +876,8 @@ a.arp-src:hover {
   height: auto;
   text-align: center;
 }
-.arsrc-health.labels .label {
-  font-size: 11px;
+.arsrc-health.labels .arsrc-time {
+  font-size: var(--fs-11);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -895,17 +886,17 @@ a.arp-src:hover {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  gap: 2px;
+  gap: var(--space-05);
   height: 100%;
 }
 .arsrc-col span {
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   min-height: 2px;
 }
 
 /* Phone: tighter hero and cards, stats at 140 px, key-value and hardware rows on two lines (the label or memory bar
    on its own line) and the compare figures stacked. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .arp-hero-top {
     padding: 16px;
   }
@@ -916,7 +907,7 @@ a.arp-src:hover {
   .arp-kv {
     grid-template-columns: minmax(0, 1fr) auto;
   }
-  .arp-kv > .label {
+  .arp-kv > .arp-key {
     grid-column: 1 / -1;
   }
   .arp-hw-row {
@@ -943,9 +934,9 @@ a.arp-src:hover {
 /* A score's citation on the model page with an expandable <details> of the recorded fields, in the muted text color
    so the fields read as supporting detail under the score. */
 .ar-citation { min-width: 0; }
-.ar-citation details { margin-top: 4px; font-size: 11px; color: var(--muted); }
+.ar-citation details { margin-top: 4px; font-size: var(--fs-11); color: var(--muted); }
 .ar-citation summary { cursor: pointer; }
-.ar-citation dl { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.ar-citation dl { display: grid; gap: var(--space-05); overflow-wrap: anywhere; }
 .ar-citation dd { margin: 0 0 5px; color: var(--text); }
 
 /* One model's point on the compare track: a 22 px hit target centered on the value, drawn as an 11 px ring in the

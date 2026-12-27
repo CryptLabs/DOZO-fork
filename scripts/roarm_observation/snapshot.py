@@ -32,7 +32,7 @@ except FileNotFoundError:
     lease = None  # Previous releases publish the cloud continuously.
 if lease is not None:
     fcntl.flock(lease, fcntl.LOCK_SH)
-for attempt in range(40):
+for _ in range(40):
     try:
         before = versions()
         data = {name: (root / name).read_bytes() for name in names}

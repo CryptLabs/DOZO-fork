@@ -161,7 +161,7 @@
     "Use an isolated Linux Python 3.12 environment and a matching CUDA toolkit. Install xr1/assets/requirements.txt from the pinned checkout, including PyTorch 2.8.0, Lightning 2.5.3, DeepSpeed 0.18.9 and Transformers 4.57.1.",
     "Install FlashAttention 2 for the exact Python, CUDA, PyTorch and C++ ABI tuple. The DOZO launcher imports mibot from the pinned xr1 directory.",
     "The official XR1 demo dataset is XiaomiRobotics/xr1_post_train_demo at e47cda40a259eb5b2cff49b0e8d398b9f80848ee. Bind the snapshot root containing json/ and videos/ as the dataset.",
-    "The publisher pins Decord 0.6.0. Its Linux wheel filename declares py3 while its internal WHEEL metadata declares cp36-cp36m. On the 3090, uv pip check reports this tag discrepancy. The CPython 3.12 runtime successfully decoded all three real demo MP4 views with the native JsonDataset."
+    "The publisher pins Decord 0.6.0. Its Linux wheel filename declares py3 while its internal WHEEL metadata declares cp36-cp36m. uv pip check reports this tag discrepancy. The CPython 3.12 runtime successfully decoded all three real demo MP4 views with the native JsonDataset."
   ],
   "runtime_pythonpath": [
     "xr1"

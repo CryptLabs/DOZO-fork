@@ -8,6 +8,7 @@ import time
 import traceback
 from PIL import Image
 
+from dozo.core.records import file_hash
 from dozo.scenes.policy_ipc import await_file, notifications, notify
 from dozo.training import vla_runs
 from dozo.robot_learning.deployment.policy import load_policy
@@ -52,7 +53,7 @@ def _serve(mailbox, checkpoint, expected, instruction, steps, timeout, width, he
                     **reply,
                     inference_ms=latency,
                     pixels_sha256=pixels_sha256,
-                    rgb_sha256=vla_runs.file_digest(frame),
+                    rgb_sha256=file_hash(frame),
                 ),
             )
             notify(mailbox / "replies.ready")
@@ -65,6 +66,10 @@ def _serve(mailbox, checkpoint, expected, instruction, steps, timeout, width, he
         raise
 
 
+def main(argv):
+    folder, checkpoint, expected, instruction, steps, timeout, width, height = argv
+    serve(Path(folder), Path(checkpoint), expected, instruction, int(steps), float(timeout), int(width), int(height))
+
+
 if __name__ == "__main__":
-    folder, checkpoint, expected, instruction, *limits = sys.argv[1:]
-    serve(Path(folder), Path(checkpoint), expected, instruction, *map(int, limits))
+    main(sys.argv[1:])

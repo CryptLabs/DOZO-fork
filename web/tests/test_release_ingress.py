@@ -11,6 +11,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -187,6 +188,18 @@ class HTTPUpgradeTest(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join, 4)
         self.addCleanup(self.server.shutdown)
+
+    def test_a_start_with_an_ending_certificate_warns_in_the_log(self):
+        root = self.server.launch_root
+        now = time.time()
+        # The shipped profile gives 180 days and renews in the last 21 of them.
+        with patch("lab_tls.time.time", return_value=now + 158 * 86400), self.assertNoLogs("lab_tls", "WARNING"):
+            setup_listener(self.server, research_root=root)
+        for days, state in ((160, "ends on"), (181, "ended on")):
+            with patch("lab_tls.time.time", return_value=now + days * 86400), self.assertLogs("lab_tls", "WARNING") as log:
+                self.assertEqual(setup_listener(self.server, research_root=root), "https")
+            self.assertIn(state, log.output[0])
+            self.assertIn("Deploy", log.output[0])
 
     def request(self, method, target, *, tls=False, headers=None, body=None):
         connection = (http.client.HTTPSConnection(self.host, self.port, timeout=3, context=self.tls)

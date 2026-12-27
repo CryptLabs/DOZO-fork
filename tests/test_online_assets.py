@@ -131,5 +131,6 @@ class OnlineAssetsTests(unittest.TestCase):
         self.assertFalse(registered['installed'])
         with patch.object(self.store, 'install', return_value={'installed':True}) as install:
             self.assertEqual(download_selection(self.store, self.pin, self.store.revision()), {'installed':True})
-            install.assert_called_once_with(registered['asset_id'])
+            install.assert_called_once()
+            self.assertEqual(install.call_args.args, (registered['asset_id'],))
         self.assertEqual(len(self.store._registered()), 1)

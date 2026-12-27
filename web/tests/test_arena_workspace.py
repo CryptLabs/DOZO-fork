@@ -137,6 +137,10 @@ class ArenaWorkspaceTest(unittest.TestCase):
         for token, workspace in ((viewer, "bench"), (editor, "bench"), (outsider, "other")):
             status, _, body = self.call(self.research, "/api/arena", token=token, headers={"X-Dozo-Workspace": workspace})
             whole = json.loads(body)
+            status, _, body = self.call(self.research, "/api/arena?part=models", token=token,
+                                        headers={"X-Dozo-Workspace": workspace})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(json.loads(body), {"models": [{"id": m["id"], "name": m["name"]} for m in whole["models"]]})
             status, _, body = self.call(self.research, "/api/arena?part=sources", token=token, headers={"X-Dozo-Workspace": workspace})
             self.assertEqual(status, 200, body)
             part = json.loads(body)
@@ -145,6 +149,7 @@ class ArenaWorkspaceTest(unittest.TestCase):
             self.assertEqual(len(whole["imports"]), 1 if workspace == "bench" else 0)
         self.assertEqual(self.call(self.research, "/api/arena?part=matrix", token=viewer, headers={"X-Dozo-Workspace": "bench"})[0], 400)
         self.assertEqual(self.call(self.research, "/api/arena?part=sources")[0], 401)
+        self.assertEqual(self.call(self.research, "/api/arena?part=models")[0], 401)
         self.assertEqual(board["sha256"], hashlib.sha256(raw.encode()).hexdigest())
         link = "/imports/" + board["id"] + "/snapshot/" + board["sha256"]
         status, headers, content = self.request(link, viewer)

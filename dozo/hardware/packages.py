@@ -8,6 +8,7 @@ simulator or the browser viewer would need.
 from functools import lru_cache
 import hashlib
 import json
+import lzma
 import math
 import struct
 import os
@@ -18,13 +19,15 @@ import stat
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from urllib.parse import unquote, urlsplit
 
 from dozo.core.paths import CONFIG_DIR
-from dozo.scenes.assets import blob_hash, relative, locked
+from dozo.core.records import file_hash, relative, locked
 
 
 PACKAGE = re.compile(r"[a-f0-9]{64}\Z")
+RETIRED = re.compile(r"\.expired-[0-9a-f]{32}\Z")
 VIEWABLE_MESHES = (".stl", ".dae", ".obj", ".gltf", ".glb")
 METADATA = ".dozo-package.json"  # Hidden paths cannot occur in publisher input.
 PLAIN_NAMES = ("LICENSE", "NOTICE", "README")
@@ -68,9 +71,14 @@ def _publish(root, staging, files):
             os.replace(staging / METADATA, target / METADATA)
             for row in listing:
                 destination = target / row["path"]
-                if not destination.is_file() or blob_hash(destination) != row["sha256"]:
+                if not destination.is_file() or file_hash(destination) != row["sha256"]:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(staging / row["path"], destination)
+            # A stopped collector may have hidden the old indexes before committing
+            # its receipt. Only a verified, identical reupload supersedes those backups.
+            for backup in target.glob(".expired-*"):
+                if RETIRED.fullmatch(backup.name) and not backup.is_symlink() and backup.is_dir():
+                    os.replace(backup, staging / backup.name)
             shutil.rmtree(staging)
             os.utime(target)
         else:
@@ -113,7 +121,15 @@ def store_archive(root, stream):
             if name.lower() in seen:
                 raise ValueError(f"The archive repeats a path: {name}.")
             seen.add(name.lower())
-            files.append(_write(staging, name, archive.open(info), info.file_size))
+            try:
+                files.append(_write(staging, name, archive.open(info), info.file_size))
+            except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, RuntimeError, OSError) as error:
+                # RuntimeError covers an encrypted member and a compression method Python cannot read.
+                # A damaged bzip2 stream is an OSError without errno. One with errno is a fault of this disk.
+                if getattr(error, "errno", None) is not None:
+                    raise
+                raise ValueError(f"The archive entry {name} is damaged, encrypted or compressed in an unsupported way. "
+                                 "Create the .zip again without a password.") from None
         if not files:
             raise ValueError("The archive has no model files.")
         return _publish(root, staging, files)
@@ -344,6 +360,38 @@ def _urdf(path, entry, names):
             "meshes": meshes, "textures": textures}, checks
 
 
+def _joint_defaults(root):
+    """Joint attributes per MJCF default class, with those of the enclosing classes. None is the top-level class.
+
+    MuJoCo reads the sections in order and copies a class into the classes nested in it.
+    """
+    classes = {None: {}}
+    for section in root.findall("default"):
+        pending = [(section, None, None)]
+        while pending:
+            element, name, parent = pending.pop()
+            classes[name] = dict(classes[parent])
+            for joint in element.findall("joint"):
+                classes[name].update(joint.attrib)
+            pending.extend((child, child.get("class", ""), name) for child in element.findall("default"))
+    for name in ("main", *(section.get("class") for section in root.findall("default"))):
+        classes[name] = classes[None]
+    return classes
+
+
+def _mjcf_joints(root):
+    """Yield every joint of the bodies in document order, with its attributes or None for an unknown default class."""
+    classes = _joint_defaults(root)
+    pending = [(root, None, None)]
+    while pending:
+        element, parent, inherited = pending.pop()
+        if element.tag == "joint" and parent in ("body", "frame"):
+            defaults = classes.get(element.get("class", inherited))
+            yield element, None if defaults is None else {**defaults, **element.attrib}
+        inherited = element.get("childclass", inherited)
+        pending.extend((child, element.tag, inherited) for child in reversed(element))
+
+
 def _mjcf(path, entry, names):
     root = _xml(path)
     compiler = root.find("compiler")
@@ -352,20 +400,20 @@ def _mjcf(path, entry, names):
     missing, found = [], 0
     checked = set()
     package_root = path.parents[len(PurePosixPath(entry).parts) - 1]
-    elements = []
-    pending = [(root, entry)]
+    pending, included = [(root, entry)], []
     while pending:
         document, document_path = pending.pop()
         if document_path in checked:
             raise ValueError(f"MJCF includes {document_path} more than once.")
         checked.add(document_path)
-        elements.append(document)
         parent = str(PurePosixPath(document_path).parent)
-        for include in document.iter("include"):
+        for owner, include in [(element, child) for element in document.iter() for child in element if child.tag == "include"]:
             reference = include.get("file", "")
             resolved = _resolve(reference, parent, names) or _resolve(reference, base, names)
             if resolved:
-                pending.append((_xml(package_root / resolved), resolved))
+                content = _xml(package_root / resolved)
+                pending.append((content, resolved))
+                included.append((owner, include, content))
             else:
                 missing.append(reference)
         for mesh in document.iter("mesh"):
@@ -376,26 +424,38 @@ def _mjcf(path, entry, names):
                     found += 1
                 else:
                     missing.append(reference)
-    degree = compiler is None or compiler.get("angle", "degree") == "degree"
-    joints = []
-    for document in elements:
-        for joint in document.findall(".//body/joint"):
-            kind = joint.get("type", "hinge")
-            values = (joint.get("range") or "").split()
-            lo, hi = [_number(v) for v in values] if len(values) == 2 else (None, None)
-            unit = "m" if kind == "slide" else "rad" if kind in ("hinge", "ball") else None
-            if degree and unit == "rad":
-                lo = math.radians(lo) if lo is not None else None
-                hi = math.radians(hi) if hi is not None else None
-            joints.append({"name": joint.get("name", ""), "type": kind, "unit": unit, "lower": lo, "upper": hi})
+    # MuJoCo reads an included document in the place of its include element, so its bodies and defaults belong there.
+    # A nested document was found after the one that includes it and is placed first.
+    for owner, include, content in reversed(included):
+        position = list(owner).index(include)
+        owner[position:position + 1] = list(content)
+    degree = next((c.get("angle") for c in reversed(root.findall("compiler")) if c.get("angle")), "degree") == "degree"
+    joints, unresolved = [], []
+    for joint, values in _mjcf_joints(root):
+        name = joint.get("name", "")
+        if values is None:
+            unresolved.append(name)
+            joints.append({"name": name, "type": "unknown", "unit": None, "lower": None, "upper": None})
+            continue
+        kind = values.get("type", "hinge")
+        # A joint with limited="false" has no limits, whatever range it states or inherits.
+        bounds = values.get("range", "").split() if kind != "free" and values.get("limited") != "false" else []
+        lo, hi = [_number(v) for v in bounds] if len(bounds) == 2 else (None, None)
+        unit = "m" if kind == "slide" else "rad" if kind in ("hinge", "ball") else None
+        if degree and unit == "rad":
+            lo = math.radians(lo) if lo is not None else None
+            hi = math.radians(hi) if hi is not None else None
+        joints.append({"name": name, "type": kind, "unit": unit, "lower": lo, "upper": hi})
     checks = [
         _check("parse", "Description parses", not missing, "The description and included documents resolve."
                if not missing else f"Missing dependencies: {', '.join(missing[:4])}."),
         _check("meshes", "Assets resolve", not missing,
                f"All {found} meshes and {len(checked) - 1} included documents resolve." if not missing
                else f"Missing dependencies: {', '.join(missing[:4])}."),
+        _check("defaults", "Joint defaults", not unresolved, "Joint types and limits include their default classes." if not unresolved
+               else f"Unknown default class on {', '.join(unresolved[:4])}. Type, unit and limits are unknown.", review=True),
     ]
-    return {"name": root.get("model", ""), "links": sum(1 for document in elements for _ in document.iter("body")), "joints": joints}, checks
+    return {"name": root.get("model", ""), "links": sum(1 for _ in root.iter("body")), "joints": joints}, checks
 
 
 def _is_mjcf(path):

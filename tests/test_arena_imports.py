@@ -40,6 +40,27 @@ class ImportedLeaderboardTest(unittest.TestCase):
         staged = self.preview()
         return lib.save(self.root, "alpha", {**SPEC, "preview_id": staged["preview_id"]}, "editor", MODELS)
 
+    def test_full_archive_does_not_stop_updates(self):
+        board = self.create()
+        with patch.object(lib, "settings", return_value={**lib.settings(), "snapshot_bytes_per_workspace": len(CSV)}):
+            updated = lib.refresh(self.root, "alpha", {"id": board["id"], "revision": 1}, "editor", MODELS,
+                                  fetch=lambda _: CSV.replace(b"0.86", b"0.95"))
+        self.assertIn("archive_error", updated)
+        self.assertEqual(updated["rows"][0]["value"], .95)
+        self.assertGreater(updated["checked_at"], board["checked_at"])
+        self.assertEqual(lib.boards(self.root, "alpha"), [updated])
+        self.assertEqual(lib.artifact(self.root, "alpha", board["id"], board["sha256"])[0], CSV)
+
+    def test_archive_reclaims_oldest_non_current_snapshot(self):
+        board = self.create()
+        with patch.object(lib, "settings", return_value={**lib.settings(), "snapshot_bytes_per_workspace": 2*len(CSV)}):
+            for revision, value in enumerate((b"0.94", b"0.96"), 1):
+                updated = lib.refresh(self.root, "alpha", {"id": board["id"], "revision": revision}, "editor",
+                                      MODELS, fetch=lambda _: CSV.replace(b"0.86", value))
+                self.assertNotIn("archive_error", updated)
+        with self.assertRaises(KeyError):
+            lib.artifact(self.root, "alpha", board["id"], board["sha256"])
+
     def test_export_limits_apply_before_building_an_oversized_csv(self):
         raw = b"model,score\nFirst,0.8\nSecond,0.9\n"
         with self.assertRaisesRegex(ValueError, "row limit"):
@@ -225,6 +246,12 @@ class ImportedLeaderboardTest(unittest.TestCase):
         # The reader process reports the refusal as an operator message, not as a crashed reader.
         with self.assertRaisesRegex(ValueError, "page outside the document"):
             lib._pdf_worker(raw, "preview", {"page": 3, "bbox": box})
+
+    def test_table_cells_stay_apart(self):
+        from dozo.model_arena.tables import plain_text
+        self.assertEqual(plain_text("<tr><td>84.7</td><td>79.2</td></tr>"), "84.7\t79.2")
+        self.assertEqual(plain_text("<span>Model <b>A</b></span><script>none</script>"), "Model A")
+        self.assertEqual(plain_text(0), 0)
 
     def test_html_paper_tables_keep_captions_spanning_headers_and_missing_values(self):
         page = """<html><body><h2>Results</h2>

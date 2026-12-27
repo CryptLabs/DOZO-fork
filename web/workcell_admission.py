@@ -1,4 +1,4 @@
-"""Apply the 3090 workcell monitoring selection to current reads from the Jetson."""
+"""Apply the research host's workcell monitoring selection to current reads from the Jetson."""
 
 import math
 import time

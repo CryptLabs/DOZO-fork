@@ -56,6 +56,10 @@ def verify(folder):
         len(actions),
         lambda kind, i, d: actual.append(dict(event=kind, turn=i, data=d)),
     )
+    # The time left comes from the clock of the recorded run at every observation.
+    for row in (*rows, *actual):
+        if row["event"] == "observation":
+            row["data"]["public"].pop("remaining_wall_time_s", None)
     if actual != rows:
         raise ValueError(
             "Reconstructed observations, actions or feedback differ from the recorded turns"

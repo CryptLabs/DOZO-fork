@@ -5,8 +5,9 @@
    phone bar, fixed tabs at the bottom and a full-screen All pages menu.
    The 62px bar and 232px sidebar match the boot frame in boot.css, so the first paint does not shift when the
    application mounts. The collapsed sidebar is a 60px icon rail. */
+html { --workspace-height: 62px; --sticky-top: var(--workspace-height); scroll-padding-top: var(--sticky-top); }
+@media (width < 720px) { html { --workspace-height: 0px; } }
 .app {
-  --workspace-height: 62px;
   --sidebar-width: 232px;
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
@@ -38,9 +39,9 @@
   padding: 0 10px 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   color: var(--muted);
-  z-index: 10;
+  z-index: var(--z-sticky);
 }
 /* The wordmark and the collapse button, as tall as the workspace bar so their bottom rules meet in one line. The
    negative inline margin carries the rule to the sidebar's edges past its padding. */
@@ -52,11 +53,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 2px;
-}
-.sidebar-head .icon-btn {
-  width: 28px;
-  height: 28px;
+  gap: var(--space-05);
 }
 /* The wordmark gives way before the collapse button leaves the sidebar. */
 .sidebar-head .brand {
@@ -67,7 +64,7 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   padding: 4px 8px 4px 6px;
   color: var(--text);
   text-decoration: none;
@@ -78,13 +75,13 @@
   min-width: 0;
 }
 .brand b {
-  font-size: 16px;
+  font-size: var(--fs-16);
   line-height: 18px;
   font-weight: 700;
   letter-spacing: 0.04em;
 }
 .brand small {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 15px;
   color: var(--faint);
 }
@@ -108,22 +105,23 @@
 .nav-section {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--space-05);
 }
 /* The group heading is a disclosure. In the icon rail every destination stays available. */
 /* The heading reads label, a hairline to the edge, then the chevron (order: 1 moves the icon after the ::after
    rule). A folded group's heading shows in --text, so a hidden group is easy to find again; AppNav stores folded
    groups in the browser and unfolds the group of the page being opened. */
 .nav-heading {
+  min-height: var(--target-min);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   width: 100%;
   cursor: pointer;
   background: transparent;
   border: 0;
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 16px;
   font-weight: 600;
   letter-spacing: 0.055em;
@@ -144,14 +142,14 @@
    file size them to the window height, and the phone menu makes them 42px. */
 .nav-link {
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   display: flex;
   align-items: center;
   justify-content: flex-start;
   text-align: start;
-  gap: 10px;
+  gap: var(--space-2);
   padding: 0 10px;
-  font-size: 14px;
+  font-size: var(--fs-14);
   color: var(--muted);
   text-decoration: none;
 }
@@ -183,8 +181,8 @@
 .nav-count {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font: 11px/18px var(--mono);
+  gap: var(--space-1);
+  font: var(--fs-11)/18px var(--mono);
   color: var(--muted);
   background: var(--rule);
   border-radius: 999px;
@@ -200,7 +198,7 @@
 .nav-foot {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 /* The chip icon that stands for the hardware card in the icon rail. */
 .device-card .device-shortcut {
@@ -217,7 +215,7 @@
   padding-block: 8px;
   min-height: auto;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .is-collapsed .brand {
   padding-inline: 0;
@@ -267,8 +265,8 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
-  font-size: 12px;
+  gap: var(--space-2);
+  font-size: var(--fs-12);
   line-height: 16px;
   text-align: left;
   color: var(--text);
@@ -282,7 +280,7 @@
 .device-line {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .device-line > span:nth-child(2) {
   flex: 1 1 0;
@@ -316,7 +314,7 @@
 .device-popover {
   position: fixed;
   left: 12px;
-  z-index: 40;
+  z-index: var(--z-popover);
   width: 272px;
   background: var(--popover);
   border: 1px solid var(--stroke);
@@ -327,18 +325,18 @@
 .device-popover h2 {
   margin: 0;
   padding: 8px 10px 6px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 400;
   color: var(--faint);
 }
 .device-popover .device-row {
   height: 36px;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   padding: 0 10px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--fs-13);
 }
 .device-popover .device-row > span:nth-child(2) {
   flex: 1 1 0;
@@ -352,37 +350,39 @@
   height: calc(100dvh - var(--workspace-height));
   overflow: hidden;
 }
-.spatial-head {
+.spatial-app .page-header.compact {
   position: absolute;
   inset: 0 0 auto;
-  z-index: 8;
+  z-index: var(--z-sticky);
   height: var(--bar-height);
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: var(--space-4);
   padding: 0 24px;
   background: var(--bg);
   border-bottom: 1px solid var(--rule);
 }
-.spatial-head h1 {
+.spatial-app .page-header.compact h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--fs-20);
   line-height: 28px;
   font-weight: 600;
 }
+.spatial-app .page-header.compact .page-tools { flex: 1; min-width: 0; flex-wrap: nowrap; }
+.spatial-app .page-header.compact .page-title { flex: none; }
 .spatial-tools {
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
 }
-.spatial-head .view-actions {
+.spatial-app .page-header.compact .view-actions {
   flex: none;
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
 /* A header button whose menu is open, or whose mode is on, keeps the hover fill. */
-.spatial-head .btn[aria-expanded="true"],
-.spatial-head .btn[aria-pressed="true"] {
+.spatial-app .page-header.compact button[aria-expanded="true"],
+.spatial-app .page-header.compact button[aria-pressed="true"] {
   background: var(--popover);
 }
 .spatial-app .flight-deck {
@@ -417,12 +417,12 @@
 .spatial-statusbar .scene-pill.arm-pill { flex: 0 1 auto; min-width: 0; }
 .scene-pill.arm-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Under 1280px the readouts stack in one column. */
-@media (max-width: 1279px) {
+@media (width < 1280px) {
   .spatial-statusbar .scene-readouts { grid-template-columns: minmax(0, 1fr); }
 }
 /* On a phone the spatial page fills the window between a 52px header and the fixed tabs (72px plus the safe area).
    Keyboard hints, button text and the visible title drop out; the title stays for screen readers. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .spatial-statusbar .walk-hint .key-hint {
     display: none;
   }
@@ -435,25 +435,25 @@
     height: auto;
     min-height: 0;
   }
-  .spatial-head {
+  .spatial-app .page-header.compact {
     height: 52px;
-    gap: 8px;
+    gap: var(--space-2);
     padding: 0 16px;
   }
-  .spatial-head h1 {
+  .spatial-app .page-header.compact h1 {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .spatial-head .view-actions {
-    gap: 4px;
+  .spatial-app .page-header.compact .view-actions {
+    gap: var(--space-1);
   }
-  .spatial-head .btn-text {
+  .spatial-app .page-header.compact .btn-text {
     display: none;
   }
-  .spatial-head .panels-trigger {
+  .spatial-app .page-header.compact .panels-trigger {
     width: var(--control-md);
     padding: 0;
   }
@@ -471,7 +471,7 @@
 .phone-tabs {
   display: none;
 }
-@media (max-width: 719px) {
+@media (width < 720px) {
   /* Leave keyboard focus clear of the fixed phone tabs and sticky toolbar. */
   html:has(.phone-tabs) { scroll-padding-block: 65px calc(74px + env(safe-area-inset-bottom)); }
   /* A column instead of the grid: phone bar, page, then the fixed tabs over the bottom. */
@@ -483,15 +483,15 @@
   .app-sidebar {
     display: none;
   }
-  /* The sticky top bar: wordmark, page search, the assistant's slot, notifications and Menu. Its icon buttons are
+  /* The sticky top bar: wordmark, page search and notifications. Its icon buttons are
      44px touch targets. */
   .phone-bar {
     position: sticky;
     top: 0;
-    z-index: 20;
+    z-index: var(--z-sticky);
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--space-2);
     padding: 8px 8px 8px 16px;
     background: var(--bg);
     border-bottom: 1px solid var(--rule);
@@ -499,39 +499,48 @@
   #phone-assistant:empty { display: none; }
   .phone-bar .brand {
     flex: 1 1 0;
-    padding: 0;
+    padding: 10px 0;
   }
   .phone-bar .brand.wordmark { --word: 20px; }
-  .phone-bar :is(.icon-btn, .page-search) > .icon { width: 20px; height: 20px; }
-  .phone-bar .icon-btn {
+  .phone-bar :is(.nav-bell, .page-search) > .icon { width: 20px; height: 20px; }
+  .phone-bar .nav-bell {
     width: 44px;
     height: 44px;
   }
-  /* The section tabs fixed to the bottom, padded by the safe area so they clear the home indicator. Each tab is at
-     least 56px tall; the current page, or the tab whose group holds it (aria-current="location"), shows in --text with
-     an accent icon. */
+  /* The phone shortcuts clear the home indicator and retain full-height touch targets. */
   .phone-tabs {
     position: fixed;
     inset: auto 0 0;
-    z-index: 20;
+    z-index: var(--z-sticky);
     display: flex;
     background: var(--sidebar);
     border-top: 1px solid var(--rule);
     padding: 4px 8px calc(8px + env(safe-area-inset-bottom));
   }
-  .phone-tabs a {
+  #phone-assistant { display: contents; }
+  .phone-status { position: relative; display: flex; }
+  .phone-status i { position: absolute; top: 0; right: -4px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
+  .phone-status i.ok { background: var(--success); }
+  .phone-status i.warn { background: var(--warn); }
+  .phone-status i.unknown { background: var(--faint); }
+  .phone-tabs :is(a, button) {
+    min-width: 44px;
+    background: transparent;
+    border: 0;
+    padding: 0;
     flex: 1 1 0;
     min-height: 56px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    font-size: 11px;
+    gap: var(--space-1);
+    font-size: var(--fs-11);
     font-weight: 500;
     color: var(--faint);
     text-decoration: none;
   }
+  .phone-tabs :is(a, button):focus-visible { outline-offset: -2px; }
   .phone-tabs a[aria-current] {
     color: var(--text);
   }
@@ -556,12 +565,12 @@
     padding: 8px 16px 32px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--space-4);
   }
   .phone-menu nav {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--space-1);
   }
   .phone-menu .nav-foot {
     margin-top: auto;
@@ -575,9 +584,9 @@
     align-items: center;
     justify-content: space-between;
     min-height: 52px;
-    font-size: 16px;
+    font-size: var(--fs-16);
   }
-  .phone-menu-head .icon-btn {
+  .phone-menu-head > button {
     width: 44px;
     height: 44px;
   }
@@ -591,15 +600,15 @@
 
 /* The popover's final size and layer: up to 350px wide, above its scrim (95) and below the toasts (110). Rows grow
    to 44px with the state badge beside a name and its last report time. */
-.device-popover { width: min(350px, calc(100vw - 32px)); max-height: calc(100dvh - 100px); overflow-y: auto; z-index: 96; }
-.device-scrim { z-index: 95; }
+.device-popover { width: min(350px, calc(100vw - 32px)); max-height: calc(100dvh - 100px); overflow-y: auto; z-index: var(--z-popover); }
+.device-scrim { z-index: var(--z-popover); }
 .device-popover header { display: flex; align-items: center; justify-content: space-between; }
 .device-popover .device-row { height: auto; padding-block: 5px; }
 .device-popover .device-row > div { flex: 1; min-width: 0; }
 .device-popover .device-row b { font-weight: 500; }
-.device-popover .device-row small { display: block; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.device-popover .device-row small { display: block; color: var(--faint); font-size: var(--fs-11); font-variant-numeric: tabular-nums; }
 .device-actions { display: flex; flex-direction: column; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--rule); }
-.device-actions :is(button, a) { display: flex; align-items: center; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; text-decoration: none; cursor: pointer; }
+.device-actions :is(button, a) { display: flex; align-items: center; height: 36px; padding: 0 10px; border: 0; border-radius: var(--radius-element); background: none; color: var(--text); font: inherit; font-size: var(--fs-13); text-align: left; text-decoration: none; cursor: pointer; }
 .device-actions :is(button, a):hover, .device-actions :is(button, a):focus-visible { background: var(--rule-soft); }
 .device-popover .device-row { min-height: 44px; }
 .device-popover .device-row .badge { flex: none; }
@@ -608,13 +617,13 @@ a.device-card { text-decoration: none; }
 /* A device's state history (ui/DeviceHistory.tsx): one row per transition, with a warn-colored row for each stretch
    without observations. */
 .device-events { list-style:none; margin:0; padding:0; }
-.device-events li { display:flex; gap:10px; padding:10px 0; border-bottom:1px solid var(--stroke); }
-.device-events time, .device-events small { display:block; color:var(--faint); font-size:12px; }
+.device-events li { display:flex; gap:var(--space-2); padding:10px 0; border-bottom:1px solid var(--stroke); }
+.device-events time, .device-events small { display:block; color:var(--faint); font-size:var(--fs-12); }
 .device-events .device-gap { color: var(--warn); }
 /* The signed-in user's name on the phone menu's Sign out row. */
 .nav-user {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -624,10 +633,13 @@ a.device-card { text-decoration: none; }
    hovered and is capped at 280px or a quarter of the window, so a long workspace name cannot push the tools away.
    Without a switcher the tools take the whole bar and search sits at its left. */
 .workspace-bar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-floating);
   grid-area: 1 / 2;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 0 32px;
   background: var(--sidebar);
   border-bottom: 1px solid var(--rule);
@@ -636,10 +648,10 @@ a.device-card { text-decoration: none; }
 .nav-workspace, .workspace-tools {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   min-width: 0;
 }
-.nav-workspace { color: var(--text); gap: 4px; }
+.nav-workspace { color: var(--text); gap: var(--space-1); }
 .workspace-bar .nav-workspace { max-width: min(25vw, 280px); }
 .nav-workspace-pick { display: grid; min-width: 0; }
 .nav-workspace .dozo-select { max-width: 100%; width: 100%; height: 34px; color: var(--text); }
@@ -660,7 +672,7 @@ a.device-card { text-decoration: none; }
   border: 1px solid var(--stroke);
   color: var(--text);
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-decoration: none;
 }
 .workspace-account:hover { border-color: var(--muted); }
@@ -668,10 +680,10 @@ a.device-card { text-decoration: none; }
    when it is present, and the empty slot takes no space. */
 #desktop-assistant:not(:empty) { padding-left: 8px; border-left: 1px solid var(--rule); }
 #desktop-assistant:empty { display: none; }
-@media (max-width: 1200px) {
+@media (width < 1280px) {
   .workspace-bar { padding-inline: 20px; }
 }
-@media (max-width: 719px) {
+@media (width < 720px) {
   .workspace-bar { display: none; }
   .phone-menu .nav-workspace-pick { flex: 1; }
 }
@@ -679,10 +691,10 @@ a.device-card { text-decoration: none; }
 /* The account's notifications, with the unread count. */
 /* The count is an accent pill on the bell's top-right corner, capped at "99+" by AppNav; the bell's aria-label
    carries the number, so the pill is aria-hidden. */
-.sidebar-actions { display: flex; align-items: center; gap: 2px; }
+.sidebar-actions { display: flex; align-items: center; gap: var(--space-05); }
 .is-collapsed .sidebar-actions { flex-direction: column; }
 .nav-bell { position: relative; }
-.nav-bell.icon-btn { display: inline-grid; place-items: center; }
+a.nav-bell { display: inline-grid; place-items: center; }
 .nav-bell[aria-current="page"] { color: var(--accent); background: var(--surface-raised); }
 .nav-bell i {
   position: absolute;
@@ -694,7 +706,7 @@ a.device-card { text-decoration: none; }
   border-radius: 999px;
   background: var(--accent);
   color: var(--on-primary);
-  font: 600 11px/16px var(--mono);
+  font: 600 var(--fs-11)/16px var(--mono);
   font-style: normal;
   text-align: center;
 }
@@ -704,11 +716,11 @@ a.device-card { text-decoration: none; }
 /* On a desktop the sidebar footer is one row: the device status. The account destinations live in the avatar's menu. */
 /* The card loses its box and shows only the least healthy state as a dot with "Hardware"; the full lines stay in its
    accessible name and in the popover. */
-@media (min-width: 720px) {
+@media (width >= 720px) {
   .app-sidebar .nav-foot { flex-direction: row; align-items: center; gap: 0; padding-top: 8px; border-top: 1px solid var(--rule); }
   .app-sidebar:not(.is-collapsed) .nav-foot > .device-card { flex: 1 1 0; min-width: 0; border: 0; background: none; padding: 0 2px; }
   .app-sidebar:not(.is-collapsed) .device-card .device-line { display: none; }
-  .app-sidebar:not(.is-collapsed) .device-summary { display: flex; align-items: center; gap: 6px; height: 30px; font: 12px var(--mono); color: var(--muted); }
+  .app-sidebar:not(.is-collapsed) .device-summary { display: flex; align-items: center; gap: var(--space-1); height: 30px; font-size: var(--fs-12); color: var(--muted); }
   .device-summary > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .device-summary i { width: 7px; height: 7px; border-radius: 999px; flex: none; background: var(--danger); }
   .device-summary i.ok { background: var(--success); }
@@ -719,21 +731,21 @@ a.device-card { text-decoration: none; }
 /* Size navigation rows to the window, retaining scroll for short windows and zoom. */
 /* A row is 4.25% of the window height less 11px, between 24px and 33px: 24px up to about 825px tall, the full 33px from
    about 1035px. Shorter windows also tighten the headings. */
-@media (min-width: 720px) {
-  .app-sidebar { gap: 6px; }
+@media (width >= 720px) {
+  .app-sidebar { gap: var(--space-1); }
   .app-sidebar .nav-section { gap: 0; }
   .app-sidebar .nav-heading { padding: 4px 10px 1px; }
-  .app-sidebar .nav-scroll .nav-link { height: clamp(24px, calc(4.25dvh - 11px), 33px); }
+  .app-sidebar .nav-scroll .nav-link { height: clamp(var(--target-min), calc(4.25dvh - 11px), 33px); }
 }
-@media (min-width: 720px) and (max-height: 829px) and (pointer: fine) {
+@media (width >= 720px) and (max-height: 829px) and (pointer: fine) {
   .app-sidebar .nav-heading { padding-block: 1px 0; }
 }
 /* A tablet-sized touch screen keeps the desktop layout but gives every sidebar and bar control at least 40px of
    height; the footer card shrinks to its icon with the status dot on its corner. */
-@media (min-width: 720px) and (pointer: coarse) {
+@media (width >= 720px) and (pointer: coarse) {
   .app-sidebar:not(.is-collapsed) .sidebar-head .brand { padding-inline: 4px 0; }
   .app-sidebar .nav-heading, .app-sidebar .nav-scroll .nav-link { min-height: 40px; }
-  .sidebar-head .icon-btn, .workspace-account, .workspace-tools :is(.page-search, .nav-bell) { min-width: 36px; min-height: 40px; }
+  .sidebar-actions > button, .workspace-account, .workspace-tools :is(.page-search, .nav-bell) { min-width: 36px; min-height: 40px; }
   .app-sidebar:not(.is-collapsed) .nav-foot { margin-inline: -4px; }
   .app-sidebar:not(.is-collapsed) .nav-foot > .device-card { position: relative; min-height: 40px; align-items: center; }
   .app-sidebar:not(.is-collapsed) .device-shortcut { display: block; }
@@ -747,14 +759,14 @@ a.device-card { text-decoration: none; }
   position: fixed;
   top: 8px;
   left: 8px;
-  z-index: 200;
+  z-index: var(--z-skip);
   padding: 8px 14px;
   border-radius: var(--radius-element);
   background: var(--surface-raised);
   border: 1px solid var(--accent);
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   translate: 0 calc(-100% - 16px);
 }
 .skip-link:focus { translate: 0; }
@@ -771,7 +783,7 @@ a.device-card { text-decoration: none; }
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  z-index: 90;
+  z-index: var(--z-popover);
   width: 240px;
   padding: 6px;
   display: flex;
@@ -782,13 +794,13 @@ a.device-card { text-decoration: none; }
   box-shadow: var(--shadow-pop);
 }
 .user-menu-head { display: flex; flex-direction: column; padding: 6px 10px 8px; min-width: 0; }
-.user-menu-head b { color: var(--text); font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+.user-menu-head b { color: var(--text); font-size: var(--fs-13); overflow: hidden; text-overflow: ellipsis; }
 .user-menu-head small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .user-menu :is(a, button) {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  gap: 10px;
+  gap: var(--space-2);
   height: 34px;
   padding: 0 10px;
   border: 0;
@@ -796,7 +808,7 @@ a.device-card { text-decoration: none; }
   background: none;
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-13);
   text-align: left;
   text-decoration: none;
   cursor: pointer;
@@ -808,13 +820,13 @@ a.device-card { text-decoration: none; }
 
 /* The keyboard shortcuts dialog. */
 /* Each shortcut is a row of keys (a fixed 9.5rem column, 7.5rem on a phone) beside what it does. */
-.shortcut-groups { display: grid; gap: 16px; }
+.shortcut-groups { display: grid; gap: var(--space-4); }
 .shortcut-groups h3 { margin: 0 0 6px; }
-.shortcut-groups dl { margin: 0; display: grid; gap: 4px; }
-.shortcut-groups dl > div { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 12px; align-items: center; }
-.shortcut-groups dt { display: flex; flex-wrap: wrap; gap: 4px; }
+.shortcut-groups dl { margin: 0; display: grid; gap: var(--space-1); }
+.shortcut-groups dl > div { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: var(--space-3); align-items: center; }
+.shortcut-groups dt { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .shortcut-groups dd { margin: 0; color: var(--text); }
-@media (max-width: 719px) { .shortcut-groups dl > div { grid-template-columns: 7.5rem minmax(0, 1fr); } }
+@media (width < 720px) { .shortcut-groups dl > div { grid-template-columns: 7.5rem minmax(0, 1fr); } }
 /* The skip link only slides when motion is welcome; otherwise it appears in place. */
 @media (prefers-reduced-motion: no-preference) {
   .skip-link { transition: translate var(--dur-fast) var(--ease); }

@@ -3,15 +3,17 @@
    --series-1 (Primary) and --series-2 (Compare) inline, status text takes --success/--warn/--danger. */
 /* Page rhythm: the Training reader spaces its sections 28 px apart; Manage runs and the Metrics address are denser. */
 .page.training {
-  gap: 28px;
+  gap: calc(var(--space-6) + var(--space-1));
 }
-.page.training.view-metrics,
+.page.training.view-metrics {
+  gap: var(--space-5);
+}
 .page.training.view-runs {
-  gap: 20px;
+  gap: var(--space-3);
 }
 /* The header row wraps title, About link, counters and tools; the wide column gap keeps the counters off the title. */
 .tr-header {
-  gap: 12px 28px;
+  gap: var(--space-3) calc(var(--space-6) + var(--space-1));
 }
 /* The About link sits beside the title, centered on its line. The title keeps its natural width instead of the
    shared .page-title basis, and the small button drops by half the difference between the title line box
@@ -19,15 +21,15 @@
 .tr-header > .page-title {
   flex: 0 1 auto;
 }
-.tr-header > a.btn.sm {
+.tr-header > .tr-about-link {
   margin-top: calc((var(--title-line) - var(--control-sm)) / 2);
 }
 /* Registry totals: each counter stacks an 11 px uppercase caption over its value, right-aligned. */
 .tr-counters {
   margin: 0;
   display: flex;
-  gap: 24px;
-  font-size: 13px;
+  gap: var(--space-6);
+  font-size: var(--fs-13);
 }
 .tr-counters > div {
   display: flex;
@@ -35,7 +37,7 @@
   align-items: flex-end;
 }
 .tr-counters dt {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 14px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -74,7 +76,7 @@
 /* Manage runs and the Metrics address carry page tools in the header, so its columns sit closer. */
 .view-metrics .tr-header,
 .view-runs .tr-header {
-  gap: 12px 20px;
+  gap: var(--space-3) var(--space-5);
 }
 /* Notices: recent run updates as full-width row buttons divided by --rule-soft hairlines. The time keeps a fixed
    132 px column so the texts align; on a narrow card the text wraps below it. */
@@ -84,12 +86,12 @@
 .tr-notices > header {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--space-2);
   padding-bottom: 8px;
 }
 .tr-notices h2 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--fs-14);
   font-weight: 600;
 }
 .tr-more {
@@ -113,7 +115,7 @@
   width: 100%;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 20px;
+  gap: var(--space-1) var(--space-5);
   padding: 10px 0;
   text-align: left;
   color: var(--text);
@@ -124,7 +126,7 @@
 }
 .tr-notices time {
   flex: 0 0 132px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--faint);
 }
 .tr-notice-text {
@@ -137,7 +139,7 @@
 .tr-runs {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .tr-run {
   overflow: hidden;
@@ -146,7 +148,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: var(--space-2) var(--space-4);
   padding: 16px 20px;
 }
 .tr-role {
@@ -162,7 +164,7 @@
   margin-right: -6px;
 }
 .tr-step {
-  font-size: 14px;
+  font-size: var(--fs-14);
   font-weight: 500;
   padding-left: 12px;
   white-space: nowrap;
@@ -175,18 +177,18 @@
   display: flex;
   flex-direction: column;
   padding-left: 12px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
-.tr-time .label {
-  font-size: 11px;
+.tr-time .tr-stamp {
+  font-size: var(--fs-11);
   line-height: 14px;
 }
 /* Training data and initialization chips: one line each, truncated with an ellipsis at 260 px. */
 .tr-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: var(--space-1);
+  font-size: var(--fs-12);
   color: var(--muted);
   white-space: nowrap;
   max-width: 260px;
@@ -196,7 +198,7 @@
 .tr-details {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   font-weight: 500;
 }
 /* Fixed-width columns, so the Primary and Compare cards line up and a last tile never fills a row. */
@@ -213,10 +215,10 @@
   padding: 14px 20px 16px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1);
   min-width: 0;
 }
-.tr-tiles .label {
+.tr-tiles .tr-metric-name {
   color: var(--muted);
   text-wrap: balance;
   overflow-wrap: anywhere;
@@ -233,16 +235,16 @@
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  column-gap: 6px;
+  column-gap: var(--space-1);
   overflow-wrap: anywhere;
 }
 /* Delta and unit are 12 px beside the 20 px value. The unit reads as words, so it takes the text face, not mono. */
 .tr-delta {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .tr-unit {
   font-family: var(--sans);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--faint);
 }
 
@@ -251,12 +253,12 @@
   padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-4);
 }
 .tr-skeleton-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 12px;
+  gap: var(--space-3);
 }
 
 /* About: a 760 px reading measure with the 20 px and 16 px headings of the type scale. */
@@ -265,17 +267,17 @@
   padding: 24px 28px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--space-5);
 }
 .tr-about h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: var(--fs-20);
   line-height: 28px;
   font-weight: 600;
 }
 .tr-about h3 {
   margin: 0 0 6px;
-  font-size: 16px;
+  font-size: var(--fs-16);
   line-height: 22px;
   font-weight: 600;
 }
@@ -290,42 +292,42 @@
   color: var(--text);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 /* Medium windows: the counters move closer so they stay on the title row longer. */
-@media (max-width: 1100px) {
+@media (width < 1280px) {
   .tr-counters {
-    gap: 16px;
+    gap: var(--space-4);
   }
 }
 /* Phone: tighter gaps, the first two counters hidden, the main action across the row, the role caption on its own line,
    pickers filling the row, one notice until Show all, and two tile columns. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .page.training {
-    gap: 16px;
+    gap: var(--space-4);
   }
   .tr-header {
-    gap: 8px 16px;
+    gap: var(--space-2) var(--space-4);
   }
   .tr-header > .spacer {
     display: none;
   }
   .tr-counters {
     margin-left: auto;
-    gap: 12px;
+    gap: var(--space-3);
   }
   .tr-counters > div:nth-child(-n + 2) {
     display: none;
   }
-  .tr-header > .btn.primary,
-  .view-runs .tr-header .page-tools > .btn.primary {
+  .tr-header > .tr-launch,
+  .view-runs .tr-header .page-tools > .tr-launch {
     margin-left: auto;
     flex: 1 1 164px;
   }
   .tr-run-head {
     padding: 14px 16px;
-    gap: 8px 10px;
+    gap: var(--space-2);
   }
   .tr-role {
     flex-basis: 100%;
@@ -351,7 +353,7 @@
     padding: 12px 16px;
   }
   .tr-tiles .stat-value {
-    font-size: 20px;
+    font-size: var(--fs-20);
   }
   .tr-notices {
     padding: 12px 16px 4px;

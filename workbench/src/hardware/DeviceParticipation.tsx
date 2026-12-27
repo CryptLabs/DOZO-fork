@@ -1,7 +1,8 @@
+import { writeJson } from "../write";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAuth, useWorkcellAccess } from "../auth";
-import { readJson } from "../access/api";
 import { usePoll } from "../data";
+import { useCadence } from "../polling";
 import { site } from "../site";
 
 export const participationPath = "/api/workcell/admission";
@@ -35,17 +36,13 @@ type Admission = {scope:"workcell"; revision:number; devices:DeviceSelection; in
 const emptyInstances:HardwareInstance[] = [];
 type Readings = {revision:number; instances:InstanceReading[]};
 const ReadingsContext = createContext<ReturnType<typeof usePoll<Readings>> | null>(null);
-const SubscriptionContext = createContext<(delta:number) => void>(() => {});
+const SubscriptionContext = createContext<(interval: number) => () => void>(() => () => {});
 
 /** Active screens share one subscription, even with the device settings open over the spatial map. */
-export function useInstanceReadings(active:boolean) {
+export function useInstanceReadings(active:boolean, interval = site.ui.telemetry_poll_ms) {
   const subscribe = useContext(SubscriptionContext);
   const readings = useContext(ReadingsContext);
-  useEffect(() => {
-    if (!active) return;
-    subscribe(1);
-    return () => subscribe(-1);
-  }, [active, subscribe]);
+  useEffect(() => active ? subscribe(interval) : undefined, [active, subscribe, interval]);
   if (!readings) throw Error("Hardware readings require the signed-in workbench.");
   return readings;
 }
@@ -83,11 +80,10 @@ export function DeviceParticipationProvider({children}: {children:ReactNode}) {
   const devices = snapshot?.devices ?? null;
   const revision = snapshot?.revision ?? null;
   const instances = snapshot?.instances ?? emptyInstances;
-  const [readers, setReaders] = useState(0);
-  const subscribe = useCallback((delta:number) => setReaders(count => count + delta), []);
+  const [interval, subscribe] = useCadence();
   const observing = instances.some(instance => devices?.workcell && devices[instance.key]);
-  const readings = usePoll<Readings>(allowed && instances.length && readers ? "/api/hardware/instances" : null,
-    observing ? site.ui.telemetry_poll_ms : site.ui.catalog_poll_ms, revision ?? 0);
+  const readings = usePoll<Readings>(allowed && instances.length && interval ? "/api/hardware/instances" : null,
+    observing ? interval : site.ui.catalog_poll_ms, revision ?? 0);
   const included = useCallback((id:string) => !!devices?.workcell && !!devices[id], [devices]);
   const reload = useCallback(() => retry(value => value + 1), []);
   useEffect(() => {
@@ -96,10 +92,7 @@ export function DeviceParticipationProvider({children}: {children:ReactNode}) {
   const save = useCallback(async (base:number, changes:Record<string, boolean>) => {
     if (!admin || !current) throw Error("Current administrator access is required to save device participation.");
     try {
-      const result = await readJson<Admission>(participationPath, {
-        method:"POST", headers:{"Content-Type":"application/json", "X-Workcell-Action":"device-admission"},
-        body:JSON.stringify({revision:base, changes}), signal:AbortSignal.timeout(site.ui.action_timeout_ms),
-      });
+      const result = await writeJson<Admission>(participationPath, {action:"device-admission", body:{revision:base, changes}});
       if (!valid(result)) throw Error("The gateway did not confirm the saved device settings.");
       setConfirmed(previous => previous && previous.revision > result.revision ? previous : result);
     } catch (error) {

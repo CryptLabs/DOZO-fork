@@ -1,4 +1,5 @@
 """Browse top-level folders in public HF datasets. A resolved commit feeds both browsing and import."""
+from contextlib import nullcontext
 import json
 import os
 from tempfile import TemporaryDirectory
@@ -7,7 +8,8 @@ import re
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from .assets import digest, fetch_blob, locked, material_url, package_key, relative, tree
+from dozo.core.records import digest_json as digest
+from .assets import fetch_blob, locked, material_url, package_key, relative, tree
 from .store import publish
 from .mesh_preview import layer_files, material_cached
 
@@ -201,15 +203,16 @@ def _thumbnail_file(store, source, blob):
     return cache
 
 
-def download_selection(store, body, revision):
+def download_selection(store, body, revision, *, ownership=nullcontext):
+    """Register and install a package from a preview. ``ownership`` is a factory, since both steps write."""
     if not isinstance(body, dict) or set(body) != {'repository', 'revision', 'package'}:
         raise ValueError("Choose a package from an online library preview.")
     preview = library_preview(store, **body)
     if not preview['installable']:
         raise ValueError("Check the package license and configured download limit.")
     if not preview['asset_id']:
-        registered = store.register(preview['source'], revision)
+        registered = store.register(preview['source'], revision, ownership=ownership())
         asset_id = registered['id']
     else:
         asset_id = preview['asset_id']
-    return store.install(asset_id)
+    return store.install(asset_id, ownership=ownership())

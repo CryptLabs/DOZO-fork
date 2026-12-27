@@ -37,7 +37,7 @@ import threading
 import time
 
 from dozo.core.paths import CONFIG_DIR
-from dozo.scenes.assets import relative
+from dozo.core.records import relative
 from . import provider
 
 
@@ -279,7 +279,7 @@ class Imports:
             KeyError: No such import in this workspace. Rows of other workspaces look missing.
         """
         item = db.execute(
-            f"SELECT {VIEW_COLUMNS} FROM imports WHERE workspace=? AND id=?", (workspace, identity)
+            f"SELECT {VIEW_COLUMNS},selection FROM imports WHERE workspace=? AND id=?", (workspace, identity)
         ).fetchone()
         if item is None:
             raise KeyError("Import unavailable in this workspace.")
@@ -583,8 +583,50 @@ class Imports:
                 return path.stem
         return None
 
+    def staging(self, row, commit=None):
+        """Private resume directory for the same workspace, immutable revision and selection."""
+        key = [row["workspace"], row["kind"], row["repository"], commit or row["commit_sha"], row["selection"]]
+        return self.base / "staging" / hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+    def retained_bytes(self, workspace, current):
+        """Size of other partial imports. Retries at one pinned selection share a directory.
+
+        The single worker is the only writer of staged files. Delete may detach a directory
+        during this scan, so avoid holding the catalog transaction over filesystem I/O.
+        """
+        with self.db() as db:
+            folders = {self.staging(row) for row in db.execute(
+                """SELECT DISTINCT workspace,kind,repository,commit_sha,selection FROM imports
+                   WHERE workspace=? AND commit_sha IS NOT NULL AND state<>'ready'""", (workspace,))}
+        total = 0
+        folders.discard(current)
+        for folder in folders:
+            try:
+                fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue
+            try:
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        if stat.S_ISREG(info.st_mode):
+                            total += info.st_size
+            finally:
+                os.close(fd)
+        return total
+
     def delete(self, workspace, identity):
-        """Delete a finished import and, when no other row uses it, its snapshot.
+        """Delete a finished import and, when no other row uses it, its snapshot. Raises as ``detach`` does."""
+        self.discard(self.detach(workspace, identity))
+
+    def detach(self, workspace, identity):
+        """Delete the row of a finished import and take its unused snapshot out of the cache.
+
+        The files stay in a renamed folder, so the caller can commit its own transaction before it passes the
+        returned path or pair of paths to ``discard``. Returns None when another row uses the snapshot.
 
         Raises:
             KeyError: No such import in this workspace.
@@ -601,27 +643,53 @@ class Imports:
             if binding:
                 raise ImportConflict(f"Dataset {binding} is registered for training from this import. Keep the import while it is registered.")
             db.execute("DELETE FROM imports WHERE id=?", (identity,))
-        if row["cache"]:
-            self.drop_unused(workspace, row["cache"])
+            if row["commit_sha"] and not db.execute(
+                    """SELECT 1 FROM imports WHERE workspace=? AND kind=? AND repository=?
+                       AND commit_sha=? AND selection=? LIMIT 1""",
+                    (workspace, row["kind"], row["repository"], row["commit_sha"], row["selection"])).fetchone():
+                stage = self.staging(row)
+                if stage.is_dir():
+                    trash = self.base / ("removed-" + secrets.token_hex(12))
+                    stage.rename(trash)
+                else:
+                    trash = None
+            else:
+                trash = None
+        snapshot = self._detach_unused(workspace, row["cache"]) if row["cache"] else None
+        if trash and snapshot:
+            # Keep both paths under the same deferred deletion after the outer commit.
+            return trash, snapshot
+        return trash or snapshot
 
     def drop_unused(self, workspace, key):
-        """Remove a snapshot and its manifest when no row of the workspace references it.
+        """Remove a snapshot and its manifest when no row of the workspace references it."""
+        self.discard(self._detach_unused(workspace, key))
 
-        The directory is renamed to ``removed-<random>`` inside the write transaction and
-        deleted after it, so a long deletion does not hold the catalog lock.
+    def discard(self, trash):
+        """Delete a detached snapshot. The worker collects what an interrupted deletion leaves behind."""
+        if isinstance(trash, tuple):
+            for path in trash:
+                self.discard(path)
+        elif trash is not None:
+            # A service restart can collect the same detached directory; retry leftovers on startup.
+            shutil.rmtree(trash, ignore_errors=True)
+
+    def _detach_unused(self, workspace, key):
+        """Rename an unused snapshot to ``removed-<random>`` and return that path, or None.
+
+        The rename happens inside the write transaction and the deletion after it, so a long deletion does
+        not hold the catalog lock.
         """
         # Serialize the namespace change with final publication. Readers already hold open descriptors.
         trash = self.base / ("removed-" + secrets.token_hex(12))
         with self.db(True) as db:
             if db.execute("SELECT 1 FROM imports WHERE workspace=? AND cache=?", (workspace, key)).fetchone():
-                return
+                return None
             db.execute("DELETE FROM snapshot_files WHERE workspace=? AND cache=?", (workspace, key))
             path = self.base / "snapshots" / workspace / key
             if path.is_dir():
                 os.rename(path, trash)
-        if trash.exists():
-            # A service restart can collect the same detached directory; retry leftovers on startup.
-            shutil.rmtree(trash, ignore_errors=True)
+        return trash if trash.exists() else None
 
     def require_current_file(self, workspace, row, entry, stream):
         """Reject a deleted or replaced snapshot before starting an authenticated download.

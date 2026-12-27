@@ -1,4 +1,3 @@
-import { site } from "./site";
 import { catalogLabel, readInterval, relatedWrite, retryDelay, sameReading, temporaryReadFailure, watchCatalog, withoutReadiness } from "./catalogReads";
 import { previewCatalog, readSnapshot } from "./responseCache";
 import { useEffect, useRef, useState } from "react";
@@ -53,6 +52,8 @@ export type Monitor = {
     cloud_stamp?: number;
     registered_arms?: string[];
     fitted_at?: number;
+    /** Set when a requested refit found no table. The previous fit stays in use. */
+    refit_error?: { message: string; at: number } | null;
     table_plane?: {
       rmse_m: number;
       camera_height_m: number;
@@ -83,7 +84,14 @@ export type Task = {
   history: { state: string; at: number }[];
 };
 
-export function usePoll<T>(url: string | null, interval: number, revision = 0, live = true, { maxRetryMs = Infinity, enabled = true }: { maxRetryMs?: number; enabled?: boolean } = {}) {
+export { isActive } from "./catalogReads";
+
+export function usePoll<T>(url: string | null, interval: number, revision = 0, live = true, {
+  maxRetryMs = Infinity, enabled = true, active: needsFastPoll,
+}: { maxRetryMs?: number; enabled?: boolean; active?: (value: T) => boolean } = {}) {
+  // Inline predicates can change identity on every render without restarting a live request.
+  const predicate = useRef(needsFastPoll);
+  useEffect(() => { predicate.current = needsFastPoll; }, [needsFastPoll]);
   const preview = url ? previewCatalog<T>(url) : null;
   const [packet, set] = useState<{ url: string; data: T } | null>(null);
   const [failure, setFailure] = useState<{ url: string; message: string; repeated: boolean; background: boolean; accessDenied: boolean; unavailable: boolean } | null>(null);
@@ -104,7 +112,7 @@ export function usePoll<T>(url: string | null, interval: number, revision = 0, l
     if (cached && cached.at > (lastRead.current?.at ?? 0)) { set(cached); lastRead.current = {url, at:cached.at}; }
     const controller = new AbortController();
     let active = true, polling = false, dirty = false, misses = 0;
-    let cadence = cached ? readInterval(url, cached.data, interval) : interval;
+    let cadence = cached ? readInterval(url, cached.data, interval, predicate.current) : interval;
     const force = applied.current.url === url && applied.current.revision !== revision;
     applied.current = {url, revision};
     dirty = force;
@@ -119,7 +127,7 @@ export function usePoll<T>(url: string | null, interval: number, revision = 0, l
         const value = await readSnapshot<T>(url!, controller.signal);
         received = true;
         if (active) {
-          cadence = readInterval(url!, value, interval);
+          cadence = readInterval(url!, value, interval, predicate.current);
           misses = 0;
           lastRead.current = {url: url!, at: Date.now()};
           setReadRevision(revision);
@@ -198,17 +206,21 @@ export function usePoll<T>(url: string | null, interval: number, revision = 0, l
     lastRead: lastRead.current?.url === url ? lastRead.current.at : null,
   };
 }
+/**
+ * The content width in whole pixels of the element that carries the returned `ref`; 0 before the first measurement.
+ * The ref is a state setter, so an element that mounts later or replaces the first one is observed as well.
+ */
 export function useWidth() {
-  const ref = useRef<HTMLDivElement>(null),
+  const [node, ref] = useState<HTMLDivElement | null>(null),
     [width, set] = useState(0);
   useEffect(() => {
-    if (!ref.current) return;
+    if (!node) return;
     const ro = new ResizeObserver(([e]) =>
       set(Math.floor(e.contentRect.width)),
     );
-    ro.observe(ref.current);
+    ro.observe(node);
     return () => ro.disconnect();
-  }, []);
+  }, [node]);
   return { ref, width };
 }
 // Each origin stores its own workbench settings (the Onboard Computer and the Simulation Computer use distinct
@@ -242,20 +254,7 @@ function migrateWorkbenchSettings() {
 }
 migrateWorkbenchSettings();
 
-export function loadSetting<T>(key: string, fallback: T): T {
-  try {
-    return JSON.parse(localStorage.getItem(key) || "null") ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-export function saveSetting(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* Storage may be disabled in private browsing. */
-  }
-}
+export { loadSetting, saveSetting } from "./ui/browserSettings";
 export const fmt = (v: unknown, n = 1) =>
   typeof v === "number" && Number.isFinite(v) ? v.toFixed(n) : "—";
 export function simulationUrl(runId: string | null) {

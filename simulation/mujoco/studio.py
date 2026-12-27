@@ -1,4 +1,4 @@
-"""Feed the official Studio WebViewer with poses from the actual 3090 run."""
+"""Feed the official Studio WebViewer with poses from the latest published MuJoCo run."""
 
 import json
 import math
@@ -71,11 +71,23 @@ def serve_once(handler, *args, process_response, **kwargs):
 web_server.serve = serve_once
 
 
+def replay_fps(path):
+    """Use this run's capture cadence, even if the current site profile has changed."""
+    try:
+        fps = json.loads(path.with_name("grasp-config.json").read_text())["mujoco"]["render_fps"]
+        if type(fps) is int and fps > 0:
+            return fps
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return 20  # Historical recordings without a readable protocol used 20 fps.
+
+
 class Trajectory:
     """Index complete rows with one on-disk offset per block; read poses on demand."""
 
     def __init__(self, path):
         self.path = path
+        self.fps = replay_fps(path)
         self.stream = path.open("rb")
         self.offsets = tempfile.TemporaryFile()
         self.count = self.end = 0
@@ -94,6 +106,7 @@ class Trajectory:
             replacement = self.path.open("rb")
             self.stream.close()
             self.stream = replacement
+            self.fps = replay_fps(self.path)
             self.opened = os.fstat(self.stream.fileno())
             stamp = (self.opened.st_dev, self.opened.st_ino, self.opened.st_size, self.opened.st_mtime_ns)
             self.offsets.seek(0)
@@ -193,7 +206,7 @@ def main():
                     if state.get("state") == "complete":
                         if not replay_start:
                             replay_start = now
-                        index = math.floor((now - replay_start) * 20) % trajectory.count
+                        index = math.floor((now - replay_start) * trajectory.fps) % trajectory.count
                     else:
                         index = trajectory.count - 1
                     if index != last_index:

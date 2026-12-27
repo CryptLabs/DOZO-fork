@@ -1,4 +1,5 @@
 """Physical trial scheduling, verified frame delivery and explicitly released development evidence."""
+from contextlib import nullcontext
 import hashlib
 import re
 
@@ -82,7 +83,7 @@ def frame(store, family, identity, sha, encoded=None):
     if not item or sha not in frame_map(item).values():
         raise FileNotFoundError("No such frame in this physical trial.")
     key = (store.workspace, family["id"], identity, sha)
-    with store._db() as db:
+    with nullcontext() if encoded is None else store.ownership(), store._db() as db:
         if encoded is None:
             row = db.execute("""SELECT i.data FROM trial_frames f JOIN images i
                 ON i.workspace=f.workspace AND i.sha=f.sha
@@ -183,6 +184,17 @@ def development_export(family, identity):
             "delivery": receipt(family, "physical_episode", identity), "trial": receipt(family, "physical_trial", identity)["trial"]}
 
 
+def gripper_endpoints(package):
+    """Return the measured jaw angles that mean open and closed on the station of a handover."""
+    reported = package.get("station_protocol") or {}
+    if all(key in reported for key in station_protocol.JAW_ENDPOINTS):
+        return {"source": "station_report", "open_rad": reported["gripper_open_rad"], "closed_rad": reported["gripper_closed_rad"]}
+    start = package["policy_initial_state"]
+    return {"source": "simulator_assumed", "open_rad": start["jaw_open_rad"], "closed_rad": start["jaw_closed_rad"],
+            "note": "The capability report of this handover has no jaw endpoints. The labels assume that the station uses "
+                    "the endpoints of the simulator."}
+
+
 def learning_views(family, identity):
     """Project one approved episode; every row retains its original step and Unix timestamps."""
     export = development_export(family, identity)
@@ -192,6 +204,7 @@ def learning_views(family, identity):
     views = {"vla": [], "trajectory": [], "world_model": []}
     autonomous = trial["capture_source"] == "autonomous_policy"
     view_errors = {}
+    gripper = gripper_endpoints(package)
     for index, before in enumerate(trial["observations"]):
         step = trial["steps"][index] if index < len(trial["steps"]) else None
         if autonomous and (step is None or step["status"] != "acknowledged"):
@@ -220,9 +233,8 @@ def learning_views(family, identity):
             view_errors["vla"] = "Install the scene numerical runtime to project measured TCP motion."
             continue
         transform = np.asarray(package["world_from_base"])
-        start = package["policy_initial_state"]
         jaw = after["joints_rad"][-1]
-        close = abs(jaw-start["jaw_closed_rad"]) < abs(jaw-start["jaw_open_rad"])
+        close = abs(jaw-gripper["closed_rad"]) < abs(jaw-gripper["open_rad"])
         action = delta(transform @ before["tcp_base"], transform @ after["tcp_base"], 1. if close else -1.)
         views["vla"].append({**sample, "next_rgb_sha256": after["image_sha256"], "next_exposure_unix_s": after["sample_unix_s"],
                              "action_schema": trial["action_schema"], "measured_action": action.tolist()})
@@ -238,7 +250,7 @@ def learning_views(family, identity):
                      "trajectory":"measured initial joints paired with the acknowledged target of one step",
                      "world_model":"initial joints, acknowledged target and measured feedback of the same step"},
         "missing_by_step": missing, "unavailable": [name for name, rows in views.items() if not rows],
-        "view_errors": view_errors,
+        "view_errors": view_errors, "gripper_endpoints": gripper,
     }
 
 

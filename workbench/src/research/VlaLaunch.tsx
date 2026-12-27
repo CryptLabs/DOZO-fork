@@ -3,6 +3,8 @@
 // "Run task benchmark" dialog that Training → Manage runs opens on a completed checkpoint: the operator picks a
 // suite, the checkpoint and the GPUs, then starts the run. It reads the GPU registry (`VlaIndex` from
 // `/api/training/vla`) that its caller already polled; the only request it makes is the submission.
+import { editorCan } from "../ui/copy";
+import { useAction, writeJson } from "../write";
 import { submitRun } from "../runSubmission";
 import { Select } from "../ui/Select";
 import { useComputeAllocation, type ComputeRequest } from "./ComputeAllocation";
@@ -30,23 +32,10 @@ export async function submitVlaRun(
   body: ComputeRequest & ({ kind: "finetune"; recipe: string; scene_run_id?: string; physical_sources?: Array<{family_id:string;trial_id:string;episode_sha256:string;split:"train"|"validation"}>; world_sources?: Array<{family_id:string; world_id:string; run_id:string; split:"train"|"validation"}> } | { kind: "benchmark"; suite: string; parent_id: string } | { kind: "foundation"; recipe: string; dataset_id: string; parameters?: Record<string, string | number> }),
   revisions: { settings: string; vla: string },
 ): Promise<VlaRun> {
-  return submitRun("vla", revisions, body, async key => {
-    const response = await fetch(vlaRunsPath, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Workcell-Action": "train",
-        "X-Dozo-Config": revisions.settings,
-        "X-Dozo-VLA-Config": revisions.vla,
-      },
-      body: JSON.stringify({...body, request_id: key}),
-    });
-    if (!response.ok) {
-      const failure = await response.json().catch(() => ({}));
-      throw new Error(failure?.error || "Submission failed (HTTP " + response.status + ")");
-    }
-    return response.json();
-  });
+  return submitRun("vla", revisions, body, key => writeJson<VlaRun>(vlaRunsPath, {
+    action:"train", headers:{"X-Dozo-Config":revisions.settings, "X-Dozo-VLA-Config":revisions.vla},
+    body:{...body, request_id:key},
+  }));
 }
 
 /**
@@ -54,7 +43,7 @@ export async function submitVlaRun(
  * "benchmark"; the finetune mode lists recipes that need no scene demonstrations.
  *
  * - `kind`: "benchmark" scores a checkpoint on a suite; "finetune" starts training from a recipe.
- * - `index`: the live GPU registry; the catalog is frozen when the dialog opens, readiness and the busy GPU stay live.
+ * - `index`: the live GPU registry; the catalog is frozen when the dialog opens, readiness and the allocation stay live.
  * - `parent`: the checkpoint run to preselect; an ineligible one shows as "Checkpoint unavailable" and blocks submission.
  * - `suite`: the suite (or recipe) to preselect; ignored when the checkpoint cannot run it.
  * - `revision`: the research settings revision, sent with the submission.
@@ -93,13 +82,10 @@ export function VlaLaunch({
   const [preferred, setOption] = useState(suite || "");
   // The preferred suite or recipe while the chosen checkpoint supports it, else the first option.
   const option = options.find(o => o.id === preferred)?.id || options[0]?.id || "";
-  const [busy, setBusy] = useState(false);
-  const [error, fail] = useState("");
-  const busyGpu = index.runs.find((r) => r.state === "running" || r.state === "starting");
-  // A foundation checkpoint is benchmarked by its own native runtime, so the OpenVLA runtime readiness does not
-  // apply; it only waits for a free GPU.
+  const {busy, error, run} = useAction();
+  // Foundation checkpoints use their own runtime. The server validates the selected GPU allocation.
   const native = !training && checkpoints.find(r => r.id === checkpoint)?.kind === "foundation";
-  const ready = native ? !busyGpu : index.readiness.ready;
+  const ready = native || index.readiness.ready;
   const canSubmit =
     compute.valid && index.operator &&
     ready &&
@@ -109,9 +95,7 @@ export function VlaLaunch({
   /** Submit once; the button shows "Submitting…" and stays disabled until the request settles. Errors stay in the dialog. */
   async function launch() {
     if (!canSubmit) return;
-    setBusy(true);
-    fail("");
-    try {
+    await run(async () => {
       saved(
         await submitVlaRun(
           training
@@ -120,11 +104,7 @@ export function VlaLaunch({
           { settings: opened.revision, vla: opened.index.revision },
         ),
       );
-    } catch (cause) {
-      fail(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
   const field = useId();
   // The GPU field already says when the Simulation Computer has no CUDA GPU. Name the other conditions once.
@@ -198,13 +178,8 @@ export function VlaLaunch({
           </label>
         )}
         {compute.controls}
-        {!index.operator && <Banner tone="info" icon="lock">Read-only access. A workspace editor can start GPU runs.</Banner>}
+        {!index.operator && <Banner tone="info" icon="lock">Read-only access. {editorCan("start GPU runs")}</Banner>}
         {!native && !index.readiness.ready && readiness && <Banner tone="warn">{readiness}</Banner>}
-        {busyGpu && (native || index.readiness.ready) && (
-          <Banner tone="info">
-            {busyGpu.label} · {busyGpu.id.slice(-6)} is using the GPU. The runner may decline this run until it finishes.
-          </Banner>
-        )}
         {error && <Banner tone="danger">{error}</Banner>}
       </form>
     </Dialog>

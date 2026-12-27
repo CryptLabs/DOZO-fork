@@ -1,10 +1,9 @@
-"""HTTP interface to the shared, revisioned scene studio on the research node."""
+"""HTTP interface to the shared, revisioned scenes of the Scene editor on the Simulation Computer."""
 import os
 import re
 import select
 import socket
 from subprocess import TimeoutExpired
-from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
 from dozo.core.workspace_settings import WorkspaceSettings
@@ -16,12 +15,13 @@ from dozo.scenes.assets import material_url, validate_identity
 from dozo.scenes.discovery import discover, download_selection, library_preview, package_card, package_defaults, poster_available, publisher_thumbnail, registered_thumbnail
 from dozo.scenes.mesh_preview import open_mesh, PreviewAbandoned
 from dozo.scenes.store import ASSET, SCENE, CatalogChanged
-from access_gateway import research_can_edit
-from research_api import read_body
-from workspace_scope import ScopeDenied, dependencies, native_publication, ownership_write
-from workbench_http import PRIVATE_REVALIDATE, send_file
+from session import ownership_write, research_can_edit
+from json_request import request_body
+from workspace_scope import ScopeDenied, administrator_write, dependencies, native_publication
+from workbench_http import PRIVATE_REVALIDATE, send_file, SYSTEM_FAILURES, fault_reply, storage_fault
 
 BASE = '/api/scenes'
+STORAGE = 'Scene storage is unavailable. See the service log.'
 
 
 def preview_disconnected(connection):
@@ -38,7 +38,8 @@ def save_scene(handler, store, body, *, reconstructed=None):
     scope = getattr(handler, "resource_scope", None)
     workspace = scope.workspace if scope and not scope.legacy else None
     with native_publication(handler, "scene") as reserve:
-        record, file = store.library.save(body, workspace=workspace, reconstructed=reconstructed, on_create=reserve)
+        record, file = store.library.save(body, workspace=workspace, reconstructed=reconstructed, on_create=reserve,
+                                          ownership=ownership_write(handler))
     if scope:
         scope.require("scene", file["id"])
     return record, file
@@ -94,7 +95,8 @@ def serve_thumbnail(handler, store, image):
     return send_file(handler, image)
 
 
-def serve_scenes(handler, path, writing=False):
+def serve_scenes(handler, path, actor=None):
+    writing = handler.command not in ("GET", "HEAD")
     try:
         store = SceneStore(handler.server.launch_root)
         if path == BASE + '/reconstructions' or path.startswith(BASE + '/reconstructions/'):
@@ -109,7 +111,7 @@ def serve_scenes(handler, path, writing=False):
                 return handler.json_reply(403, {'error': 'Scene changes require workspace editor access and a same-origin request.'})
             revision = handler.headers.get('X-Dozo-Config')
             store.check_revision(revision)
-            body = read_body(handler, store.limits['request_bytes'])
+            body = request_body(handler, store.limits['request_bytes'])
             dependencies(handler, path, body)
         template_detail = re.fullmatch(BASE + r"/templates/([0-9a-f]{64})", path)
         if (template_detail and not writing) or path == BASE + '/templates' or (writing and path == BASE + '/runs' and 'template_revision' in body):
@@ -165,14 +167,15 @@ def serve_scenes(handler, path, writing=False):
                 return handler.json_reply(201, dict(public_scene(record, store.limits), file=file))
             match = re.fullmatch(rf'{BASE}/files/({SCENE})', path)
             if match:
-                return handler.json_reply(200, store.library.update(match[1], body))
+                return handler.json_reply(200, store.library.update(match[1], body, ownership=ownership_write(handler)))
             if path == BASE + '/assets/download':
-                return handler.json_reply(200, download_selection(store, body, revision))
+                return handler.json_reply(200, download_selection(store, body, revision,
+                                                                   ownership=lambda: administrator_write(handler)))
             if path == BASE + '/assets/register':
-                return handler.json_reply(201, store.register(body, revision))
+                return handler.json_reply(201, store.register(body, revision, ownership=administrator_write(handler)))
             match = re.fullmatch(rf'{BASE}/assets/({ASSET})/install', path)
             if match and body == {}:
-                return handler.json_reply(200, store.install(match[1]))
+                return handler.json_reply(200, store.install(match[1], ownership=administrator_write(handler)))
         else:
             if path in (BASE + '/discover', BASE + '/package', BASE + '/asset-preview', BASE + '/asset-thumbnail', BASE + '/asset-mesh', BASE + '/asset-material'):
                 args = parse_qs(urlsplit(handler.path).query, max_num_fields=8)
@@ -250,16 +253,20 @@ def serve_scenes(handler, path, writing=False):
     except ScopeDenied:
         return handler.json_reply(404, {"error":"Resource unavailable in the selected workspace."})
     except PreviewAbandoned:
+        # The preview client has already left. No reply can be delivered.
         return
     except (FileConflict, ConfigChanged, IntegrityError) as exc:
         return handler.json_reply(409, {'error': str(exc)})
     except CatalogChanged as exc:
         return handler.json_reply(428, {'error': str(exc)})
-    except FileNotFoundError as exc:
-        return handler.json_reply(404, {'error': str(exc)})
-    except PermissionError:
-        return handler.json_reply(403, {'error': 'Active workspace editor access is required.'})
     except (ValueError, TypeError, KeyError) as exc:
         return handler.json_reply(400, {'error': str(exc)})
-    except (HTTPError, URLError, TimeoutError, TimeoutExpired, OSError, RuntimeError) as exc:
-        return handler.json_reply(503, {'error': str(exc)})
+    except RuntimeError as exc:
+        return handler.json_reply(503, {"error": str(exc)})
+    except FileNotFoundError as exc:
+        if exc.errno is None:
+            return fault_reply(handler, exc, STORAGE)
+        return storage_fault(handler, "A scene file is missing on the Simulation Computer. See the service log.", 404)
+    except SYSTEM_FAILURES as exc:
+        sentence = "A scene helper did not finish in time. See the service log." if isinstance(exc, TimeoutExpired) else STORAGE
+        return fault_reply(handler, exc, sentence)

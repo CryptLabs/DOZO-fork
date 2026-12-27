@@ -41,7 +41,7 @@ export function RegisterDataset({ model, stage, revision, taken, onRegistered }:
 }) {
   const [open, setOpen] = useState(false);
   return <>
-    <button type="button" className="btn sm" onClick={() => setOpen(true)}>Register a dataset</button>
+    <button type="button" className="btn sm foundation-register" onClick={() => setOpen(true)}>Register a dataset</button>
     {open && <RegisterDialog model={model} stage={stage} revision={revision} taken={taken} close={() => setOpen(false)} onRegistered={onRegistered} />}
   </>;
 }

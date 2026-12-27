@@ -1,6 +1,6 @@
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
-import { useWorkbenchPrompt } from "../ui/useWorkbenchPrompt";
-import { SuggestionInput } from "../ui/SuggestionInput";
+import { editorCan } from "../ui/copy";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
+import { useWorkbenchPrompt } from "../useWorkbenchPrompt";
 // Label episodes of a dataset version. Source: design/prototype/Annotate.dc.html.
 // The Annotation tab of the dataset inspector: a queue of the version's episodes (To do, Review, Done) beside an
 // editor with the frame canvas for boxes and keypoints, a timeline of subtask segments and box keyframes, and the
@@ -9,7 +9,7 @@ import { SuggestionInput } from "../ui/SuggestionInput";
 // schema (GET …/annotations) and one episode's label record (GET …/annotations/{run}). Workspace editors save with
 // PUT …/annotations/{run}, sending the revision they loaded; the server refuses a write over a newer revision.
 // Labels are working data of the version and are frozen into the next dataset version created from it.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ComponentProps } from "react";
 import { usePoll } from "../data";
 import { readSnapshot } from "../responseCache";
 import { Banner, Dialog, Icon, Segmented, Skeleton, Time, useToast, type IconName } from "../ui";
@@ -68,7 +68,7 @@ export default function AnnotationWorkspace({ version, onDirty }: { version: Dat
   const { data: detail, error: detailError } = usePoll<DatasetDetail>(
     resource(versionsPath, version.id) + "/manifest", config.ui.detail_poll_ms, 0, false,
   );
-  const { episodes, indexed } = useEpisodes(detail, refresh, version.id);
+  const { episodes, delayed, note } = useEpisodes(detail, refresh, version.id);
   // Polled, so labels saved by another editor move episodes between the queues.
   const listing = usePoll<Listing>(resource(versionsPath, version.id) + "/annotations", config.ui.versions_poll_ms, refresh);
   const [queue, setQueue] = useState<Queue>("todo");
@@ -147,7 +147,7 @@ export default function AnnotationWorkspace({ version, onDirty }: { version: Dat
       )}
       {listing.data && !operator && (
         <Banner tone="neutral" icon="lock">
-          Read-only access. Workspace editors can save labels.
+          Read-only access. {editorCan("save labels")}
         </Banner>
       )}
       {(!detail || !episodes || (!listing.data && !listing.error)) && !detailError && (
@@ -155,7 +155,7 @@ export default function AnnotationWorkspace({ version, onDirty }: { version: Dat
           <aside className="card ds-queue" aria-label="Episode queue">
             <Segmented label="Queue" value={queue} onChange={setQueue} options={[["todo", "To do"], ["review", "Review"], ["done", "Done"]]} />
             <div className="ds-queue-list ds-pad">
-              <LoadingState label="Loading episodes…" />
+              <LoadingState label={delayed ? note : "Loading episodes…"} />
             </div>
           </aside>
           <div className="card ds-pad">
@@ -199,17 +199,16 @@ export default function AnnotationWorkspace({ version, onDirty }: { version: Dat
             schema={listing.data?.schema}
             canSave={operator}
             labelsAvailable={!!listing.data}
-            indexed={indexed}
+            indexNote={note}
             setDirtyRun={setDirtyRun}
             confirmLeave={confirmLeave}
             onSaved={(next) => {
               setDirtyRun(null);
               setRefresh((n) => n + 1);
-              // "Next" opens the queue's next episode after this one in index order, wrapping to the first. The
-              // `indexOf(current)` lookup expects `current` to be the index's own object (see useEpisodeFacts).
-              const order = list.filter((e) => e.run_id !== current.run_id);
+              // Legacy episodes can be enriched with media facts, replacing the object but retaining its run ID.
               if (next) {
-                const after = order.find((e) => episodes!.indexOf(e) > episodes!.indexOf(current)) ?? order[0];
+                const index = episodes!.findIndex(e => e.run_id === current.run_id);
+                const after = episodes!.slice(index + 1).find(e => inQueue(e, queue)) ?? list.find(e => e.run_id !== current.run_id);
                 if (after) setRunId(after.run_id);
               }
             }}
@@ -285,18 +284,32 @@ const hints: Record<Tool, string> = {
  * @param schema The label schema and limits; undefined when the label list is unavailable.
  * @param canSave Whether the caller may save labels (the label list's `operator`).
  * @param labelsAvailable Whether the label list loaded; without it the canvas is read-only.
- * @param indexed Whether the Simulation Computer indexes recorded media.
+ * @param indexNote What to say while the episode index has not answered (see `useEpisodes`).
  * @param setDirtyRun Marks this run as having unsaved labels, or clears the mark with null.
  * @param confirmLeave Asks before discarding unsaved labels; resolves true when leaving is fine.
  * @param onSaved Called after a save or a skip; `next` asks the workspace to open the next episode of the queue.
  */
+function AnnotationOverlay({natural, ...editor}: Omit<ComponentProps<typeof FrameEditor>, "onCursor"> & {
+  natural: { w:number; h:number } | null;
+}) {
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
+  return <>
+    <FrameEditor {...editor} onCursor={setCursor}/>
+    {cursor && natural && (
+      <span className="ds-pill ds-br">
+        x {Math.round(cursor.x * natural.w)} · y {Math.round(cursor.y * natural.h)}
+      </span>
+    )}
+  </>;
+}
+
 function Editor({
   detail,
   episode,
   schema,
   canSave,
   labelsAvailable,
-  indexed,
+  indexNote,
   setDirtyRun,
   confirmLeave,
   onSaved,
@@ -306,7 +319,7 @@ function Editor({
   schema?: LabelSchema;
   canSave: boolean;
   labelsAvailable: boolean;
-  indexed: boolean;
+  indexNote: string;
   setDirtyRun: (run: string | null) => void;
   confirmLeave: () => Promise<boolean>;
   onSaved: (next: boolean) => void;
@@ -315,6 +328,7 @@ function Editor({
   const toast = useToast();
   const url = resource(versionsPath, detail.id) + "/annotations/" + encodeURIComponent(episode.run_id);
   const [record, setRecord] = useState<LabelRecord | null>(null);
+  const [attempt, retry] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [draft, setDraftState] = useState<Label>(blank);
   const [frame, setFrame] = useState(0);
@@ -322,11 +336,12 @@ function Editor({
   const [replayOpened, openReplay] = useState(false);
   const [tool, setTool] = useState<Tool>("box");
   const [camera, setCamera] = useState(episode.media?.cameras[0] ?? "cam_high");
+  const objectList = useId();
+  const segmentList = useId();
   const [objectLabel, setObjectLabel] = useState(schema?.object_labels[0] ?? "object");
   const [selection, select] = useState<Selection>(null);
   const [segment, setSegment] = useState<number | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(new Set());
-  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [newTag, setNewTag] = useState("");
@@ -337,6 +352,7 @@ function Editor({
   // is keyed by run) must not apply its answer or its error.
   useEffect(() => {
     const controller = new AbortController();
+    setLoadError("");
     readSnapshot<LabelRecord>(url, controller.signal).then(rec => {
       if (!controller.signal.aborted) {
         setRecord(rec);
@@ -346,7 +362,7 @@ function Editor({
       if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : String(error));
     });
     return () => controller.abort();
-  }, [url]);
+  }, [url, attempt]);
   /**
    * Apply one edit to the draft and mark this run as having unsaved labels. Edits are ignored for a read-only caller,
    * before the label record has loaded (or when it failed to load) and while a save is in flight.
@@ -530,14 +546,15 @@ function Editor({
             </div>
             <label className="ds-objectlabel">
               <span className="label">Object</span>
-              <SuggestionInput
-                className="input" aria-label="Object" suggestions={palette}
+              <input
+                className="input compact" aria-label="Object" list={objectList}
                 value={objectLabel}
                 maxLength={schema?.limits.label ?? 40}
-                onValueChange={setObjectLabel}
+                onChange={event => setObjectLabel(event.target.value)}
               />
+              <datalist id={objectList}>{palette.map(label => <option key={label} value={label} />)}</datalist>
             </label>
-            <span className="label ds-grow ds-hide-sm">
+            <span className="label ds-grow ds-hide-sm ds-tool-hint">
               {tools.find((x) => x[0] === tool)![2]} <span className="kbd">{tools.find((x) => x[0] === tool)![3]}</span> · {hints[tool]}
             </span>
             {cameras.length > 1 && (
@@ -555,7 +572,7 @@ function Editor({
             openReplay={() => openReplay(true)}
             onSize={setNatural}
           >
-            <FrameEditor
+            <AnnotationOverlay natural={natural}
               tool={tool}
               boxes={draft.boxes}
               points={draft.points}
@@ -573,17 +590,11 @@ function Editor({
               movePoint={(i, x, y) =>
                 setDraft((d) => ({ ...d, points: d.points.map((p, j) => (j === i ? [p[0], Math.round(x * 1e5) / 1e5, Math.round(y * 1e5) / 1e5, p[3]] : p)) }))
               }
-              onCursor={setCursor}
               readOnly={!labelsAvailable}
             />
             <span className="ds-pill ds-bl">
               {seconds(t)} · frame {frame}
             </span>
-            {cursor && natural && (
-              <span className="ds-pill ds-br">
-                x {Math.round(cursor.x * natural.w)} · y {Math.round(cursor.y * natural.h)}
-              </span>
-            )}
           </FrameView>
           {note && <span className="label">{note}</span>}
           <div className="ds-playback">
@@ -627,7 +638,7 @@ function Editor({
           <h2 className="h2 ds-grow">Episode labels</h2>
           <span className="mono label">{episode.run_id}</span>
         </div>
-        {loadError && <Banner tone="warn">{loadError}</Banner>}
+        {loadError && <Banner tone="warn">{loadError} <button className="text-btn" onClick={() => retry(n => n + 1)}>Retry</button></Banner>}
         <label className="field">
           <span>Language instruction</span>
           <textarea
@@ -710,11 +721,11 @@ function Editor({
               <button className="text-btn ds-grow ds-left" onClick={() => setObjectLabel(label)}>
                 {label}
               </button>
-              <span className="mono label">
+              <span className="mono label ds-counts">
                 {plural(keyCount(label), "keyframe")} · {plural(draft.points.filter((p) => p[3] === label).length, "point")}
               </span>
               <button
-                className="icon-btn"
+                className="icon-btn sm"
                 aria-label={(hidden.has(label) ? "Show " : "Hide ") + label}
                 aria-pressed={!hidden.has(label)}
                 onClick={() =>
@@ -729,7 +740,7 @@ function Editor({
                 <Icon name={hidden.has(label) ? "eye-off" : "eye"} size={14} />
               </button>
               <button
-                className="icon-btn"
+                className="icon-btn sm"
                 aria-label={"Delete every box and keypoint of " + label}
                 onClick={() => setDraft((d) => ({ ...d, boxes: d.boxes.filter((b) => b[5] !== label), points: d.points.filter((p) => p[3] !== label) }))}
               >
@@ -740,20 +751,26 @@ function Editor({
         </div>
         <div className="field">
           <span>Subtask segments</span>
+          <datalist id={segmentList}>
+            {schema?.segment_labels.map(label => <option key={label} value={label} />)}
+          </datalist>
           {!draft.segments.length && <span className="label">Press S at a frame to start a segment there; press S inside a segment to split it.</span>}
           {draft.segments.map(([start, end, name], i) => (
             <div key={i} className={"ds-segrow" + (segment === i ? " on" : "")}>
-              <SuggestionInput
-                className="input"
+              <input
+                className="input compact"
                 aria-label={`Segment ${i + 1} label`}
-                suggestions={schema?.segment_labels ?? []}
+                list={segmentList}
                 value={name}
                 maxLength={schema?.limits.label ?? 40}
                 onFocus={() => setSegment(i)}
-                onValueChange={(value) => setDraft((d) => ({ ...d, segments: d.segments.map((s, j) => (j === i ? [s[0], s[1], value] : s)) }))}
+                onChange={event => {
+                  const value = event.target.value;
+                  setDraft(d => ({ ...d, segments: d.segments.map((s, j) => j === i ? [s[0], s[1], value] : s) }));
+                }}
               />
               <input
-                className="input mono"
+                className="input compact mono"
                 type="number"
                 aria-label={`Segment ${i + 1} end frame`}
                 min={start + 1}
@@ -769,7 +786,7 @@ function Editor({
                 }}
               />
               <span className="mono label">from {start}</span>
-              <button className="icon-btn" aria-label={`Delete segment ${name}`} onClick={() => setDraft((d) => ({ ...d, segments: d.segments.filter((_, j) => j !== i) }))}>
+              <button className="icon-btn sm" aria-label={`Delete segment ${name}`} onClick={() => setDraft((d) => ({ ...d, segments: d.segments.filter((_, j) => j !== i) }))}>
                 <Icon name="trash" size={14} />
               </button>
             </div>
@@ -814,7 +831,7 @@ function Editor({
               Flag for review
             </button>
           </div>
-          {!indexed && <span className="label">Recorded media is not indexed on this Simulation Computer; frames may be unavailable.</span>}
+          {indexNote && <span className="label">{indexNote}</span>}
         </div>
       </aside>
     </>

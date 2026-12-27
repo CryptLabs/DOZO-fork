@@ -95,9 +95,9 @@ export default function HardwarePage() {
       {!model && (
         <nav className="line-tabs" aria-label="Hardware">
           {VIEWS.map(v => (
-            <a key={v} href={hardwareHref(v === DEFAULT_VIEW ? {} : { view: v })} aria-current={view === v ? "page" : undefined} role="tab" aria-selected={view === v}>
+            <a key={v} href={hardwareHref(v === DEFAULT_VIEW ? {} : { view: v })} aria-current={view === v ? "page" : undefined}>
               {viewLabel[v]}
-              {v !== "status" && <span className="mono label">{!counts ? "—" : v === "library" ? counts.entries : v === "devices" ? counts.devices : counts.sources}</span>}
+              {v !== "status" && counts && <span className="mono label">{v === "library" ? counts.entries : v === "devices" ? counts.devices : counts.sources}</span>}
             </a>
           ))}
         </nav>
@@ -107,7 +107,7 @@ export default function HardwarePage() {
         : view === "status" ? <HardwareStatus />
         : view === "devices" ? <HardwareDevices library={devices.data} live={live} pending={pending("Reading registered devices…")} retry={() => setAttempt(n => n + 1)} />
         : view === "sources" ? <HardwareSources library={sources.data} onAdd={imported => setEditing({ entry: null, imported })} pending={pending("Reading linked sources…")} />
-        : <LibraryView library={data} attention={attention} devicesOnline={devicesOnline} live={live} onAdd={() => setEditing({ entry: null })} pending={pending("Reading the library…")} />}
+        : <LibraryView library={data} attention={attention} devicesOnline={devicesOnline} live={live} pending={pending("Reading the library…")} />}
       {editing && !data?.can_edit && (
         <Dialog open wide icon="arm" title={editing.entry ? "Edit " + editing.entry.name : "Add to the library"} onClose={() => setEditing(null)}>
           {data ? <Banner tone="warn">You no longer have permission to edit this library.</Banner> :
@@ -141,7 +141,7 @@ function ModelPending({ pending }: { pending: ReactNode }) {
  * search over name, maker, type, category and tags, and a card per matching model. Filters and search stay in
  * this view's state and reset when it unmounts.
  */
-function LibraryView({ library, attention, devicesOnline, live, onAdd, pending }: { library: Library | null; live: LibraryStatus; attention: number; devicesOnline: { online: number; total: number }; onAdd: () => void; pending: ReactNode }) {
+function LibraryView({ library, attention, devicesOnline, live, pending }: { library: Library | null; live: LibraryStatus; attention: number; devicesOnline: { online: number; total: number }; pending: ReactNode }) {
   const entries = library?.entries ?? [];
   const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -174,15 +174,16 @@ function LibraryView({ library, attention, devicesOnline, live, onAdd, pending }
 
   return (
     <>
-      <div className="stat-grid">
+      {(!library || entries.length > 0 || library.sources.length > 0 || devicesOnline.online > 0) && <div className="stat-grid">
         <div><span className="label">Models</span><span className="stat-value">{library ? entries.length : "—"}</span></div>
         <div><a className="label" href={hardwareHref({ view: "status" })}>Devices online</a><span className="stat-value">{devicesOnline.total ? <>{devicesOnline.online} <small className="label">of {devicesOnline.total} monitored</small></> : "—"}</span></div>
         <div><span className="label">Linked sources</span><span className="stat-value">{library ? library.sources.length : "—"}</span></div>
         <div><span className="label">Need attention</span><span className={"stat-value" + (attention ? " hw-warn" : "")}>{library ? attention : "—"}</span></div>
-      </div>
+      </div>}
       {library && !entries.length ? (
-        <EmptyState icon="arm" title="No hardware yet" action={library.can_edit && <button className="btn primary" onClick={onAdd}>Add to library</button>}>
-          Upload a robot description or link a library such as MuJoCo Menagerie. Each model gets checks and a 3D preview.
+        <EmptyState icon="arm" title="No hardware yet">
+          {library.can_edit ? "Use Add to library to upload a robot description or link a model from a public library."
+            : "A platform administrator can add a model to this library."}
         </EmptyState>
       ) : (
         <div className="hw-library">

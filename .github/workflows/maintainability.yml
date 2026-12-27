@@ -26,3 +26,29 @@ jobs:
       - run: python -m dozo.robot_learning.policies.agentic_robotics.agentic_policy_base.agentic_policy_example --provider scripted
       - run: python -m unittest discover -s tests -p 'test_algorithm*.py'
       - run: python -m unittest discover -s tests -p test_project_release.py
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            workbench/package-lock.json
+            dozo/assistant/runtime/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - uses: astral-sh/setup-uv@v6
+      - run: python -m pip install -r requirements-dev.txt
+      - run: npm --prefix dozo/assistant/runtime ci
+      - run: npm --prefix workbench ci
+      - run: npx --no-install playwright-core install --with-deps chrome
+        working-directory: workbench
+      - run: make test-rules check PYTHON=python

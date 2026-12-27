@@ -1,6 +1,6 @@
 # DOZO 工作台
 
-通过 Simulation Computer 的 HTTPS 入口登录。**Simulation** 启动实验，**Run history** 保存运行记录，**Data** 管理数据与标注，**Training** 管理模型，**Spatial** 读取已接入设备。首次安装、账户和网络见[部署指南](deployment-guide.zh-CN.md)。物理设备名称与绑定由本站设置，见[站点配置](configuration.zh-CN.md)。
+通过 Simulation Computer 的 HTTPS 入口登录。**Simulation** 启动实验，**Run history** 保存运行记录，**Data & training** 管理数据、标注和模型，**Spatial** 读取已接入设备。首次安装、账户和网络见[部署指南](deployment-guide.zh-CN.md)。物理设备名称与绑定由本站设置，见[站点配置](configuration.zh-CN.md)。
 
 ## 术语
 
@@ -14,9 +14,11 @@
 | **World transfer** | 把采集的工作站场景带入仿真、再回到实物试验的页面。 |
 | **Import from Hugging Face** | **Integrations → Hugging Face imports** 中按固定版本下载模型或数据集的操作。 |
 | **Simulation run** | 一次内置任务运行，列在 **Run history** 中。Scene editor 中的运行称为 **scene recording**（场景录制）。 |
-| **Training run** | **Training → Manage runs** 中产生检查点的一次训练。 |
-| **Evaluation** | 对检查点运行一次评测，通过 **Run task benchmark** 启动。 |
-| **Job** | 仿真运行、场景录制、训练运行或评测中的任意一种。**Platform → Jobs** 列出全部，机器接收的也是 job。 |
+| **Completed** | 运行正常结束。 |
+| **Succeeded** | 评估或操作成功。 |
+| **Training run** | **Data & training → Manage runs** 中产生检查点的一次训练。 |
+| **Evaluation** | 对检查点运行一次评测，通过 **Run benchmark** 启动。 |
+| **Job** | 仿真运行、场景录制、训练运行或评测中的任意一种。**Jobs** 列出最新的作业，机器接收的也是 job。 |
 | **Device** | 相机、机械臂或传感器，在 **Hardware → Devices** 中登记。 |
 | **Machine** | 运行 job 的计算机，列在 **Compute** 中。 |
 | **Hardware status** | 所有机器和设备的状态，见 **Hardware → Status** 和侧栏摘要。 |
@@ -24,9 +26,15 @@
 
 ## 查找页面
 
-在侧边栏或手机端的 **Menu** 中切换 **Simulation**、**Data** 和 **Evaluation** 各组的页面。以 **Simulation** 组为例，运行内置任务选 **Simulation**，搭建场景选 [Scene editor](/workbench/?studio=scene#simulation)，查看结果选 **Run history**。
+在侧边栏或手机端的 **Menu** 中切换 **Simulation**、**Data & training**、**Evaluation**、**Research**、**Workcell** 和 **Platform** 各组的页面。以 **Simulation** 组为例，运行内置任务选 **Simulation**，搭建场景选 [Scene editor](/workbench/?studio=scene#simulation)，查看结果选 **Run history**。
 
-点击顶栏的 **Search**，或在 macOS 上按 **⌘K**，在 Windows 和 Linux 上按 **Ctrl+K**。输入页面名或分组名的一部分，例如 `training metrics`、`scene editor`、`scene recordings`、`archive`、`OpenVLA`、`SimReady` 或 `devices`。页面结果排在最前，其后按名称或 ID 列出你可以打开的记录：检查点、训练运行、仿真运行、数据集、研究、场景和设备，管理员还能找到账户和工作区。搜索在打开时读取一次各个列表，之后新建的记录要下次打开搜索才会出现。选中记录会打开它所在的页面；页面没有直达链接时（例如设备）打开对应列表。用方向键选择，按回车打开，按 Esc 退出。结果取决于当前安装和工作区权限。在文本框之外按 **?** 可查看键盘快捷键。打开新页面后按一次 Tab，选择 **Skip to content** 即可跳过导航。
+手机底部提供 **Home** 和 **Jobs** 快捷入口。**Assistant** 和 **Status** 在功能可用且账户有权使用时显示。点 **Menu** 查看完整页面列表。桌面端从账户菜单打开 **Getting started**。原有书签仍指向原来的页面。
+
+**Home** 的数据集、检查点和通知列表默认每 60 秒刷新一次，当 **Running work** 或 **Machines** 检测到作业运行时，每 30 秒刷新一次。如果布局中没有这两个组件，则保持 60 秒的间隔。通知铃铛发现新消息后也会更新通知列表。
+
+默认配置下，收起的设备摘要每 15 秒刷新一次。打开状态面板或实时视图后默认每 2 秒刷新。多个视图共享最快的请求频率。在 **Monitoring** 展开设备可查看曲线。**Not reporting** 列出近期没有测量值的设备，有历史样本时还会显示最后采样时间。
+
+点击顶栏的 **Search**，或在 macOS 上按 **⌘K**，在 Windows 和 Linux 上按 **Ctrl+K**。输入页面名或分组名的一部分，例如 `training metrics`、`scene editor`、`scene recordings`、`archive`、`OpenVLA`、`SimReady` 或 `devices`。页面结果排在最前，其后按名称或 ID 列出你可以打开的记录：检查点、训练运行、仿真运行、数据集、研究、场景、场景录制、设备、机器、竞技场模型、RSI 线路和适配器，管理员还能找到账户和工作区。搜索框留空时，**Recent** 最多显示五条最近打开的记录，并按当前账户和工作区重新核对可见性。每类记录最多显示五条，仿真运行只搜索最新的 500 条。搜索在打开时读取一次各个列表，之后新建的记录要下次打开搜索才会出现。如果某个列表读取失败，搜索会用一行文字说明哪些记录未能搜索，关闭后重新打开即可重试。选中记录会打开它所在的页面；页面没有直达链接时（例如设备）打开对应列表。用方向键选择，按回车打开，按 Esc 退出。结果取决于当前安装和工作区权限。在文本框之外按 **?** 可查看键盘快捷键。打开新页面后按一次 Tab，选择 **Skip to content** 即可跳过导航。
 
 **Training** 概览在同一页显示运行卡片、评测结果和训练曲线。切换到 **Manage runs** 再返回时，已选的训练运行和对比会保留。在 **Annotation** 和 **Augmentation** 之间切换时，当前数据集版本也会保留。如需切换版本，可使用版本选择器，或返回 **Datasets**。
 
@@ -36,9 +44,9 @@
 
 工作台会随窗口大小等比例调整文字、图标、控件和图表。还可以使用浏览器的缩放功能调整显示大小。手机端的 **Menu** 打开全部页面，**Research assistant** 中的对话气泡打开会话列表 **Conversations**。
 
-在 **Home** 选择研究快捷入口可直接打开各模块。没有运行或排队的作业时，**Running work** 只显示一行说明，点 **Open Jobs** 可查看本工作区的全部作业。
+在 **Home** 选择研究快捷入口可直接打开各模块。没有运行或排队的作业时，**Running work** 只显示一行说明，点 **Open Jobs** 可打开本工作区的作业列表。
 
-**Platform → Jobs** 按时间从新到旧列出当前工作区的仿真运行、场景录制、训练运行和评测，显示类型、状态、发起人和开始时间。可按类型和状态筛选，点击任一行打开对应记录。进行中的状态按站点的训练轮询间隔刷新。各类作业的完整历史仍在 **Run history**、**Manage runs** 和 **Benchmarks** 中。发起人是启动作业的账户；记录发起人之前的作业显示 **—**。失去该工作区的访问权限后，列表会清空并给出说明。
+**Jobs** 按从新到旧的顺序，最多显示当前工作区内 100 条匹配的仿真运行、场景录制、训练运行和评测。可输入名称、编号或发起人搜索，也可按类型、状态、机器筛选。有权查看对应计算记录时，列表还会显示机器、排队位置或执行进度，以及已知的耗时。缺少的数据以 **—** 表示。点击行可打开原始记录。默认情况下，有任务在运行时，训练和评测列表每 2.5 秒刷新，场景录制列表每 30 秒刷新。上述列表空闲时改为每 60 秒刷新。仿真历史每 30 秒刷新。可在 **Run history**、**Manage runs** 或 **Benchmarks** 查看更早的记录。失去工作区访问权限后列表会清空。
 
 打开 **Evaluation → Compare checkpoints** 且未指定检查点时，DOZO 会优先选择使用同一已核验评测协议的两个检查点。手动选择和链接中指定的检查点优先。
 
@@ -46,9 +54,23 @@
 
 工作区编辑者可选 **Home → Build a scene**，或 **Getting started → Simulation → Scene editor**。在[场景编辑器](scene-studio.zh-CN.md)放入一台机械臂，点 **Save scene**。再点 **Set up a demonstration** 跳转到录制设置。确认仿真引擎、任务和机械臂后，点 **Run simulation** 才会提交仿真。
 
-在 **Compute** 点 **Check recipe readiness** 可查看 Simulation Computer 能运行的训练配方和各自缺少的条件。**Training → Manage runs** 提供数据集准备、场景录制和基础模型设置入口。点 **OpenVLA setup guide** 可查看安装命令。从数值配方打开 **Datasets** 会选中对应的输入通道，选 **All channels** 可清除筛选。
+在 **Compute** 点 **Check recipe readiness** 可查看 Simulation Computer 能运行的训练配方和各自缺少的条件。**Data & training → Manage runs** 提供数据集准备、场景录制和基础模型设置入口。点 **OpenVLA setup guide** 可查看安装命令。从数值配方打开 **Datasets** 会选中对应的输入通道，选 **All channels** 可清除筛选。
 
 **Simulation** 监视器显示内置示例的输出。即使 GPU 空闲，内置示例也需要先配置视觉模型。场景预览和脚本演示可使用已安装的仿真器，无需视觉模型。在 **Run history → Scene recordings** 查看它们的结果。完成的演示可为场景策略训练提供回合数据。要构建数值数据集，请在 **Datasets** 选择符合条件的仿真记录。
+
+要停止当前内置仿真，请在 **Run monitor** 中选中它并点击 **Cancel**。工作区编辑者也可以在运行详情页取消。按钮会显示 **Cancelling…** 并禁用，直到状态变化。系统给原生进程最多 10 秒退出，再停止其余辅助进程。正常情况下请预留 15 秒释放资源。对于 Isaac 和工作单元运行，即使启动器异常退出，独立守护进程也会保留 GPU 和预览占用，直到 Docker 确认本次运行的容器已删除。如果 Docker 暂不可用，清理可能需要更长时间。**Cancelled** 保留日志和已生成的文件，不计分。运行超时则显示 **Failed** 并注明时限秒数。
+
+### 对照黄方块抓取记录
+
+下表列出[抓取配置](../configs/simulation/grasp.json)的默认值。回看历史结果时，请以该次保存的配置和仿真器修订为准。保持阶段持续完整的 1 秒，最低抬升达到 50 毫米，双侧夹爪同时接触的步数占比至少为 95%，并且全程不接触桌面，才算通过。控制器输入和计分窗口有差异，比较时请按协议分组。
+
+| 证据 | 内置 MuJoCo | 内置 Isaac | 场景编辑器 |
+| --- | --- | --- | --- |
+| 选点 | 取选中像素所在黄色区域的中心。绿色通道值须大于 65，面积为 16 至 2,500 像素。 | 取选中黄色区域的中心，面积为 16 至 2,000 像素。没有单独的绿色通道下限。 | 视觉定位方法通过标定相机将选中像素投影到指定方块的顶面。 |
+| 原生测量 | 500 Hz，读取物理求解器中的夹爪和桌面有效接触。 | 240 Hz，接触力须大于 0.001 牛。 | 按选定引擎的频率测量，使用末尾完整 1 秒的数据。测量窗口不完整时不作判定。 |
+| 完成记录 | `result.json` 包含 `engine`、`seed`、`simulator_revision` 和顶层 `status`。 | `result.json` 包含 `engine`、`simulator_revision` 和 `status`。完成保持测量时另有 `native_control_steps`。 | `report.json` 分别记录 `engine` 和 `engine_version`。方法与对照运行记录 `target_id` 和 `metrics.task_success`。 |
+| 选点失败 | 有可见目标却未选中时记录 `grasp_failed` 和 `target_missed`。空白帧算运行错误。 | 单次选点沿用同一规则。多轮策略可以重试。进入保持阶段前耗尽预算时，记录 `budget_censored` 和 `valid_for_success_rate=false`。 | 视觉定位方法记录决策和 `selected_center_m`。保持测量决定最终结果。 |
+| 进度与回放 | 可用时提供含 JPEG 的 `mujoco-event.json`、`trajectory.jsonl`、`hold.jsonl` 和 `replay.mp4`。 | 可用时提供含 JPEG 的 `isaac-grasp-event.json`、同名轨迹与保持记录，以及 `replay.mp4`。 | 可用时提供 `progress.json`、`frame.jpg`、`trace.jsonl` 和 `replay.mp4`。 |
 
 ## 模型榜（Model arena）
 
@@ -58,7 +80,7 @@
 
 打开 RoboDojo 榜单，可同时查看汇总得分、成功率、维度及逐任务数据。用 **Task results for model** 切换参评模型。其他整理自论文的榜单展示来源已报告的子套件。本地评测展示运行报告中的逐任务指标及观测数量。导入榜单保留其他原始表列及其名称。
 
-总览是一张矩阵：每行是一个基础模型，按发布机构分组；每列是一个 benchmark。顶部的 RoboDojo 卡片显示每个赛道的第一名，以及模型榜中排名最高的模型。列分为 **Official leaderboards**（发布方名次）、**From papers**（Arena 名次）、**Lab · ours** 和 **Imported** 几组。变体的成绩显示在基础模型的单元格中：例如 π0.5 的 RoboDojo 单元格来自 π0.5 的 RoboDojo 参赛条目，单元格左上角有圆点，悬停时显示变体名称。打开 **Variants as rows** 后，每个变体单独占一行。**Has a result** 隐藏所选列中没有成绩的行，**Publisher** 和 **Fits** 可进一步筛选。悬停单元格可查看数值、名次、协议和来源，点击则打开对应榜单或本地运行。勾选二至四个模型后，可在底部的 **Compare** 栏中比较。横线表示该模型在此协议下没有公开成绩。
+总览是一张矩阵：每行是一个基础模型，按发布机构分组；每列是一个 benchmark。列分为 **Official leaderboards**（发布方名次）、**From papers**（Arena 名次）、**Lab · ours** 和 **Imported** 几组。变体的成绩显示在基础模型的单元格中：例如 π0.5 的 RoboDojo 单元格来自 π0.5 的 RoboDojo 参赛条目，单元格左上角有圆点，悬停时显示变体名称。打开 **Variants as rows** 后，每个变体单独占一行。**Has a result** 隐藏所选列中没有成绩的行，**Publisher** 和 **Fits** 可进一步筛选。悬停单元格可查看数值、名次、协议和来源，点击则打开对应榜单或本地运行。勾选二至四个模型后，可在底部的 **Compare** 栏中比较。横线表示该模型在此协议下没有公开成绩。
 
 **Color** 默认按列内高低着色，选择 **0–100** 则对有绝对刻度的单位使用统一色阶。选中 **Full model list** 时，表格底部列出尚未收录为模型的 RoboDojo 参赛条目，并给出建议对应关系（例如 RDT → RDT-1B）。**Hide entrant rows** 收起这些行，**Show as rows** 重新显示。
 
@@ -82,7 +104,7 @@
 
 点 **Sources → Import a leaderboard or paper**，或在总览中点 **Import**。导入分四步：
 
-1. **Source**：粘贴公开的 HTTPS 链接，可以是 arXiv 论文、论文 PDF、带表格的榜单网页、Hugging Face 榜单数据集或 Space，也可以是 CSV、JSON 导出。**Recognized as** 显示系统将如何读取该链接。已有文件时选 **Upload CSV or JSON**，并填写发布方网址。然后点 **Read source**。
+1. **Source**：粘贴公开的 HTTPS 链接，可以是 arXiv 论文、论文 PDF、带表格的榜单网页、Hugging Face 榜单数据集或 Space，也可以是 CSV、JSON 导出。**Recognized as** 显示系统将如何读取该链接。已有文件时选 **Upload CSV, JSON or PDF**，并填写发布方网址。然后点 **Read source**。
 2. **Read**：Simulation Computer 下载来源并列出读取结果。arXiv 链接会读取论文的 HTML 版本，保留表格标题、合并表头和分节行。arXiv PDF 链接或其他 PDF 用 PyMuPDF 读取，并显示所选表格在页面上的截图。选择包含成绩的表格；**Checked** 会列出成绩列中不是数字的单元格。
 3. **Match**：核对模型列和成绩列，填写榜单名称、评测协议、指标、单位和排名方向。只有确认模型身份时才映射到 Arena 模型。系统会预先匹配名称完全一致的行，可以修改。未映射的行保留发布方原名。例如，OpenVLA-OFT 论文表 I 中 π0 的 LIBERO 平均成功率为 94.2%，OpenVLA 为 76.5%。
 4. **Add**：点 **Add leaderboard** 后，当前工作区才会保存成绩和原始文件。在 **Columns** 中勾选该榜单即可加入总览。在榜单页面，**Download source snapshot** 下载保存的原始文件，**Refresh leaderboard** 重新读取在线来源（失败时保留上一次可用的成绩），**Remove leaderboard** 经确认后删除。查看者可以阅读榜单和选列；编辑者可以导入、刷新和删除。[打开导入页面](/workbench/?view=imports#arena)
@@ -103,7 +125,7 @@
 
 ### 刷新来源与审核变化
 
-已登录的查看者可以读取公开成绩以及获准访问的实验室记录。编辑者点 **Refresh results → Pull all now** 可手动拉取所有登记来源、查看各来源进度或停止拉取。拉取完成后，**Pull N with problems** 只重新读取有变化或无法访问的来源，每行的重试按钮只读取该行的来源，其余来源保留上次的读取结果。配置了表格解析器的来源会重新提取成绩，其余来源核对模型版本、参数量等元数据。来源读取失败时，之前的有效成绩仍然保留。随部署提供的发布方快照已有可复核证据，符合参考协议即可进入排行。管理员可在 **Review** 单独确认快照、接受检测到的变化，或保留旧值。**Change log** 记录审核人和操作时间。
+已登录的查看者可以读取公开成绩以及获准访问的实验室记录。编辑者点 **Refresh results** 或 **Sources → Pull all now** 可手动拉取所有登记来源、查看各来源进度或停止拉取。拉取完成后，**Pull N with problems** 只重新读取有变化或无法访问的来源，每行的重试按钮只读取该行的来源，其余来源保留上次的读取结果。配置了表格解析器的来源会重新提取成绩，其余来源核对模型版本、参数量等元数据。来源读取失败时，之前的有效成绩仍然保留。随部署提供的发布方快照已有可复核证据，符合参考协议即可进入排行。管理员可在 **Review** 单独确认快照、接受检测到的变化，或保留旧值。**Change log** 记录审核人和操作时间。
 
 文档版本、内容摘要或评测回合数发生变化时，原来的可比条件需要重新核对。接受新成绩后，平台保存其证据并将其列在参考信息区。为这份文档重新登记参考协议后，它才进入正式排行。来源读取失败或表格不完整时，旧成绩保留，其他来源继续刷新。新接受的参数量会关联到固定版本的模型元数据。如果刷新成功且发布方已撤回该字段，系统会取消此前待审核的参数变更。
 
@@ -115,7 +137,7 @@
 
 ## 管理实验
 
-打开 **Run history → Scene recordings**，可跨场景搜索场景录制，按名称、运行 ID、状态或仿真器筛选。返回 **Run history** 时保留筛选条件和已选的归档分析标签页。**Open replay** 返回当时保存的场景版本和录像。**Checkpoints** 可查看保存的模型文件、大小、训练指标和关联的评测，使用标签、收藏和筛选查找模型。移入回收站后保留运行历史；符合条件的权重可从回收站单独确认后永久删除。账户菜单中的 **Settings** 会在当前页面上方打开弹窗，浏览器显示偏好和共享研究默认值都需要手动保存。[场景文件和在线模型库手册](scene-studio.zh-CN.md) · [研究配置](research-config.zh-CN.md)
+打开 **Run history → Scene recordings**，可跨场景查找场景录制。可以按场景名称、运行 ID 或状态搜索，并按仿真器或实验类型筛选。返回 **Run history** 时保留筛选条件和已选的归档分析标签页。**Open replay** 返回当时保存的场景版本和录像。存储记录已损坏的运行仍留在列表中，状态为 **Unreadable**，从备份恢复其 `job.json` 后可再次打开。**Checkpoints** 可查看保存的模型文件、大小、训练指标和关联的评测，使用标签、收藏和筛选查找模型。移入回收站后保留运行历史；符合条件的权重可从回收站单独确认后永久删除。账户菜单中的 **Settings** 会在当前页面上方打开弹窗，浏览器显示偏好和共享研究默认值都需要手动保存。[场景文件和在线模型库手册](scene-studio.zh-CN.md) · [研究配置](research-config.zh-CN.md)
 
 
 在 **Spatial** 中，点数反映深度相机的数据。旁边的机械臂状态会显示仍在加载的 URDF 或 STL 文件名。网页会重试中断的下载，全部网格就绪后再显示两台机械臂。机器人网格由 Simulation Computer 提供，相机和遥测请求由 Simulation Computer 转发给 Onboard Computer。
@@ -126,10 +148,32 @@
 
 使用平台管理员账号先在 **Hardware → Library** 添加型号，再打开 **Hardware → Devices**，点击 **Register device**，为每台设备分配独立 ID，选择型号，填写实验用途、接口和可选的序列号或资产编号，点击 **Register** 保存。支持离线登记。每一行都有 **Edit** 和 **Remove**，删除时只确认一次。删除型号前，应先移除或重新分配引用它的设备，删除后页面返回硬件库。
 
-关联现有监控数据源后，页面会显示对应设备的实时状态。工作站最近一次 USB 扫描到的设备会出现在观测来源列表中。扫描读取 Onboard Computer 的 Linux USB 描述符，时间表示上一次观察到设备的时刻。USB 绑定包含物理端口，更换插口后需重新关联。尚未绑定的设备显示 **Registered**。自定义型号用于资产登记，传感器采集、机械臂控制和场景几何分别需要兼容的驱动或模型文件。
+关联现有监控数据源后，页面会显示对应设备的实时状态。工作站最近一次 USB 扫描到的设备会出现在观测来源列表中。扫描读取 Onboard Computer 的 Linux USB 描述符，时间表示上一次观察到设备的时刻。USB 绑定包含物理端口，更换插口后需重新关联。尚未绑定的设备显示 **Registration only**。自定义型号用于资产登记，传感器采集、机械臂控制和场景几何分别需要兼容的驱动或模型文件。
 
-Simulation Computer 将登记信息、版本及审计事件持久保存在账号数据库中。多用户同时编辑同一条记录时，应先刷新再保存。登记操作只更改资产目录。
+Simulation Computer 将登记信息、版本及审计事件持久保存在账号数据库中。登记操作只更改资产目录。
 
 ## 页面加载与同步
 
 打开页面会先显示布局和表头，数据到达后逐块填入。同步间隔内返回目录会复用当前工作区的快照，刷新浏览器可立即请求当前页面。服务暂时超时时会保留已读结果和打开的表单；确认权限变化或会话过期时会清除私有数据。空闲列表按配置的间隔同步，进行中的运行和设备遥测使用各自的实时更新频率。
+
+### 保留编辑内容
+
+在对话框内选中文字并拖到框外松开鼠标，对话框会保持打开。要关闭对话框，可点击 **Cancel**、按 **Escape** 或点击背景。如果保存时网关超时，服务器仍有可能已经接受更改，请先查看记录再重试。启动仿真时遇到超时，请先到 **Run history** 确认运行是否已经创建。
+
+如果其他人先保存了同一条研究登记、设备或硬件库条目，编辑器会保留草稿并读取当前版本。展开当前记录，与表单里的内容比对，确认要保留的值后再次保存。新登记仍需使用未被占用的 ID。
+
+在 **World transfer** 的同一实验内切换步骤时，已选的训练录制会保留。在 **Scene editor** 中保存场景新版本时，运行设置会保留。在 **Foundation models** 中，离开数值输入框时会检查新的参数。等最新检查结果就绪后再启动运行。
+
+### 查看长榜单
+
+在 **Model arena → Leaderboards** 中启用 **Full model list** 后，较长的公开榜单先显示 50 行。点击 **Show all** 查看其余行。搜索、筛选和排序始终作用于整张榜单。**Overview** 页头显示模型和基准数量、来源更新时间及需要核对的条目入口。将鼠标悬停在分数上或用键盘将焦点移到分数上，即可查看依据和名次。
+
+### 查看测量数据和启动任务
+
+点击 **Simulation → Show trends** 展开 Simulation Computer 的读数。用 **Show data table** 查看图中数值，可通过键盘浏览，按 Esc 关闭。在 **Run history** 中可切换 **Runs**、**Analysis** 和 **Trash**。停止输入 250 毫秒后才会发起搜索，读取新结果时仍显示上一次的记录。
+
+**Datasets** 和 **Manage runs** 将次要操作收在 **More** 中。选择 **Training → New training run** 打开启动表单。操作不可用时，先查看旁边的原因。无法读取的记录会显示错误，并停用对应的操作。在 **Checkpoints** 中至少选中两条记录才能比较。未上报的存储大小显示为破折号，所有记录都缺失时会隐藏此列。
+
+### 保存多个设置分区的修改
+
+先查看分区开头的适用范围。**Save all changes** 会依次保存已修改的分区。如只需保存工作区的覆盖值或节点策略，可使用对应分区内的保存按钮。如果后面的分区保存失败，弹窗会列出已保存的分区。重试前请核对剩余草稿。如发生版本冲突，请先核对最新保存的值，再提交新的修改。

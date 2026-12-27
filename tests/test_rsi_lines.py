@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest import mock
 
 from dozo.core import research_components
-from dozo.core.records import write_json
+from dozo.core.records import digest_json, write_json
 from dozo.core.research_config import ConfigChanged
 from dozo.data.integrity import IntegrityError
-from dozo.robot_learning.evaluation import study_runs
+from dozo.robot_learning.evaluation import study_records, study_runs
 from dozo.robot_learning.rsi import lines, profile, records, recipe, store
 from tests.test_rsi_profile import use_release_profile
 
@@ -61,7 +61,7 @@ class LinesTest(unittest.TestCase):
                                      kind="initial", decision=None)
         return self.set(state="awaiting_approval", generation=g, current=initial["id"],
                         current_sha256=initial["sha256"],
-                        pending={"generation": g, "kind": kind, "sha256": records.digest(artifact)})
+                        pending={"generation": g, "kind": kind, "sha256": digest_json(artifact)})
 
     def test_new_line_carries_the_driver_fields(self):
         for name, value in (("pending", None), ("next_verdict", None), ("current_sha256", None),
@@ -137,7 +137,7 @@ class LinesTest(unittest.TestCase):
         record, content = store.revision(self.root, "lab", line["id"], line["current"])
         self.assertEqual((record["kind"], record["parent"], record["generation"], record["artifact"]),
                          ("approve", initial, 1, B))
-        self.assertEqual(line["current_sha256"], records.digest(B))
+        self.assertEqual(line["current_sha256"], digest_json(B))
         self.assertEqual((line["next_verdict"], line["pending"], line["state"]), ("approve", None, "running"))
         approval = json.loads((store._line_dir(self.root, "lab", line["id"]) / "approvals" / "1.json").read_bytes())
         self.assertEqual((approval["verdict"], approval["actor"]), ("approve", "ed"))
@@ -148,7 +148,7 @@ class LinesTest(unittest.TestCase):
         line = self.read()
         record, _ = store.revision(self.root, "lab", line["id"], line["current"])
         self.assertEqual((record["kind"], record["artifact"]), ("rollback", C))
-        self.assertEqual(line["current_sha256"], records.digest(C))
+        self.assertEqual(line["current_sha256"], digest_json(C))
 
     def test_an_approved_rollback_names_the_revision_it_restores(self):
         store.write_generation_file(self.root, "lab", self.line["id"], 2, "rollback.json", A)
@@ -157,15 +157,15 @@ class LinesTest(unittest.TestCase):
         promoted = store.add_revision(self.root, "lab", self.line["id"], B, parent=initial["id"], generation=1,
                                       kind="approve", decision="approve")
         self.set(state="awaiting_approval", generation=2, current=promoted["id"], current_sha256=promoted["sha256"],
-                 pending={"generation": 2, "kind": "rollback", "sha256": records.digest(A)})
+                 pending={"generation": 2, "kind": "rollback", "sha256": digest_json(A)})
         self.act("approve")
         line = self.read()
         record, _ = store.revision(self.root, "lab", line["id"], line["current"])
         self.assertEqual((record["kind"], record["parent"], record["artifact"], record["restored"]),
                          ("rollback", promoted["id"], A, initial["id"]))
-        self.assertEqual(store.restored(self.root, "lab", line["id"], promoted["id"], records.digest(A)), initial["id"])
-        self.assertIsNone(store.restored(self.root, "lab", line["id"], promoted["id"], records.digest(C)))
-        self.assertIsNone(store.restored(self.root, "lab", line["id"], None, records.digest(A)))
+        self.assertEqual(store.restored(self.root, "lab", line["id"], promoted["id"], digest_json(A)), initial["id"])
+        self.assertIsNone(store.restored(self.root, "lab", line["id"], promoted["id"], digest_json(C)))
+        self.assertIsNone(store.restored(self.root, "lab", line["id"], None, digest_json(A)))
 
     def test_rollback_approval_refuses_damaged_ancestry_before_recording_the_verdict(self):
         before = self.pending(kind="rollback", artifact=A)
@@ -232,7 +232,7 @@ class LinesTest(unittest.TestCase):
         line = self.read()
         self.assertEqual(line["history"][-1]["actor"], "alice")
         self.assertEqual(len(list((store._line_dir(self.root, "lab", line["id"]) / "revisions").iterdir())), 2)
-        self.assertEqual((line["state"], line["current_sha256"]), ("running", records.digest(B)))
+        self.assertEqual((line["state"], line["current_sha256"]), ("running", digest_json(B)))
 
     def test_interrupted_approval_can_keep_the_current_artifact_without_rewriting_the_receipt(self):
         current = self.pending()["current"]
@@ -243,7 +243,7 @@ class LinesTest(unittest.TestCase):
         original = receipt.read_bytes()
         (folder / "generations" / "1" / "candidate.json").unlink()
         line = self.act("rollback", revision=current)
-        self.assertEqual((line["state"], line["pending"], line["current_sha256"]), ("paused", None, records.digest(A)))
+        self.assertEqual((line["state"], line["pending"], line["current_sha256"]), ("paused", None, digest_json(A)))
         self.assertEqual(receipt.read_bytes(), original)
 
     def test_decline_records_and_sets_next_verdict(self):
@@ -269,12 +269,12 @@ class LinesTest(unittest.TestCase):
     def test_resume_after_code_changed_revalidates_and_repins(self):
         self.set(state="paused", reason="code_changed", plugin_digest="old", code_revision={"source": "old"})
         revision = {"source": "checkout-runtime", "digest": "d"}
-        with mock.patch.object(study_runs, "code_revision", return_value=revision) as called:
+        with mock.patch.object(study_records, "code_revision", return_value=revision) as called:
             self.act("resume")
         called.assert_called_once_with(recipe.__name__)
         line = self.read()
         self.assertEqual((line["state"], line["reason"], line["code_revision"]), ("running", None, revision))
-        self.assertEqual(line["plugin_digest"], records.digest(profile.plugin("example")))
+        self.assertEqual(line["plugin_digest"], digest_json(profile.plugin("example")))
 
     def test_resume_after_code_changed_refuses_settings_that_no_longer_fit(self):
         settings = dict(self.line["settings"], proposer="guess")
@@ -300,7 +300,7 @@ class LinesTest(unittest.TestCase):
             with self.assertRaises(IntegrityError):
                 store.revisions(self.root, "lab", self.line["id"])
         self.act("rollback", revision=first)
-        self.assertEqual(self.read()["current_sha256"], records.digest(A))
+        self.assertEqual(self.read()["current_sha256"], digest_json(A))
 
     def test_rollback_restores_an_earlier_artifact(self):
         first = self.pending()["current"]
@@ -313,7 +313,7 @@ class LinesTest(unittest.TestCase):
         self.assertEqual((record["kind"], record["parent"], record["artifact"], record["restored"]),
                          ("rollback", second["id"], A, first))
         self.assertEqual((line["state"], line["pending"], line["next_verdict"], line["current_sha256"]),
-                         ("paused", None, "manual", records.digest(A)))
+                         ("paused", None, "manual", digest_json(A)))
         # The next admission of this generation is a new request: its inputs changed.
         self.assertEqual(line["attempts"], {"1": 1})
         self.act("rollback", revision=second["id"])
@@ -366,11 +366,11 @@ class LinesTest(unittest.TestCase):
         self.act("rollback", revision=first)
         # The restored revision and the one it replaced stay on the chain.
         self.act("rollback", revision=promoted["id"])
-        self.assertEqual(self.read()["current_sha256"], records.digest(B))
+        self.assertEqual(self.read()["current_sha256"], digest_json(B))
 
     def test_cancel_clears_the_run_and_cancels_it(self):
         self.set(active_run="study-run-x")
-        with mock.patch.object(study_runs, "get", return_value=(None, {"state": "completed"})) as called:
+        with mock.patch.object(study_records, "get", return_value=(None, {"state": "completed"})) as called:
             self.act("cancel")
         called.assert_called_once_with(self.root, "lab", "study-run-x")
         line = self.read()
@@ -378,7 +378,7 @@ class LinesTest(unittest.TestCase):
 
     def test_cancel_tolerates_a_run_that_is_gone(self):
         self.set(active_run="study-run-x", state="paused")
-        with mock.patch.object(study_runs, "get", side_effect=KeyError("x")):
+        with mock.patch.object(study_records, "get", side_effect=KeyError("x")):
             self.act("cancel")
         self.assertEqual(self.read()["state"], "cancelled")
 
@@ -386,7 +386,7 @@ class LinesTest(unittest.TestCase):
         receipt = self.root / research_components.RECEIPT
         receipt.parent.mkdir(parents=True)
         write_json(receipt, {"schema_version": 1, "enabled": ["rsi"]})
-        started = mock.patch.dict(os.environ, {study_runs.INTERPRETER_ENV: sys.executable})
+        started = mock.patch.dict(os.environ, {study_records.INTERPRETER_ENV: sys.executable})
         started.start()
         self.addCleanup(started.stop)
         files = recipe.inputs(line=self.line["id"], workspace="lab", generation=0, seed=7, stream_key=0,
@@ -399,20 +399,20 @@ class LinesTest(unittest.TestCase):
         with mock.patch.object(study_runs, "_start", side_effect=ConfigChanged("held")):
             waiting = study_runs.launch_managed(self.root, "lab", "driver", request, owner, files)
         self.addCleanup(study_runs.cancel, self.root, "lab", waiting["id"])
-        self.assertEqual(waiting["state"], study_runs.WAITING)
+        self.assertEqual(waiting["state"], study_records.WAITING)
         self.set(active_run=waiting["id"])
 
         @contextmanager
         def authority():
             # Admission already holds launch.lock when it requests this same writer.
-            with (study_runs.directory(self.root) / "launch.lock").open("a") as probe:
+            with (study_records.directory(self.root) / "launch.lock").open("a") as probe:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
 
         lines.act(self.root, "lab", self.line["id"], "ed", "cancel",
                   {"base_revision": self.read()["n"]}, ownership=authority())
-        _, job = study_runs.get(self.root, "lab", waiting["id"])
+        _, job = study_records.get(self.root, "lab", waiting["id"])
         self.assertEqual(job["state"], "cancelled")
         self.assertIsNone(self.read()["active_run"])
 

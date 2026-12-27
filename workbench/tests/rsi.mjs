@@ -101,7 +101,9 @@ try {
   assert.ok(await button("Start line", dialog).isDisabled());
   await dialog.getByText(/0.05 means 5 percentage points/).waitFor();
   await dialog.getByText(/all paired healthy starts/).waitFor();
-  await dialog.getByRole("textbox", { name: "gain_margin" }).fill("5");
+  const margin = dialog.getByRole("textbox", { name: "gain_margin" });
+  assert.equal((await margin.boundingBox()).height, 40, "stacked gate uses default field height");
+  await margin.fill("5");
   const lineSummary = dialog.getByRole("complementary", { name: "This line" });
   await lineSummary.getByText(/For 5 percentage points, enter 0.05/).waitFor();
   await dialog.getByText(/Review the highlighted gate values/).waitFor();
@@ -481,7 +483,7 @@ try {
   // Only the coin flip is listed: neither the managed study nor the one that takes a revision.
   assert.deepEqual((await json(off + "/api/studies/catalog")).studies.map((s) => s.id), ["coin-flip"]);
   assert.equal(await page.getByRole("combobox", { name: "Study" }).count(), 0);
-  // A link to the managed study says it is unavailable, and the RSI pages answer with the 404 page.
+  // A link to the managed study says it is unavailable, and direct RSI links explain the missing component.
   await page.goto(off + "/workbench/?study=rsi-generation#studies");
   await page.getByRole("heading", { name: "Study unavailable" }).waitFor();
   assert.equal(new URL(page.url()).searchParams.get("study"), "rsi-generation");
@@ -491,8 +493,8 @@ try {
   assert.equal(await page.getByText("Started by RSI lines.").count(), 0);
   for (const address of ["/workbench/#rsi", `/workbench/?line=${lineId}#rsi`]) {
     await page.goto(off + address);
-    await page.getByRole("heading", { name: "This page isn’t on the table" }).waitFor();
-    await page.getByText("Error 404").waitFor();
+    await page.getByText("RSI is not installed on this site.", {exact:true}).waitFor();
+    assert.equal(await page.getByText("Error 404").count(), 0);
     assert.equal(await navLink("RSI").count(), 0);
   }
   // The RSI API answers 404 to reads and writes, and Settings lists RSI as not installed.

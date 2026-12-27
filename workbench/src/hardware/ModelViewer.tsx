@@ -1,6 +1,7 @@
 // A standalone 3D view of one library package. URDF and glTF draw in the browser; joints move with sliders.
 // The model page in HardwarePage loads it lazily once the package manifest has answered; packageGeometry fetches the
 // package's files.
+import { orbitKeyboard } from "../navigation";
 import { useEffect, useRef, useState } from "react";
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -75,7 +76,13 @@ export function ModelViewer({ manifest }: { manifest: Manifest }) {
           if (!originals.has(mat)) originals.set(mat, { transparent: mat.transparent, opacity: mat.opacity, wireframe: mat.wireframe });
           const original = originals.get(mat)!;
           if ("wireframe" in mat) mat.wireframe = m === "wire" || original.wireframe;
-          mat.transparent = m === "frames" || original.transparent;
+          // Opaque Three.js shaders force alpha to one. Recompile on transitions
+          // so an opaque link actually reveals the axes in frame mode.
+          const transparent = m === "frames" || original.transparent;
+          if (mat.transparent !== transparent) {
+            mat.transparent = transparent;
+            mat.needsUpdate = true;
+          }
           mat.opacity = m === "frames" ? Math.min(original.opacity, 0.35) : original.opacity;
         }
       });
@@ -86,6 +93,7 @@ export function ModelViewer({ manifest }: { manifest: Manifest }) {
       fit, mode: applyMode,
       joint: (name, value) => { robot?.setJointValue(name, value); render(); },
     };
+    const stopKeyboard = orbitKeyboard(canvas, camera, orbit.target, () => orbit.update(), fit);
     orbit.addEventListener("change", render);
     const resize = new ResizeObserver(() => {
       const w = el.clientWidth, h = el.clientHeight;
@@ -116,6 +124,7 @@ export function ModelViewer({ manifest }: { manifest: Manifest }) {
       controller.abort();
       cancelAnimationFrame(frame);
       resize.disconnect();
+      stopKeyboard();
       orbit.dispose();
       lighting.dispose();
       disposeModel(world);

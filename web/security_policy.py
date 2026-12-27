@@ -22,12 +22,15 @@ POLICY_LIMITS = {
     "recovery_code_count": (4, 16),
     "http_max_connections": (8, 512),
     "http_read_timeout_s": (5, 300),
+    "http_header_timeout_s": (2, 120),
+    "http_max_pending_per_client": (6, 512),
 }
+# Shipped values of settings that a security.json saved by an operator before they existed does not name.
+ADDED = {"factory_login_mode": "operator_device", "http_header_timeout_s": 10, "http_max_pending_per_client": 32}
 
 
 def read_policy(path=CONFIG):
-    values = json.loads(path.read_text())
-    values.setdefault("factory_login_mode", "operator_device")
+    values = {**ADDED, **json.loads(path.read_text())}
     if values["factory_login_mode"] not in FACTORY_LOGIN_MODES:
         raise ValueError("Invalid factory administrator login mode.")
     if set(values) != set(POLICY_LIMITS) | {"factory_login_mode"}:

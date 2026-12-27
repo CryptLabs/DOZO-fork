@@ -1,8 +1,10 @@
 """Observe a direct POSIX child's exit while reserving its process-group identity."""
 
 import os
+import signal
 import subprocess
 import sys
+import time
 
 
 if sys.platform == "darwin" and not hasattr(os, "waitid"):
@@ -71,3 +73,16 @@ def signal_child_group(pid, sig):
                 group, state = line.split()
                 if group == str(pid) and not state.startswith("Z"):
                     raise
+
+
+def stop_child_group(child, grace_s=5.0):
+    """Stop the process group that ``child`` leads: SIGTERM, up to grace_s for it to exit, then SIGKILL and reap it.
+
+    Call this before ``child`` is reaped. Afterwards its PID can belong to another process.
+    """
+    signal_child_group(child.pid, signal.SIGTERM)
+    deadline = time.monotonic() + grace_s
+    while child_exit_code(child.pid, block=False) is None and time.monotonic() < deadline:
+        time.sleep(.05)
+    signal_child_group(child.pid, signal.SIGKILL)
+    child.wait()

@@ -73,7 +73,7 @@ export async function checkFoundationTraining(browser, { origin, profile, resear
   const submittedId = "vla-" + "3".repeat(32);
   const dataId = "mini-reach";
   const source = { url: "https://github.com/allenai/molmoact2", revision: "a".repeat(40), license: "Apache-2.0" };
-  const pretrain = { description: "Learn a base policy.", inputs: "Action-token trajectories", hardware: "Two GPUs", min_memory_gib: 16, weight: "base", job_parameters: ["steps"], sample_settings: { steps: 3 }, settings_help: { steps: "Optimizer updates" } };
+  const pretrain = { description: "Learn a base policy.", inputs: "Action-token trajectories", hardware: "Two GPUs", min_memory_gib: 16, weight: "base", job_parameters: ["steps", "batch"], sample_settings: { steps: 3, batch: 4 }, settings_help: { steps: "Optimizer updates", batch:"Batch size" } };
   const finetune = { ...pretrain, hardware: "One GPU", description: "Adapt a released checkpoint." };
   const dual = {
     id: "dual", label: "Two-stage fixture", source, description: "Test policy",
@@ -103,7 +103,7 @@ export async function checkFoundationTraining(browser, { origin, profile, resear
       ready, message, min_gpus: q.get("stage") === "pretrain" ? 2 : 1, max_gpus: 2,
       min_memory_gib: ready ? 16 : 0, min_total_memory_gib: ready ? 26.5 : 0,
       datasets: [{ id: dataId, label: "Pinned reach data" }, { id: "missing", label: "Unavailable data" }, ...registered.map(r => ({ id: r.id, label: r.label }))],
-      registered_parameters: { steps: 3 }, checks: [{ name: "Dataset", ready, message }],
+      registered_parameters: { steps: 3, batch: 8 }, checks: [{ name: "Dataset", ready, message }],
     } });
   });
   await page.route("**/api/training/vla**", route => {
@@ -185,7 +185,7 @@ export async function checkFoundationTraining(browser, { origin, profile, resear
     await register.getByRole("button", { name: "Register dataset" }).click();
     await register.waitFor({ state: "hidden" });
     assert.deepEqual(registered, [{ model: "dual", stage: "pretrain", import_id: imported.id, folder: "data/reach", id: "reach_demos",
-      label: "lab/Reach_Demos", settings: { steps: 3 } }]);
+      label: "lab/Reach_Demos", settings: { steps: 3, batch: 4 } }]);
     for (let i = 0; i < 50 && await selectedValue(dataset) !== "reach_demos"; i++) await page.waitForTimeout(100);
     assert.equal(await selectedValue(dataset), "reach_demos", "the registered dataset is selected");
     await choose(dataset, dataId);
@@ -198,10 +198,23 @@ export async function checkFoundationTraining(browser, { origin, profile, resear
     await page.getByText("Training parameters", { exact: true }).click();
     const steps = page.getByRole("spinbutton", { name: "Steps", exact: true });
     assert.equal(await steps.inputValue(), "3");
+    const parameterReads = [];
+    page.on("request", request => {
+      const values = new URL(request.url()).searchParams.get("parameters");
+      if (values) parameterReads.push(JSON.parse(values));
+    });
+    await steps.fill("200");
+    await steps.fill("2");
+    assert.equal(await start.isDisabled(), true);
+    const batch = page.getByRole("spinbutton", {name:"Batch", exact:true});
+    assert.equal(await batch.inputValue(), "8");
+    assert.deepEqual(parameterReads, []);
     await Promise.all([page.waitForResponse(r => {
       const value = new URL(r.url()).searchParams.get("parameters");
       return value && JSON.parse(value).steps === 2;
-    }), steps.fill("2")]);
+    }), steps.blur()]);
+    assert.deepEqual(parameterReads, [{steps:2}]);
+    assert.equal(await batch.inputValue(), "8");
     await start.click();
     await page.waitForURL(url => url.searchParams.get("job") === submittedId);
     assert.equal(starts.length, 1);

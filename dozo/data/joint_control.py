@@ -21,9 +21,16 @@ SCHEMA = {
 }
 
 
+_INVALID = (AttributeError, KeyError, TypeError, ValueError, OSError, OverflowError)
+
+
 def eligible(row, folder):
     if not folder or row.get("state") != "finished" or row.get("trashed") or row.get("simulator") != "robodojo":
         return False
+    return _recorded(folder)
+
+
+def _recorded(folder):
     sim = folder / "sim"
     return (plain_directory(folder) and plain_directory(sim) and plain_directory(sim / "observations")
             and regular(folder / "result.json") and regular(sim / "native_result.json")
@@ -61,6 +68,84 @@ def _state(sim, step, episode, append):
     return values
 
 
+def control_command(control, step, episode):
+    """Check the action source before pairing a native command with joints or RGB."""
+    if not isinstance(control, dict) or type(control.get("step")) is not int or control["step"] != step:
+        raise ValueError(f"Nonconsecutive control step, expected {step}")
+    if control.get("episode_id", episode) != episode:
+        raise ValueError(f"Control belongs to another episode at native step {step}")
+    # Legacy RGB recordings have no episode or observation IDs. A single
+    # decision in a native recording can command several subsequent steps.
+    if episode is not None or "observation_id" in control:
+        source = control.get("observation_id")
+        if not isinstance(source, str):
+            raise ValueError(f"Missing observation ID at native step {step}")
+        anchor, _, index = source.rpartition(":")
+        source_step = int(index) if index.isdecimal() else -1
+        if anchor != episode or not 0 <= source_step < step or str(source_step) != index:
+            raise ValueError(f"out-of-order or cross-episode control at native step {step}")
+    return _vector(control.get("command"), 14)
+
+
+def _transitions(sim, append):
+    """Pass every native record to append in reading order. Yield the start of the episode, then one transition per control."""
+    def timestamp(frames, step):
+        frame = append("sim/video-frames.jsonl", frames.readline())
+        index, t = frame["native_control_step"], frame["simulation_time_s"]
+        if type(index) is not int or index != step or type(t) not in (int, float) or not math.isfinite(t):
+            raise ValueError(f"invalid simulated time at native step {step}")
+        return t
+
+    with open_native(sim / "native_result.json") as f:
+        native = append("sim/native_result.json", f.read())
+    episode, count = native["episode_id"], native["native_control_steps"]
+    if not isinstance(episode, str) or not episode or type(count) is not int or count < 1:
+        raise ValueError("invalid native terminal episode identity/control count")
+    with open_native(sim / "actions.jsonl") as actions, open_native(sim / "video-frames.jsonl") as frames:
+        before, t = _state(sim, 0, episode, append), timestamp(frames, 0)
+        yield episode, t
+        for step in range(1, count + 1):
+            control = append("sim/actions.jsonl", actions.readline())
+            action = control_command(control, step, episode)
+            after, next_t = _state(sim, step, episode, append), timestamp(frames, step)
+            dt = next_t - t
+            if not math.isfinite(dt) or dt <= 0:
+                raise ValueError(f"nonincreasing simulation time at native step {step}")
+            yield dict(t_s=t, dt_s=dt, step=step, state=before, action=action, next_state=after)
+            before, t = after, next_t
+        if actions.readline() or frames.readline():
+            raise ValueError("extra actions or frame timestamps beyond native terminal control count")
+
+
+def _entry(path, raw):
+    """Encode one native record as the archive line and return it with its decoded object."""
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} is not a JSON object")
+    return (json.dumps({"path": path, "raw": raw.decode("utf-8")}, separators=(",", ":")) + "\n").encode(), value
+
+
+def records_digest(folder):
+    """Identify the native records that capture() pins, or return None for a folder without a complete episode."""
+    if not _recorded(folder):
+        return None
+    sha, size = hashlib.sha256(), 0
+
+    def append(path, raw):
+        nonlocal size
+        entry, value = _entry(path, raw)
+        sha.update(entry)
+        size += len(entry)
+        return value
+
+    try:
+        for _ in _transitions(folder / "sim", append):
+            pass
+    except _INVALID:
+        return None
+    return {"sha256": sha.hexdigest(), "bytes": size}
+
+
 def capture(row, folder, temporary):
     """Emit one 14D action-conditioned example per executed native control."""
     if not eligible(row, folder):
@@ -74,58 +159,36 @@ def capture(row, folder, temporary):
         # depend on whether state.json was pretty printed or whether a final newline had been written.
         def append(path, raw):
             nonlocal instruction
-            value = json.loads(raw)
-            if not isinstance(value, dict):
-                raise ValueError(f"{path} is not a JSON object")
+            entry, value = _entry(path, raw)
             if path == "sim/observations/000000/state.json":
                 text = value.get("instruction")
                 instruction = text if isinstance(text, str) and text.strip() else None
-            entry = (json.dumps({"path": path, "raw": raw.decode("utf-8")}, separators=(",", ":")) + "\n").encode()
             source.write(entry)
             native_digest.update(entry)
             return value
 
-        def timestamp(frames, step):
-            frame = append("sim/video-frames.jsonl", frames.readline())
-            index, t = frame["native_control_step"], frame["simulation_time_s"]
-            if type(index) is not int or index != step or type(t) not in (int, float) or not math.isfinite(t):
-                raise ValueError(f"invalid simulated time at native step {step}")
-            return t
-
         try:
-            with open_native(sim / "native_result.json") as f:
-                native = append("sim/native_result.json", f.read())
-            episode, count = native["episode_id"], native["native_control_steps"]
-            if not isinstance(episode, str) or not episode or type(count) is not int or count < 1:
-                raise ValueError("invalid native terminal episode identity/control count")
-            with open_native(sim / "actions.jsonl") as actions, open_native(sim / "video-frames.jsonl") as frames:
-                before, t = _state(sim, 0, episode, append), timestamp(frames, 0)
-                first = t
-                for step in range(1, count + 1):
-                    control = append("sim/actions.jsonl", actions.readline())
-                    anchor, separator, source_step = control["observation_id"].rpartition(":")
-                    if (type(control["step"]) is not int or control["step"] != step
-                            or anchor != episode or not separator or not source_step.isdecimal() or int(source_step) >= step):
-                        raise ValueError(f"out-of-order or cross-episode control at native step {step}")
-                    action = _vector(control["command"], 14)
-                    after, next_t = _state(sim, step, episode, append), timestamp(frames, step)
-                    dt = next_t - t
-                    if not math.isfinite(dt) or dt <= 0:
-                        raise ValueError(f"nonincreasing simulation time at native step {step}")
-                    sample = dict(t_s=t, dt_s=dt, step=step, state=before, action=action, next_state=after)
-                    encoded = (json.dumps(sample, separators=(",", ":"), allow_nan=False) + "\n").encode()
-                    channel.write(encoded)
-                    channel_digest.update(encoded)
-                    before, t = after, next_t
-                if actions.readline() or frames.readline():
-                    raise ValueError("extra actions or frame timestamps beyond native terminal control count")
-        except (AttributeError, KeyError, TypeError, ValueError, OSError, OverflowError) as error:
+            transitions = _transitions(sim, append)
+            episode, first = next(transitions)
+            count = 0
+            for sample in transitions:
+                count += 1
+                encoded = (json.dumps(sample, separators=(",", ":"), allow_nan=False) + "\n").encode()
+                channel.write(encoded)
+                channel_digest.update(encoded)
+        except _INVALID as error:
             raise ValueError(f"Run {row['id']}, invalid RoboDojo episode: {error}") from None
+        recorded = row.get("native_records_sha256")
+        if recorded and recorded != native_digest.hexdigest():
+            raise ValueError(f"Run {row['id']}, joint-control records differ from the recording manifest")
         source_bytes, channel_bytes = source.tell(), channel.tell()
         for f in (source, channel):
             f.flush()
             os.fsync(f.fileno())
-    return dict(**snapshot_result(row, folder, temporary), native_format="robodojo-records-jsonl-v1",
-                capture_facts=dict(start_s=first, duration_s=t - first, instruction=instruction),
+    # Receipts of earlier releases cover the result and the replay only. A source without the mark was not compared,
+    # and the digest of a version that repeats such a selection stays the same.
+    receipt = {"native_receipt": "verified"} if recorded else {}
+    return dict(**snapshot_result(row, folder, temporary), **receipt, native_format="robodojo-records-jsonl-v1",
+                capture_facts=dict(start_s=first, duration_s=sample["t_s"] + sample["dt_s"] - first, instruction=instruction),
                 sha256=native_digest.hexdigest(), channel_sha256=channel_digest.hexdigest(), episode_id=episode,
                 source_bytes=source_bytes, channel_bytes=channel_bytes, sample_count=count)

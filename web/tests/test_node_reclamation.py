@@ -1,7 +1,10 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+# The gateway modules and the shared request fixture, also when this file runs alone.
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 from dozo.core.research_config import research_config
 from research_api import NODE_POLICY, serve_research, write_action
 from test_workspace_scope import Request, actor
@@ -16,7 +19,7 @@ class ReclamationSettings(unittest.TestCase):
                 req = Request(root, NODE_POLICY, "GET" if body is None else "PUT", body if body else b"")
                 req.headers["X-Dozo-Config"] = research_config().revision
                 if authorize(req,NODE_POLICY,user,user["workspace"]):
-                    serve_research(req,NODE_POLICY,writing=body is not None)
+                    serve_research(req,NODE_POLICY)
                 return req
             admin = actor("admin", "alpha", admin=True)
             original = call(admin).body

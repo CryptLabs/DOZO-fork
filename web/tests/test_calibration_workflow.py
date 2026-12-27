@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "web/tests"), str(ROOT / "tests")]
 import test_workcell_entry as gateway  # noqa: E402
 from test_tcp_sample import capture, cloud, replace, K  # noqa: E402
-from calibration_api import BASE  # noqa: E402
+from calibration_api import BASE, state  # noqa: E402
 
 
 class CalibrationWorkflowTest(unittest.TestCase):
@@ -70,6 +71,40 @@ class CalibrationWorkflowTest(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertEqual((folder / "record.json").read_bytes(), original)
         self.assertFalse(list(folder.glob("pose-*")))
+
+    def test_a_damaged_record_leaves_the_other_sessions_usable(self):
+        policy = self.root / "configs/project/resource-access.json"
+        policy.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / "configs/project/resource-access.json", policy)
+        headers = {"X-Workcell-Action": "calibrate"}
+        ids = []
+        for title in ("First", "Second", "Third"):
+            status, _, data = self.call(self.research, BASE, "POST", token=self.admin, headers=headers,
+                                        data={"title": title, "mode": "reported_tcp"})
+            self.assertEqual(status, 201, data)
+            ids.append(json.loads(data)["id"])
+        store = self.root / "var/dozo/calibrations"
+        record = store / ids[1] / "record.json"
+        intact = record.read_bytes()
+        for damaged in (b"", b"[]", b"{}", intact[:200]):
+            record.write_bytes(damaged)
+            status, _, data = self.call(self.research, BASE, token=self.admin)
+            self.assertEqual(status, 200, data)
+            rows = {row["id"]: row for row in json.loads(data)["sessions"]}
+            self.assertEqual([rows[key]["status"] for key in ids], ["draft", "unreadable", "draft"])
+            self.assertEqual(self.call(self.research, BASE + "/" + ids[2], token=self.admin)[0], 200)
+        # The damaged session itself stays closed.
+        self.assertEqual(self.call(self.research, BASE + "/" + ids[1], token=self.admin)[0], 400)
+
+    def test_the_record_reaches_the_disk_before_its_name(self):
+        from calibration_api import create
+        store, order = self.root / "calibrations", []
+        store.mkdir()
+        sync, replace_file = os.fsync, os.replace
+        with patch("os.fsync", lambda fd: (order.append("sync"), sync(fd))[1]), \
+                patch("os.replace", lambda a, b: (order.append(Path(b).name), replace_file(a, b))[1]):
+            create(store, {"user": "admin"}, {"title": "Survey", "mode": "reported_tcp"}, 3)
+        self.assertEqual(order[-3:], ["sync", "record.json", "sync"])
 
     def test_record_verify_resume_accept_and_export(self):
         self.enterContext(patch.dict("calibration_api.SITE", {"camera": {"serial": "100000000001"}}))
@@ -144,7 +179,7 @@ class CalibrationWorkflowTest(unittest.TestCase):
 
             def frozen(command, **kwargs):
                 nonlocal counter
-                self.assertEqual(Path(command[-1]).name, "snapshot.py")
+                self.assertEqual(Path(command[1]).name, "snapshot.py")
                 counter += 1
                 folder = self.root / f"source-{counter}"
                 capture(folder, 1000 + counter, counter)
@@ -184,6 +219,16 @@ class CalibrationWorkflowTest(unittest.TestCase):
                 (img[0], img[1]["Content-Type"], img[2][:2]),
                 (200, "image/jpeg", b"\xff\xd8"),
             )
+            if slot == 0:
+                # A role that ends while the point is sent keeps the point out of the record.
+                def demote_before_mark(folder):
+                    grant("viewer")
+                    return state(folder)
+                point = {"id": item["pending"]["id"], "u": u, "v": v, "revision": item["revision"]}
+                with patch("calibration_api.state", side_effect=demote_before_mark):
+                    post(path + "/mark", point, 403, token=editor)
+                editor = grant("editor")
+                self.assertEqual(json.loads(self.call(self.research, path, token=editor)[2])["revision"], item["revision"])
             item = post(
                 path + "/mark",
                 {
@@ -201,7 +246,6 @@ class CalibrationWorkflowTest(unittest.TestCase):
         )
         post(path + "/accept", {"revision": item["revision"]}, 403, token=editor)
         # Long-lived tabs cannot approve a measurement after their administrator session was revoked.
-        from calibration_api import state
         stale_admin = auth.sign_in("admin", "temporary test password")["token"]
         def revoke_before_accept(folder):
             auth.sign_out(stale_admin)

@@ -15,6 +15,7 @@ from dozo.core.paths import CONFIG_DIR
 
 SHA = re.compile("[0-9a-f]{64}")
 ID = re.compile("[a-f0-9]{32}")
+PROFILE = "configs/model_arena/imports.json"
 MIMES = {"application/json", "application/pdf", "text/csv", "text/html", "text/plain"}
 
 
@@ -23,8 +24,14 @@ def _schema(db):
         CREATE TABLE IF NOT EXISTS arena_tokens (
           id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, workspace TEXT NOT NULL, owner TEXT NOT NULL,
           name TEXT NOT NULL, expires REAL NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS arena_issuances (
+          workspace TEXT NOT NULL, owner TEXT NOT NULL, request_id TEXT NOT NULL,
+          token_id TEXT NOT NULL, name TEXT NOT NULL, expires REAL NOT NULL,
+          PRIMARY KEY(workspace,owner,request_id));
         CREATE TABLE IF NOT EXISTS agent_artifacts (
           workspace TEXT NOT NULL, sha TEXT NOT NULL, mime TEXT NOT NULL, raw BLOB NOT NULL, PRIMARY KEY(workspace,sha));
+        CREATE TABLE IF NOT EXISTS agent_artifact_uploads (
+          workspace TEXT NOT NULL, sha TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(workspace,sha));
         CREATE TABLE IF NOT EXISTS agent_submissions (
           id TEXT PRIMARY KEY, workspace TEXT NOT NULL, owner TEXT NOT NULL, token_id TEXT NOT NULL,
           request_key TEXT NOT NULL, digest TEXT NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL,
@@ -45,7 +52,10 @@ def tokens(root, workspace, owner, *, admin=False):
         ]
 
 
-def issue(root, workspace, owner, name):
+def issue(root, workspace, owner, name, *, request_id=None):
+    """Reserve one credential per intent. A retry identifies the issued row without replaying its secret."""
+    if request_id is not None and (not isinstance(request_id, str) or not ID.fullmatch(request_id)):
+        raise ValueError("Invalid credential request ID.")
     name = imports._text(name, "credential label", 80)
     secret = "dozo_arena_" + secrets.token_urlsafe(32)
     key, expires = (
@@ -55,6 +65,21 @@ def issue(root, workspace, owner, name):
     with imports._db(root) as db:
         _schema(db)
         db.execute("BEGIN IMMEDIATE")
+        # Keep a receipt even if a revoked token has been swept. Retries cannot
+        # restore a revoked credential or consume another slot during its lifetime.
+        db.execute("DELETE FROM arena_issuances WHERE expires<=?", (time.time(),))
+        if request_id is not None:
+            prior = db.execute(
+                """SELECT i.token_id, i.name, i.expires, coalesce(t.revoked, 1) AS revoked
+                   FROM arena_issuances i LEFT JOIN arena_tokens t ON i.token_id=t.id
+                   WHERE i.workspace=? AND i.owner=? AND i.request_id=?""",
+                (workspace, owner, request_id),
+            ).fetchone()
+            if prior:
+                if prior["name"] != name:
+                    raise ValueError("This request ID belongs to a different credential label.")
+                return dict(id=prior["token_id"], expires=prior["expires"], workspace=workspace,
+                            already_issued=True, revoked=bool(prior["revoked"]))
         db.execute(
             "DELETE FROM arena_tokens WHERE workspace=? AND (revoked OR expires<=?) AND NOT EXISTS (SELECT 1 FROM agent_submissions WHERE token_id=arena_tokens.id)",
             (workspace, time.time()),
@@ -78,6 +103,11 @@ def issue(root, workspace, owner, name):
                 expires,
             ),
         )
+        if request_id is not None:
+            db.execute(
+                "INSERT INTO arena_issuances VALUES(?,?,?,?,?,?)",
+                (workspace, owner, request_id, key, name, expires),
+            )
     return {
         "id": key,
         "token": secret,
@@ -122,6 +152,45 @@ def _active(db, identity):
         raise PermissionError("The Arena submission credential is unavailable.")
 
 
+def _expire_artifacts(db, workspace):
+    """Delete the uploads that no submission has named in time. The evidence of a submission always stays."""
+    now = time.time()
+    # An upload of an earlier release has no recorded time. Its retention starts now.
+    db.execute(
+        "INSERT OR IGNORE INTO agent_artifact_uploads SELECT workspace,sha,? FROM agent_artifacts WHERE workspace=?",
+        (now, workspace),
+    )
+    db.execute(
+        """DELETE FROM agent_artifacts WHERE workspace=?
+             AND sha IN (SELECT sha FROM agent_artifact_uploads WHERE workspace=? AND at<?)
+             AND sha NOT IN (SELECT json_extract(request,'$.artifact_sha256') FROM agent_submissions WHERE workspace=?)""",
+        (workspace, workspace, now - 3600 * imports.settings().get("agent_artifact_expiry_hours", 168), workspace),
+    )
+    db.execute(
+        """DELETE FROM agent_artifact_uploads WHERE workspace=?
+             AND sha NOT IN (SELECT sha FROM agent_artifacts WHERE workspace=?)""",
+        (workspace, workspace),
+    )
+
+
+def _require_evidence_slot(db, workspace, sha):
+    """Refuse another evidence file while pending and accepted submissions use as many as the workspace may."""
+    used = {
+        row[0]
+        for row in db.execute(
+            """SELECT json_extract(request,'$.artifact_sha256') FROM agent_submissions
+                 WHERE workspace=? AND state IN ('pending_review','accepted')""",
+            (workspace,),
+        )
+    }
+    limit = imports.settings()["agent_artifacts_per_workspace"]
+    if sha not in used and len(used) >= limit:
+        raise ValueError(
+            f"Pending and accepted submissions of this workspace already use {len(used)} evidence files. "
+            f"Review pending submissions, or ask the site operator to raise agent_artifacts_per_workspace in {PROFILE}."
+        )
+
+
 def store_artifact(root, identity, raw, mime):
     if (
         not raw
@@ -139,7 +208,12 @@ def store_artifact(root, identity, raw, mime):
     sha = hashlib.sha256(raw).hexdigest()
     w = identity["workspace"]
     with imports._db(root) as db:
+        # Committed on its own, so a refused upload does not bring the expired files back.
         _schema(db)
+        db.execute("BEGIN IMMEDIATE")
+        _active(db, identity)
+        _expire_artifacts(db, w)
+    with imports._db(root) as db:
         db.execute("BEGIN IMMEDIATE")
         _active(db, identity)
         archived = db.execute(
@@ -149,16 +223,18 @@ def store_artifact(root, identity, raw, mime):
             raise RuntimeError(
                 "Those bytes were already uploaded with another media type."
             )
+        # A repeated upload is about to be submitted, so its retention starts again.
+        db.execute("INSERT OR REPLACE INTO agent_artifact_uploads VALUES(?,?,?)", (w, sha, time.time()))
         if not archived:
-            n, size = db.execute(
-                "SELECT count(*),coalesce(sum(length(raw)),0) FROM agent_artifacts WHERE workspace=?",
-                (w,),
-            ).fetchone()
-            if (
-                n >= imports.settings()["agent_artifacts_per_workspace"]
-                or size + len(raw) > imports.settings()["snapshot_bytes_per_workspace"]
-            ):
-                raise ValueError("The workspace artifact quota has been reached.")
+            _require_evidence_slot(db, w, sha)
+            size = db.execute(
+                "SELECT coalesce(sum(length(raw)),0) FROM agent_artifacts WHERE workspace=?", (w,)
+            ).fetchone()[0]
+            if size + len(raw) > imports.settings()["snapshot_bytes_per_workspace"]:
+                raise ValueError(
+                    "The stored evidence of this workspace reached its size limit. "
+                    f"Ask the site operator to raise snapshot_bytes_per_workspace in {PROFILE}."
+                )
             db.execute(
                 "INSERT INTO agent_artifacts VALUES(?,?,?,?)", (w, sha, mime, raw)
             )
@@ -443,6 +519,7 @@ def submit(root, identity, request_key, body, catalog):
             >= imports.settings()["agent_submissions_per_workspace"]
         ):
             raise ValueError("The workspace submission quota has been reached.")
+        _require_evidence_slot(db, w, sha)
         key = uuid4().hex
         db.execute(
             "INSERT INTO agent_submissions VALUES(?,?,?,?,?,?,?,?,'pending_review',?,NULL,NULL,NULL,NULL)",
@@ -487,7 +564,29 @@ def receipt(root, workspace, key, token_id=None):
         return _receipt(row)
 
 
+def _same_weights(db, workspace, request):
+    """Accepted results of the same checkpoint bytes under another model or label, newest first.
+
+    A label is free text of the submitter and the board ranks each label, so the reviewer has to see this.
+    """
+    sha = request.get("checkpoint_sha256")
+    if not sha:
+        return []
+    found = []
+    for row in db.execute(
+        """SELECT id,request,result FROM agent_submissions WHERE workspace=? AND state='accepted'
+             AND json_extract(request,'$.checkpoint_sha256')=? ORDER BY reviewed DESC,id""",
+        (workspace, sha),
+    ):
+        other, result = json.loads(row["request"]), json.loads(row["result"])
+        if (other["model_id"], other["checkpoint_revision"]) != (request["model_id"], request["checkpoint_revision"]):
+            found.append({"id": row["id"], "checkpoint_revision": other["checkpoint_revision"],
+                          **{key: result[key] for key in ("model", "label", "value", "unit")}})
+    return found
+
+
 def list_receipts(root, workspace, before=None):
+    """One page of the review inbox. Each receipt also names other accepted results of its weights."""
     limit = imports.settings()["agent_inbox_page_size"]
     with imports._db(root) as db:
         _schema(db)
@@ -510,7 +609,10 @@ def list_receipts(root, workspace, before=None):
             )
         )
         return {
-            "submissions": [_receipt(r) for r in rows[:limit]],
+            "submissions": [
+                {**receipt, "same_weights": _same_weights(db, workspace, receipt["submission"])}
+                for receipt in map(_receipt, rows[:limit])
+            ],
             "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
         }
 

@@ -21,7 +21,7 @@ class DepthViewTest(unittest.TestCase):
             for name in ("rgb.jpg", "depth.jpg", "cloud.ply"):
                 with self.subTest(name=name):
                     path = Path(tmp) / name
-                    handler = Mock(command="GET", headers={}, wfile=io.BytesIO())
+                    handler = Mock(command="GET", path="/api/" + name, headers={}, wfile=io.BytesIO())
                     native_frame(handler, path)
                     handler.send_error.assert_called_once_with(503, "Fresh camera frame unavailable")
                     path.write_bytes(b"native frame")
@@ -30,7 +30,7 @@ class DepthViewTest(unittest.TestCase):
                     handler.send_response.assert_called_once_with(200)
                     self.assertEqual(handler.wfile.getvalue(), b"native frame")
                     os.utime(path, (0, 0))
-                    handler = Mock(command="GET", headers={}, wfile=io.BytesIO())
+                    handler = Mock(command="GET", path="/api/" + name, headers={}, wfile=io.BytesIO())
                     native_frame(handler, path)
                     handler.send_error.assert_called_once_with(503, "Fresh camera frame unavailable")
                     self.assertEqual(handler.wfile.getvalue(), b"")

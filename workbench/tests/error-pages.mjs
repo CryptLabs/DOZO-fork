@@ -24,6 +24,30 @@ try {
   await page.getByRole("link", {name:"Open Home", exact:true}).click();
   await page.getByRole("heading", {name:"Home", exact:true}).waitFor();
 
+  // Spatial draws its instrument windows after an unknown address, both when that was the first page of the document
+  // and when it came between two visits.
+  const noRsi = await context.newPage();
+  await noRsi.route("**/workbench/site.js", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: await response.text() +
+      "\nwindow.dozoSite.research_components = { ...window.dozoSite.research_components, rsi: false };" });
+  });
+  await noRsi.goto(origin + "/workbench/#rsi");
+  await noRsi.getByText("RSI is not installed on this site.", {exact:true}).waitFor();
+  await noRsi.close();
+  const direct = await context.newPage();
+  direct.on("pageerror", e => errors.push(e.message));
+  await direct.goto(origin + "/workbench/#no-such-page");
+  const spatial = direct.getByRole("navigation", {name:"Workspace", exact:true}).getByRole("link", {name:"Spatial", exact:true});
+  const instrument = direct.locator(".flight-instruments [data-panel]").first();
+  await spatial.click();
+  await instrument.waitFor({timeout:10000});
+  await direct.evaluate(() => { location.hash = "no-such-page"; });
+  await direct.getByRole("heading", {name:"This page isn’t on the table", exact:true}).waitFor();
+  await spatial.click();
+  await instrument.waitFor({timeout:10000});
+  await direct.close();
+
   // Simulate a tab that still points to assets from a previous release.
   const phone = await context.newPage();
   await phone.setViewportSize({ width: 390, height: 844 });

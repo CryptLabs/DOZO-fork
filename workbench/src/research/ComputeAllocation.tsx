@@ -59,7 +59,7 @@ export function useComputeAllocation(execution: VlaIndex["execution"], allowDist
         </Select>
       </>}
       {timed && <><label htmlFor={id + "-time"}>Wall time limit (seconds)</label>
-      <input id={id + "-time"} type="number" className="input mono" min={1} max={execution.max_wall_time_s} step={1}
+      <input id={id + "-time"} type="number" className="input compact mono compute-wall-time" min={1} max={execution.max_wall_time_s} step={1}
         value={limit ?? execution.default_wall_time_s} onChange={e => setLimit(e.target.value)} /></>}
       {!valid && <span className="field-error">{!available.length ? (!cards.length ? `The Simulation Computer reports no CUDA GPU, so this ${work} cannot run on this installation.`
         : minimumMemory ? "No free GPU meets this recipe's memory requirement." : "Every GPU on the Simulation Computer is busy. Try again when one is free.") :

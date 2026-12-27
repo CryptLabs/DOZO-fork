@@ -2,6 +2,7 @@
 // dismissal, deleted records, opening an item of another workspace, a new arrival as a notice, per-account and
 // per-browser preferences, another workspace's viewer, and the compact sidebar.
 import { signInFixture } from "./gateway-login.mjs";
+import { modifiedNotification } from "./keyboard.mjs";
 import assert from "node:assert/strict";
 import { decideDraft } from "./draft-decisions.mjs";
 import { chromium } from "playwright-core";
@@ -124,18 +125,31 @@ try {
   await filter.getByRole("button", { name: /^All/ }).click();
   await list.getByRole("status").filter({ hasText: "7 shown · 7 unread" }).waitFor();
   // An item of another workspace switches to it through the same guard as the workspace menu.
+  const tabs = page.getByRole("group", { name: "Notification views" });
+  const preferences = () => tabs.getByRole("button", { name: "Preferences" }).click();
+  const inbox = () => tabs.getByRole("button", { name: "Inbox" }).click();
+  for (const button of await list.locator(".nt-tools button").all()) {
+    const box = await button.boundingBox();
+    assert.ok(box.width >= 24 && box.height >= 24);
+  }
   const quietHours = page.getByRole("switch", { name: "Quiet hours" });
+  await preferences();
   await quietHours.click();
+  await inbox();
   const review = list.getByRole("article", { name: "Review requested · OpenVLA 7B" });
-  await review.getByRole("link", { name: "Open review" }).click();
+  // A switch is an account change, including when the click has a modifier.
+  assert.equal(await review.getByRole("link", { name: "Open review" }).count(), 0);
+  await review.getByRole("button", { name: "Open review" }).click({modifiers:["ControlOrMeta"]});
   await decideDraft(page, "Discard unsaved notification preferences?");
   assert.ok(page.url().endsWith("#notifications"));
   assert.equal((await (await context.request.get(origin + "/api/auth/session")).json()).workspace, "legacy");
   assert.equal((await (await context.request.get(origin + "/api/notifications")).json()).unread.all, 7);
+  await preferences();
   await quietHours.click();
+  await inbox();
 
   // Opening an item switches to its workspace, says so, reads the item and goes to its resource; the count follows.
-  await review.getByRole("link", { name: "Open review" }).click();
+  await review.getByRole("button", { name: "Open review" }).click();
   await page.waitForURL(/\?view=imports#arena$/);
   await page.locator(".toast").filter({ hasText: "Switched to Policy evaluation" }).waitFor();
   assert.equal((await (await context.request.get(origin + "/api/auth/session")).json()).workspace, "other");
@@ -145,6 +159,7 @@ try {
   assert.ok(!(await review.getAttribute("class")).includes("unread"));
   // In its own workspace the item no longer names it.
   assert.doesNotMatch(await review.innerText(), /Policy evaluation/);
+  await modifiedNotification(review.getByRole("link", {name:"Open review"}));
   await page.getByRole("button", { name: "Mark all read" }).click();
   await bar.getByRole("link", { name: "Notifications", exact: true }).waitFor();
   // The badge follows the write at once; the list reads again after it.
@@ -161,7 +176,7 @@ try {
   const dismissed = list.getByRole("checkbox", { name: "Show dismissed" });
   await dismissed.check();
   await list.getByRole("status").filter({ hasText: "1 shown · 1 unread" }).waitFor();
-  assert.ok(await page.getByRole("button", { name: "Mark all read" }).isDisabled());
+  assert.equal(await page.getByRole("button", { name: "Mark all read" }).count(), 0);
   await pilot.getByRole("button", { name: "Restore: Run failed · Pilot" }).click();
   await list.getByText("No dismissed notifications").waitFor();
   await dismissed.uncheck();
@@ -189,6 +204,7 @@ try {
   await notice.getByRole("button", { name: "Dismiss" }).click();
 
   // Checkpoint, benchmark and device notices belong to this browser and apply at once.
+  await preferences();
   const local = page.getByRole("region", { name: "This browser" });
   await local.getByRole("switch", { name: "Checkpoint saved" }).click();
   await page.waitForFunction(() => JSON.parse(localStorage.getItem("dozo.preferences")).notices.checkpoints === true);
@@ -217,9 +233,11 @@ try {
   const other = await context.request.post(origin + "/api/notifications/preferences", {
     headers: { Origin: origin, "X-Workcell-Action": "notifications" }, data: { preferences: saved.preferences, revision: 1 } });
   assert.equal(other.status(), 200);
+  await inbox();
   // The list refresh sees the other window's revision. Our draft still belongs to revision 1.
   await filter.getByRole("button", { name: /^Reviews/ }).click();
   await list.getByRole("status").filter({ hasText: "1 shown · 0 unread" }).waitFor();
+  await preferences();
   await page.getByRole("button", { name: "Save preferences" }).click();
   await page.getByText("changed in another window").waitFor();
   await page.getByRole("button", { name: "Use saved preferences" }).click();

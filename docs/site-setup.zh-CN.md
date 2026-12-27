@@ -15,7 +15,7 @@ uv pip install -r scripts/setup-requirements.txt
 python scripts/setup_site.py --from-file configs/project/site.local.yaml
 ```
 
-已有私有配置时在命令末尾加 `--update`。更新时未写入的字段保留已保存值，首次创建时继承默认值，列表整体替换。命令行显式指定的字段最后生效。通过校验后才会原子写入仅所有者可读写的 JSON；网关和设备站都读取这份运行配置。修改 YAML 后，再执行一次发布命令。网页保存的监听设置单独持久化，优先级更高。密钥由独立的凭据设置管理。实验快照和基准协议继续使用 JSON，方便复核每次实验的精确输入。
+已有私有配置时在命令末尾加 `--update`。更新时未写入的字段保留已保存值，首次创建时继承默认值，列表整体替换，`arms.ports` 也是如此：请写出所有要保留的串口通道，或写 `ports: {}` 移除全部通道。命令行显式指定的字段最后生效。通过校验后才会原子写入仅所有者可读写的 JSON；网关和设备站都读取这份运行配置。修改 YAML 后，再执行一次发布命令。网页保存的监听设置单独持久化，优先级更高。密钥由独立的凭据设置管理。实验快照和基准协议继续使用 JSON，方便复核每次实验的精确输入。
 
 ## 创建私有配置
 
@@ -50,7 +50,7 @@ python3 scripts/setup_site.py --update \
 
 新网关首次使用时会按这些绑定选定采集器。已经保存的设备接入状态会随升级保留。随后可以在 **Hardware → Status** 或 Spatial 页面管理设备接入。配置命令本身只写文件，不会向设备发指令。两个内置机械臂通道对应串口驱动的槽位，用户可在 Hardware library 中自定义模型、设备实例和外部观测通道。可选的 [设备及模型绑定示例](../configs/project/hardware-inventory.example.json) 可以复制修改，然后导入尚无设备登记的网关。
 
-在研究网关的发行目录中，本机管理员可以通过以下命令导入已编辑的清单。后续登记和绑定可以在 **Hardware → Devices** 中操作。
+在研究网关的发行目录中，本机管理员可以通过以下命令导入已编辑的清单。清单登记 `arm_A` 或 `arm_B` 时，先在 **Hardware → Status** 中把对应机械臂设为不接入，否则导入会中止。后续登记和绑定可以在 **Hardware → Devices** 中操作。
 
 ```bash
 runtime/.venv/bin/python deploy/hardware_site_inventory.py --root "$PWD" --profile "$INVENTORY_JSON"
@@ -88,3 +88,48 @@ runtime/.venv/bin/python deploy/accounts.py --root "$PWD" set-password admin
 ```
 
 使用可选的 SSH 标定采集程序时，`DOZO_SSH_USER` 和 `DOZO_WORKCELL_ROOT` 分别指定工作站服务账号和发行目录。标定需要与实际绑定硬件对应的测量样本。Spatial 中的默认位置仅供示意，空间对齐请使用实测结果。
+
+## 端口、频率和限值
+
+`configs/project/site.json` 中的这些设置大多没有单独的命令行选项。把要改的值按同样的名称写进 YAML 文件，再用 `--update` 应用该文件。例如，`telemetry: {interval_s: 5}` 表示每五秒记录一次主机指标。超出范围的值会被设置命令拒绝。改动在服务重新启动后生效，已记录的指标和运行保持不变。
+
+| 设置 | 默认值 | 范围 | 含义 |
+| --- | --- | --- | --- |
+| `network.research.listen_host` | 127.0.0.1 | IPv4 地址或 `*` | 网关接受连接的地址，`*` 表示所有网卡 |
+| `network.workcell.listen_host` | 127.0.0.1 | IPv4 地址或 `*` | 工位的同类设置 |
+| `network.research.tunnel_port` | 18765 | 1 到 65535 | 为连接网关的 SSH 隧道预留的本机端口，须与工位的不同 |
+| `network.workcell.tunnel_port` | 18768 | 1 到 65535 | 为连接工位的 SSH 隧道预留的本机端口 |
+| `network.camera_preview_port` | 8766 | 1 到 65535 | 工位上相机预览的端口 |
+| `network.studio_port` | 8769 | 1 到 65535 | 研究主机上 Studio 服务的端口 |
+| `camera.sensor_fps` | 30 | 1 到 120 | 传感器每秒采集的帧数 |
+| `camera.publish_fps` | 15 | 1 到 `camera.sensor_fps` | 完整预览每秒的帧数 |
+| `camera.preview_fps` | 5 | 1 到 `camera.sensor_fps` | 启动相机程序时没有指定帧率的情况下每秒的帧数 |
+| `camera.remote_width` | 424 | 1 到 `camera.width` | 像素。远程预览的宽度 |
+| `camera.remote_height` | 240 | 1 到 `camera.height` | 像素。远程预览的高度 |
+| `camera.remote_fps` | 6 | 1 到 `camera.publish_fps` | 远程预览每秒的帧数 |
+| `camera.remote_jpeg_quality` | 76 | 1 到 100 | 远程预览的 JPEG 质量 |
+| `arms.baudrate` | 115200 | 1 到 4000000 | 串口速率，须与机械臂控制器一致 |
+| `arms.query_interval_s` | 0.5 | 0.05 到 60 | 秒。两次查询机械臂状态的间隔 |
+| `arms.feedback_reopen_s` | 15 | 5 到 3600 | 秒。多久没有应答就重新打开串口，至少为两个查询间隔 |
+| `telemetry.interval_s` | 2 | 1 到 60 | 秒。两次记录主机指标的间隔 |
+| `telemetry.retention_s` | 2592000 | 60 到 2592000 | 秒。指标样本的保留时间 |
+| `telemetry.chart_window_s` | 120 | 两个间隔到 `telemetry.page_size` 个间隔，且不超过 `telemetry.retention_s` | 秒。一张图表显示的时长 |
+| `ui.monitor_poll_ms` | 650 | 50 到 3600000 | 毫秒。两次读取工位实时数据的间隔 |
+| `ui.run_poll_ms` | 750 | 50 到 3600000 | 页面上打开的运行，读取间隔，毫秒 |
+| `ui.launch_poll_ms` | 2200 | 50 到 3600000 | 最近的启动和导入，读取间隔，毫秒 |
+| `ui.tasks_poll_ms` | 2500 | 50 到 3600000 | 任务和通知，读取间隔，毫秒 |
+| `ui.telemetry_poll_ms` | 2000 | 50 到 3600000 | 主机图表和设备读数，读取间隔，毫秒 |
+| `ui.calibration_poll_ms` | 30000 | 50 到 3600000 | 相机标定，读取间隔，毫秒 |
+| `ui.insights_poll_ms` | 30000 | 50 到 3600000 | 运行分析，读取间隔，毫秒。读取连续失败后，等待时间也不超过它 |
+| `ui.catalog_poll_ms` | 60000 | 50 到 3600000 | 只随工作台写入而变化的列表，读取间隔，毫秒 |
+| `ui.request_timeout_ms` | 5000 | 50 到 3600000 | 毫秒。读取请求的时限 |
+| `ui.action_timeout_ms` | 12000 | 50 到 3600000 | 毫秒。写入请求的时限 |
+| `ui.monitor_stale_s` | 4 | 1 到 3600 | 秒。实时读数超过此时间视为过期 |
+| `ui.monitor_confirmation_samples` | 2 | 1 到 10 | 状态变化连续出现多少次后才发出通知 |
+| `ui.history_reconcile_s` | 300 | 5 到 3600 | 秒。多久重新用文件核对一次运行列表 |
+| `ui.history_page_size` | 8 | 1 到 200 | 历史列表每页的行数 |
+| `ui.catalog_preview_ms` | 30000 | 0 到 300000 | 毫秒。页面重新读取列表时，可以先显示多久以内的已存结果 |
+| `ui.response_cache_entries` | 48 | 1 到 512 | 浏览器保存的结果条数 |
+| `ui.response_cache_bytes` | 8388608 | 1024 到 268435456 | 全部已存结果的字节数 |
+| `ui.response_cache_item_bytes` | 1048576 | 1 到 `ui.response_cache_bytes` | 单条已存结果的字节数 |
+| `ui.report_concurrency` | 3 | 1 到 6 | 浏览器同时读取的报告数 |

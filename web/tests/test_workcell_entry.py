@@ -88,6 +88,30 @@ class WorkcellEntryTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         return json.loads(body)
 
+    def test_slow_reader_does_not_block_sign_in(self):
+        # Stall exactly where the reply starts instead of relying on platform-specific socket buffers.
+        reply = Research.json_reply
+        for path in ("/api/hardware/library", "/api/hardware/library/packages",
+                     "/api/integrations/adapters?view=scene", "/api/integrations/adapters/wheels"):
+            with self.subTest(path=path), ThreadPoolExecutor(max_workers=2) as pool:
+                waiting, resume = threading.Event(), threading.Event()
+
+                def slow(handler, status, body, **options):
+                    if handler.path == path and status == 200:
+                        waiting.set()
+                        resume.wait(5)
+                    return reply(handler, status, body, **options)
+
+                with patch.object(Research, "json_reply", slow):
+                    reader = pool.submit(self.call, self.research, path, token=self.admin)
+                    try:
+                        self.assertTrue(waiting.wait(3))
+                        login = pool.submit(self.research.accounts.sign_in, "admin", "temporary test password")
+                        self.assertIn("token", login.result(timeout=1))
+                    finally:
+                        resume.set()
+                    self.assertEqual(reader.result(timeout=3)[0], 200)
+
     def test_admitted_monitor_reads_share_capture_and_preserve_calibration(self):
         import access_gateway
 
@@ -661,7 +685,7 @@ class WorkcellEntryTest(unittest.TestCase):
 
     def test_workspace_artifact_reads_match_head_and_isolate_foreign_storage(self):
         from dozo.data import DatasetStore
-        from dozo.training import TrainingQueue
+        from dozo.training.queue import TrainingQueue
         from resource_catalog import ResourceCatalog
 
         auth = self.research.accounts

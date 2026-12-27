@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
+from dozo.core.records import digest_json
 from dozo.scenes import assets, mesh_preview, SceneStore
 from dozo.scenes.discovery import library_preview
 
@@ -185,7 +186,7 @@ class MaterialCacheTest(unittest.TestCase):
         legacy = 'pbr1-' + str(self.store.limits['max_preview_texture_edge'])
         root = self.store.base / 'discovery' / 'meshes'
         root.mkdir(parents=True,exist_ok=True)
-        path = root / (assets.digest([legacy, assets.package_key(self.source)]) + '.glb')
+        path = root / (digest_json([legacy, assets.package_key(self.source)]) + '.glb')
         path.write_bytes(b'legacy material')
         path.with_suffix('.sha256').write_text(assets.blob_hash(path))
         with patch.object(mesh_preview, 'build', side_effect=AssertionError('Unexpected legacy conversion')):
@@ -242,7 +243,7 @@ class MaterialCacheTest(unittest.TestCase):
     def test_legacy_unsigned_geometry_upgrades_without_conversion(self):
         root = self.store.base / 'discovery' / 'meshes'
         root.mkdir(parents=True,exist_ok=True)
-        key = assets.digest(['glb-yup-1',assets.package_key(self.source)])
+        key = digest_json(['glb-yup-1',assets.package_key(self.source)])
         path = root / (key + '.glb')
         path.write_bytes(b'old preview')
         with patch.object(mesh_preview,"build",side_effect=AssertionError("Unexpected legacy conversion")):

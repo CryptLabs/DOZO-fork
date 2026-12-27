@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from workbench_insights import run_insights
+from dozo.simulation.grasp_settings import archive_grasp_settings, grasp_revision, load_grasp_settings
 
 
 class InsightsTest(unittest.TestCase):
@@ -72,6 +73,65 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual(rates[("mujoco", "yellow_cube_grasp", "Open-jaw control")], 0)
         self.assertEqual(sum(rate is None for rate in rates.values()), 1)
 
+    def test_misses_count_against_their_model_and_unscored_runs_stay_in_its_row(self):
+        for status in ("grasp_passed", "grasp_failed"):
+            result = dict(status=status, model="model-a")
+            if status == "grasp_failed":
+                result["failure_reason"] = "target_missed"
+            self.add("mujoco", "yellow_cube_grasp", "finished", result, simulator="mujoco")
+        crashed = self.add("mujoco", "yellow_cube_grasp", "failed", None, simulator="mujoco")
+        (crashed / "decision.json").write_text('{"model": "model-a", "decision": {}}')
+        # The localizer never answered, so no model decided.
+        self.add("mujoco", "yellow_cube_grasp", "failed", None, simulator="mujoco", requested_model="model-a")
+        rows = {row["model"]: row for row in run_insights(self.root, self.rows)["by_method"]}
+        self.assertEqual((rows["model-a"]["runs"], rows["model-a"]["scored"], rows["model-a"]["success_rate"]), (3, 2, 0.5))
+        self.assertEqual((rows[None]["runs"], rows[None]["scored"]), (1, 0))
+
+    def test_an_agentic_run_that_stopped_without_a_result_stays_with_its_model_and_conditions(self):
+        settings = load_grasp_settings()
+        conditions = dict(grasp_config_revision=grasp_revision(settings), engine="Isaac Sim", simulator_revision="a" * 64)
+        agentic = dict(simulator="isaac", method="Agentic Policy Base")
+        self.add("isaac-grasp", "yellow_cube_grasp", "finished",
+                 dict(status="grasp_passed", model="model-a", **conditions), **agentic)
+        # The time limit or an answer without a tool call ends the run before its first approach.
+        early = self.add("isaac-grasp", "yellow_cube_grasp", "failed", None, **agentic)
+        archive_grasp_settings(early, settings)
+        manifest = dict(implementation="agentic_policy_base", model="model-a")
+        (early / "policy_manifest.json").write_text(json.dumps(manifest))
+        # A run whose own files name every condition joins the row of the scored runs.
+        complete = self.add("isaac-grasp", "yellow_cube_grasp", "failed", None, **agentic)
+        archive_grasp_settings(complete, settings)
+        (complete / "policy_manifest.json").write_text(json.dumps({**manifest, **conditions}))
+        # A result that does not name the model still leaves the manifest to name it.
+        unnamed = self.add("isaac-grasp", "yellow_cube_grasp", "finished", dict(status="budget_censored", **conditions), **agentic)
+        (unnamed / "policy_manifest.json").write_text(json.dumps(manifest))
+        data = run_insights(self.root, self.rows)
+        self.assertEqual({row["model"] for row in data["by_method"]}, {"model-a"})
+        rows = {row["engine"]: (row["runs"], row["scored"], row["success_rate"]) for row in data["by_method"]}
+        self.assertEqual(rows, {"Isaac Sim": (3, 1, 1.0), None: (1, 0, None)})
+        self.assertEqual({row["grasp_config_revision"] for row in data["records"]}, {conditions["grasp_config_revision"]})
+
+    def test_an_unreadable_protocol_of_a_stopped_run_does_not_break_the_analysis(self):
+        folder = self.add("isaac-grasp", "yellow_cube_grasp", "failed", None, simulator="isaac")
+        (folder / "grasp-config.json").write_text('{"schema_version": NaN}')
+        self.assertIsNone(run_insights(self.root, self.rows)["records"][0]["grasp_config_revision"])
+
+    def test_repeats_of_one_seed_are_told_apart_from_distinct_scenes(self):
+        for seed in (0, 0, 0, 4):
+            self.add("mujoco", "yellow_cube_grasp", "finished", dict(status="grasp_passed", seed=seed), simulator="mujoco")
+        # Seed 7 has no scored outcome, and the Isaac scene has no seed.
+        self.add("mujoco", "yellow_cube_grasp", "finished", dict(seed=7), simulator="mujoco")
+        self.add("isaac-grasp", "yellow_cube_grasp", "finished", dict(status="grasp_passed", seed=True), simulator="isaac")
+        data = run_insights(self.root, self.rows)
+        self.assertEqual([record["seed"] for record in data["records"]], [0, 0, 0, 4, 7, None])
+        rows = {row["simulator"]: (row["scored"], row["seeds"]) for row in data["by_method"]}
+        self.assertEqual(rows, {"mujoco": (4, 2), "isaac": (1, None)})
+
+    def test_an_external_result_with_a_structured_engine_does_not_break_the_analysis(self):
+        for engine in ({"name": "RoboDojo"}, 5, "RoboDojo 1"):
+            self.add("policy", "build_tower", "finished", dict(native_success=True, valid_for_success_rate=True, engine=engine))
+        data = run_insights(self.root, self.rows)
+        self.assertEqual([(row["engine"], row["scored"]) for row in data["by_method"]], [(None, 2), ("RoboDojo 1", 1)])
 
     def test_export_and_profiles_use_the_same_visible_native_results(self):
         self.add("isaac-grasp", "yellow_cube_grasp", "finished", dict(

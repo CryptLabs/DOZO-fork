@@ -9,6 +9,7 @@
 // Without editor access the page still offers the checkpoint download (GET .../checkpoint), the log download and
 // Run inference, which predicts one recorded transition when the recipe supports inference.
 import { useState, type ReactNode } from "react";
+import { cancelTraining } from "./cancel";
 import { usePoll } from "../data";
 import { Banner, Dialog, Icon, StatusBadge, Time, useTimeFormat, useToast } from "../ui";
 import {
@@ -115,7 +116,8 @@ export function JobInspector({
     setBusy(true);
     fail("");
     try {
-      const job = await submit<Job>(base + "/" + op, "train", {}, config.revision);
+      const job = op === "cancel" ? await cancelTraining(id, config.revision)
+        : await submit<Job>(base + "/retry", "train", {}, config.revision);
       setConfirmCancel(false);
       toast({
         tone: op === "retry" ? "accent" : "neutral",
@@ -271,7 +273,7 @@ export function JobInspector({
             kind: "Parent checkpoint",
             icon: "checkpoint",
             name: j.parent_job_id ? shortId(j.parent_job_id) : "From scratch",
-            meta: j.parent_job_id ? "fine-tuned from this job" : "random initialization",
+            meta: j.parent_job_id ? "fine-tuned from this job" : "no parent weights",
             onClick: j.parent_job_id && select ? () => select(j.parent_job_id!) : undefined,
           },
           {
@@ -292,7 +294,7 @@ export function JobInspector({
           {epochs.length ? (
             <LossPlot history={epochs} caption={recipe?.loss_label} />
           ) : (
-            <p className="tl-empty">
+            <p className="empty-note">
               {j.state === "queued"
                 ? "Waiting for a worker to start this job."
                 : "No epochs have been recorded."}

@@ -1,5 +1,6 @@
 // Model arena data: published results with sources, lab benchmark results and source pulls.
 // Server: dozo/model_arena/leaderboards.py through web/preview_server.py. Source: design/prototype/Arena*.dc.html.
+import { transferTimeout, writeJson } from "../../write";
 import { site } from "../../site";
 import { usePoll } from "../../data";
 import { readSnapshot } from "../../responseCache";
@@ -138,14 +139,7 @@ export function useArena(revision = 0, pulling = false, focus = "", details = ""
 }
 
 export async function arenaWrite<T = Arena>(path: "/api/arena/pull" | "/api/arena/stop" | "/api/arena/review" | "/api/arena/preferences" | `/api/arena/imports/${"preview"|"save"|"refresh"|"remove"|"jobs"|"jobs/table"|"papers/save"|"credentials/issue"|"credentials/revoke"|"submissions/review"}`, body: object = {}): Promise<T> {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Workcell-Action": "arena" },
-    body: JSON.stringify(body),
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || "Request failed (" + response.status + ")");
-  return result as T;
+  return writeJson<T>(path, {action:"arena", body, timeout: path.startsWith("/api/arena/imports/") ? transferTimeout() : undefined});
 }
 
 

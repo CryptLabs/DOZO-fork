@@ -187,8 +187,8 @@ class MeasuredReferenceTest(unittest.TestCase):
         def post(body=None, action="measured-reference"):
             raw = json.dumps(body or dict(annotation="cube_top_face_center", expected_revision=1)).encode()
             handler.rfile = io.BytesIO(raw)
-            handler.headers = {"Content-Length":str(len(raw)), "X-Dozo-Config":self.scenes.revision()}
-            return serve_scenes(handler, "/api/scenes/worlds/"+parent["id"]+"/"+action, writing=True)
+            handler.headers = {"Content-Type": "application/json", "Content-Length":str(len(raw)), "X-Dozo-Config":self.scenes.revision()}
+            return serve_scenes(handler, "/api/scenes/worlds/"+parent["id"]+"/"+action)
         self.assertEqual(post()[0], 400)
         self.assertEqual(post({"target_xyz":[.3,0,0]})[0], 400)
         rec["status"] = "accepted"
@@ -208,6 +208,27 @@ class MeasuredReferenceTest(unittest.TestCase):
             self.assertEqual(code, 200, result)
             self.assertEqual(post(), (code, result))
             self.assertEqual(register.call_count, 1)
+        self.assertIsNone(result["superseded_by"])
+        # The camera was calibrated again. The reply names the newest accepted record of the same pair, and the
+        # derived family stays the same because the capture pins its own calibration.
+        def calibrated(key, **changes):
+            other = path.parents[1] / (key * 24) / "record.json"
+            other.parent.mkdir()
+            other.write_text(json.dumps({**rec, "id": key * 24, **changes}))
+        rec["accepted_at"] = 100
+        path.write_text(json.dumps(rec))
+        calibrated("b", accepted_at=300, status="validated")
+        calibrated("c", accepted_at=300, camera_serial="other camera")
+        calibrated("d", accepted_at=50)
+        calibrated("9", accepted_at=10**309)
+        (path.parents[1] / ("e" * 24)).mkdir()
+        (path.parents[1] / ("e" * 24) / "record.json").write_text("")
+        self.assertEqual(post(), (code, result))
+        calibrated("1", accepted_at=200)
+        calibrated("f", accepted_at=150)
+        self.assertEqual(post(), (code, result))  # An editor of another workspace may not see the workcell.
+        with patch.object(scope, "admin", True):
+            self.assertEqual(post(), (200, {**result, "superseded_by": "1" * 24}))
         self.assertTrue(result["ok"])
         self.assertEqual(result["family"]["scene_id"], result["scene"]["id"])
         self.assertEqual(result["scene"]["id"], failed["id"])

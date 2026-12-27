@@ -100,7 +100,7 @@ export function workspace(input: LoopInput): { areas: Area[]; next: NextStep | n
     // Without a fine-tuned policy every checkpoint is a state-dynamics model, which Benchmarks cannot score.
     evaluate: policies ? ["Evaluate a checkpoint", `You have ${plural(policies, "fine-tuned policy", "fine-tuned policies")} and no benchmark result yet.`,
       routeHref("benchmarks"), "Benchmarks"]
-      : ["Compare in Metrics", `Your ${train.detail.toLowerCase()} ${input.checkpoints === 1 ? "is a state-dynamics model. Read its" : "are state-dynamics models. Compare their"} `
+      : ["Compare in Training metrics", `Your ${train.detail.toLowerCase()} ${input.checkpoints === 1 ? "is a state-dynamics model. Read its" : "are state-dynamics models. Compare their"} `
         + "curves in Metrics and test predictions from Checkpoints. Benchmarks score fine-tuned policies, which train on a GPU worker.",
         routeHref("metrics"), "Metrics"],
   };

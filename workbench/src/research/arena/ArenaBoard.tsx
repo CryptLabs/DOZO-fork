@@ -5,12 +5,11 @@
 // tabs delegate to ArenaLab, which can open the benchmark launch dialog. The operator can switch boards,
 // search, filter by memory fit, size, family, series, inputs, arms and evidence, sort columns, pick up to
 // four models for Compare, and open a model or a score's evidence.
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Select } from "../../ui/Select";
 import { plural } from "../../ui/plural";
 import { EmptyState, Icon, ResearchPlot, Segmented, Time, type PlotTheme } from "../../ui";
 import { navigateInApp } from "../../appNavigation";
-import { arenaWrite } from "./arenaApi";
 import ArenaLab from "./ArenaLab";
 import type { ArenaProps } from "./ArenaPage";
 import ArenaNav, { setComparePicks, useUrlState } from "./ArenaNav";
@@ -25,6 +24,7 @@ import "./board.css";
 
 // The Compare page shows two to four models side by side.
 const MAX_PICK = 4;
+const PAGE_SIZE = 50;
 /**
  * The Fits filter's choices: one per reference budget and mode, labeled with the budget from the registry.
  * `id` is the `fit` URL value and `of` reads that mode's class from fitRow.
@@ -172,7 +172,7 @@ function BoardToolbar({ isLab, isDeploy, state }: {
  * The Leaderboards view.
  *
  * @param arena The arena read, or null while the first read is pending (or after access loss): the
- *   header, summary cards, toolbar, disabled filter chips and the table header still mount, with `pending`
+ *   header, summary, toolbar, disabled filter chips and the table header still mount, with `pending`
  *   in the table body.
  * @param refresh Re-reads the arena; passed to the header for its writes.
  * @param pending The shared pending panel with its retry, from ArenaPage.
@@ -198,7 +198,7 @@ export default function ArenaBoard({ arena, refresh, pending }: {
   const tab = !ready || protoIds.includes(tabParam) || tabParam === "deploy" || labSuites.some((s) => "lab:" + s.id === tabParam) ? tabParam : protoIds[0] ?? "deploy";
   useLayoutEffect(() => {
     const strip = tabStrip.current;
-    const selected = strip?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    const selected = strip?.querySelector<HTMLElement>('[aria-pressed="true"]');
     if (!strip || !selected) return;
     // Scroll just the tab strip. A deep link must keep the page's vertical position.
     const reveal = () => {
@@ -214,24 +214,21 @@ export default function ArenaBoard({ arena, refresh, pending }: {
   }, [tab, ready]);
   const isLab = tab.startsWith("lab:");
   const isDeploy = tab === "deploy";
-  const description = "Every result, ranked per benchmark. Official leaderboards first.";
   // Keep the same search input and caret when the tabs and results arrive.
   const toolbar = <BoardToolbar key="toolbar" isLab={isLab} isDeploy={isDeploy} state={[p, set]} />;
-  // Pending: the same header, summary cards, toolbar and table header as the loaded view, so nothing
+  // Pending: the same header, summary, toolbar and table header as the loaded view, so nothing
   // jumps when the read arrives. Filter chips are disabled because their counts need the read.
   if (!arena) {
     const columns = isLab ? ["Rank", "Checkpoint", "Metric", "Score", "Observed", "Evidence", "Date"]
       : isDeploy ? ["Model", "Params", "Inference", "LoRA", "Full fine-tune", "bf16", "4-bit", "Inputs", "Arms", "License"]
       : ["Rank", "Model", "Params", "Reference fit", "Inputs", "In the lab", "Updated"];
     return <>
-      <ArenaNav arena={null} refresh={refresh} active="leaderboards" description={description} />
-      <div className="page-header arc-top"><h2 className="arc-h">Leaderboards</h2></div>
-      <section className="ab-kpis" aria-label="Summary">
-        {["Top comparable", "LoRA within reference budget", "Latest lab measurement", "Needs attention"].map(label =>
-          <div key={label} className="card ab-kpi"><span className="ab-kpi-head">{label}</span><span className="ab-kpi-val">—</span></div>)}
-      </section>
+      <ArenaNav arena={null} refresh={refresh} active="leaderboards" description="Every result, ranked per benchmark." />
       <section key="board" className="card ab-board" aria-label="Leaderboards">
-        {toolbar}
+        <div className="ab-tools">
+          <h2 className="ab-tabs h2">Leaderboards</h2>
+          {toolbar}
+        </div>
         {!isLab && <div className="ab-filters">
           {["Fits", "Size", "Family", "Series", "Inputs", "Arms"].map(label =>
             <button type="button" className="ab-fchip" key={label} disabled>{label}<Icon name="down" size={14} /></button>)}
@@ -256,7 +253,7 @@ export default function ArenaBoard({ arena, refresh, pending }: {
     set({ [k]: (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]).join(",") });
   };
 
-  // Lab and deployment tabs still read the first protocol for the summary cards and the evidence filters.
+  // Lab and deployment tabs still read the first protocol for the summary and the evidence filters.
   const protoId = isLab || isDeploy ? protoIds[0] : tab;
   const proto = protoId ? arena.protocols[protoId] : undefined;
   const suites = proto?.suites ?? [];
@@ -341,8 +338,7 @@ export default function ArenaBoard({ arena, refresh, pending }: {
 
   const { total: attentionCount, details: attention } = arenaAttention(arena);
 
-  // KPI cards.
-  // Each card links to the view that explains it. Top comparable: the best eligible summary score on the
+  // Each summary links to the view that explains it. Top comparable: the best eligible summary score on the
   // current board (the first protocol on lab and deployment tabs). LoRA within reference budget: models whose LoRA need fits or is tight on the reference
   // GPU. Latest lab measurement: the newest lab result of any suite. Needs attention: arenaAttention.
   const refAvgs = avg ? models.flatMap((m) => {
@@ -353,35 +349,25 @@ export default function ArenaBoard({ arena, refresh, pending }: {
   const latestLab = [...arena.lab].sort((a,b) => (b.at ?? 0) - (a.at ?? 0))[0];
   const labLabel = (id: string) => arena.lab_suites.find((s) => s.id === id)?.label ?? id;
   const ckptLabel = (id: string) => arena.checkpoints.find((c) => c.id === id)?.label ?? id;
-  const kpis = [
-    {
-      label: "Top comparable · " + (proto?.label ?? "") + " " + (avg?.label ?? ""), go: "Ranked", href: boardHref({ tab: protoId ?? null, group: "ranked", sort: null, dir: null }),
-      value: refAvgs[0] ? sourceScore(refAvgs[0].e.value, suiteUnit(avg)) : "—", color: refAvgs[0] ? "var(--text)" : "var(--muted)",
-      unit: refAvgs[0] ? refAvgs[0].m.name : "No comparable result yet",
-      sub: refAvgs[1] ? "Next: " + refAvgs[1].m.name + " " + sourceScore(refAvgs[1].e.value, suiteUnit(avg)) : "", accent: "var(--warn)",
-    },
-    {
-      label: "LoRA within reference budget", go: "Filter", href: boardHref({ fit: "sim-lora", strict: null, tab: protoIds[0] ?? null }),
-      value: String(loraFits.filter((f) => f === "fits" || f === "tight").length), color: "var(--success)",
-      unit: "of " + models.length + " · LoRA in " + computers.simulation.capacity_gib + " GiB",
-      sub: loraFits.filter((f) => f === "tight").length + " tight · " + loraFits.filter((f) => f === "unclear").length + " unclear (lower bound only)",
-      accent: "var(--success)",
-    },
-    latestLab
-      ? {
-        label: "Latest lab measurement", go: "Lab", href: boardHref({ tab: "lab:" + latestLab.suite }), value: labMagnitude(latestLab.value, latestLab.unit), color: "var(--accent)",
-        unit: latestLab.unit || "%", sub: metricLabel(latestLab.metric) + " · " + ckptLabel(latestLab.checkpoint) + (latestLab.episodes ? " · " + plural(latestLab.episodes, "episode") : ""), accent: "var(--accent)",
-      }
-      : {
-        label: "Latest lab measurement", go: "Training", href: location.pathname + "?view=runs#training", value: "—", color: "var(--muted)",
-        unit: "No lab results yet", sub: "Run a benchmark on a checkpoint to place it here", accent: "var(--accent)",
-      },
-    {
-      label: "Needs attention", go: "Sources", href: arenaHref("sources"), value: String(attentionCount),
-      color: attention.length ? "var(--warn)" : "var(--success)", unit: attention.length ? "to check" : "No action needed",
-      sub: attention.length ? attention.join(" · ") : "No source changes or evidence gaps", accent: attention.length ? "var(--danger)" : "var(--success)",
-    },
-  ];
+  const summary = <span className="an-summary tabular">
+    <a className="ab-kpi" href={boardHref({ tab: protoId ?? null, group: "ranked", sort: null, dir: null })}
+      title={[proto?.label, avg?.label, refAvgs[0]?.m.name].filter(Boolean).join(" · ")}>
+      Top comparable <span className="ab-kpi-val"><b>{refAvgs[0] ? sourceScore(refAvgs[0].e.value, suiteUnit(avg)) : "—"}</b></span>
+    </a>
+    <a className="ab-kpi" href={boardHref({ fit: "sim-lora", strict: null, tab: protoIds[0] ?? null })}
+      title={"LoRA within reference budget · " + computers.simulation.capacity_gib + " GiB"}>
+      LoRA fit <b>{loraFits.filter(f => f === "fits" || f === "tight").length}/{models.length}</b>
+    </a>
+    {latestLab
+      ? <a className="ab-kpi" href={boardHref({ tab: "lab:" + latestLab.suite })}
+          title={metricLabel(latestLab.metric) + " · " + ckptLabel(latestLab.checkpoint)}>
+          Latest lab <span className="ab-kpi-val"><b>{labMagnitude(latestLab.value, latestLab.unit)}</b> <span>{latestLab.unit || "%"}</span></span>
+        </a>
+      : <a className="ab-kpi" href={location.pathname + "?view=runs#training"}>Manage runs</a>}
+    <a className="ab-kpi" href={arenaHref("sources")} title={attention.join(" · ") || "No action needed"}>
+      Needs attention <b>{attentionCount}</b>
+    </a>
+  </span>;
 
   // Board tabs in groups. `n` counts models with a result on a published board, checkpoints with a result
   // on a lab suite, and every model on the deployment table.
@@ -394,43 +380,27 @@ export default function ArenaBoard({ arena, refresh, pending }: {
 
   return (
     <>
-      <ArenaNav arena={arena} refresh={refresh} active="leaderboards" compareHref={picks.length ? compareHref : undefined} description={description} />
-      {attention.length > 0 && (
-        <a className="ab-attn" href={arenaHref("sources")}>
-          <Icon name="warn" size={15} stroke={2} />
-          <span>{attention.join(" · ")}</span>
-          <span className="spacer" />
-          <span className="go">Open sources →</span>
-        </a>
-      )}
-
-      <section className="ab-kpis" aria-label="Summary">
-        {kpis.map((k) => (
-          <a key={k.label} className="card ab-kpi" href={k.href} style={{ "--kpi": k.accent } as CSSProperties}>
-            <span className="ab-kpi-head"><span>{k.label}</span><span className="go">{k.go} →</span></span>
-            <span className="ab-kpi-val"><b style={{ color: k.color }}>{k.value}</b><span>{k.unit}</span></span>
-            <span className="ab-kpi-sub" title={k.sub}>{k.sub}</span>
-          </a>
-        ))}
-      </section>
+      <ArenaNav arena={arena} refresh={refresh} active="leaderboards" compareHref={picks.length ? compareHref : undefined} description={summary} />
 
       <section key="board" className="card ab-board" aria-label="Leaderboards">
-        <div ref={tabStrip} className="ab-tabs" role="tablist" aria-label="Benchmark">
-          {tabGroups.map((g) => (
-            <div key={g.group} className="ab-tabgroup">
-              <span className="cap">{g.group}</span>
-              <div>
-                {g.items.map((t) => (
-                  <button key={t.id} type="button" role="tab" aria-selected={t.id === tab} onClick={() => set({ tab: t.id, checkpoint: null, score_model: null, ...(isLab !== t.id.startsWith("lab:") ? { q: null } : {}) })}>
-                    {t.label}<span className="n">{t.n}</span>
-                  </button>
-                ))}
+        <div className="ab-tools">
+          <div ref={tabStrip} className="ab-tabs" role="group" aria-label="Benchmark">
+            {tabGroups.map((g) => (
+              <div key={g.group} className="ab-tabgroup">
+                <span className="cap">{g.group}</span>
+                <div>
+                  {g.items.map((t) => (
+                    <button key={t.id} type="button" aria-pressed={t.id === tab} onClick={() => set({ tab: t.id, checkpoint: null, score_model: null, ...(isLab !== t.id.startsWith("lab:") ? { q: null } : {}) })}>
+                      {t.label}<span className="n">{t.n}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
 
-        {toolbar}
+          {toolbar}
+        </div>
 
         {!isLab && (
           <>
@@ -478,7 +448,7 @@ export default function ArenaBoard({ arena, refresh, pending }: {
               {!isDeploy && <Toggle on={confirmedOnly} onChange={(on) => set({ confirmed: on ? "1" : null })}>Confirmed values only</Toggle>}
               {!isDeploy && <Toggle on={comparable} onChange={(on) => set({ reference: on ? "1" : null, score_model: null })}>Same protocol only</Toggle>}
             </div>
-            <div className="ab-active">
+            {active.length > 0 && <div className="ab-active">
               <span className="mono">{visible.length} of {plural(models.length, "model")}</span>
               {active.map((a) => (
                 <span key={a.label} className="ab-achip">
@@ -486,8 +456,8 @@ export default function ArenaBoard({ arena, refresh, pending }: {
                   <button type="button" aria-label={"Remove filter: " + a.label} onClick={() => set(a.clear)}><Icon name="close" size={11} stroke={2} /></button>
                 </span>
               ))}
-              {active.length > 0 && <button type="button" className="ab-link" onClick={clearAll}>Clear all</button>}
-            </div>
+              <button type="button" className="ab-link" onClick={clearAll}>Clear all</button>
+            </div>}
           </>
         )}
 
@@ -501,6 +471,8 @@ export default function ArenaBoard({ arena, refresh, pending }: {
           <DeployTable computers={computers} models={visible} fams={fams} pick={pick} picks={picks} sort={p.get("sort")} asc={p.get("dir") === "asc"} set={set} />
         ) : (
           <>
+            <PublishedTable key={protoId} linkedModel={p.get("score_model")} {...{ arena, models: visible, idx, suites, avgId: avg?.id ?? "", protoId, ranks, best, flat, comparable, fams, sources, pick, picks, set, setShowMissing, labLabel }} showMissing={showMissing ?? (!arena.full_list || !!q || !!seriesSel.length || !!famSel.length)}
+              sort={p.get("sort")} asc={p.get("dir") === "asc"} label={proto?.label ?? ""} />
             <div className="ab-note">
               <span className="ar-chip st-reading">Reference protocol</span>
               <span>{proto?.reference}</span>
@@ -508,8 +480,6 @@ export default function ArenaBoard({ arena, refresh, pending }: {
                 ? "Publisher ranks cover the full published board."
                 : `Arena ranks cover ${ranks.size} ${comparable ? "verified reference" : "reported"} checkpoint scores before filters. ${comparable ? "" : "≠ marks another protocol."}`}</span>
             </div>
-            <PublishedTable {...{ arena, models: visible, idx, suites, avgId: avg?.id ?? "", protoId, ranks, best, flat, comparable, fams, sources, pick, picks, set, setShowMissing, labLabel }} showMissing={showMissing ?? (!arena.full_list || !!q || !!seriesSel.length || !!famSel.length)}
-              sort={p.get("sort")} asc={p.get("dir") === "asc"} label={proto?.label ?? ""} />
             {protoId.startsWith("robodojo") && <PublisherTasks arena={arena} models={visible} benchmark={protoId} choice={p.get("task_model")} choose={id => set({task_model:id})} />}
             <div className="ab-legend label">
               <span className="ab-leg">Score <span className="mono">50</span><i className="ab-scale" style={{ background: scaleGradient }} /><span className="mono">100</span></span>
@@ -620,9 +590,10 @@ function PublishedTable(props: {
   arena: ArenaProps["arena"]; models: Model[]; idx: Idx; suites: Suite[]; avgId: string; protoId: string;
   ranks: ReturnType<typeof rankWithTies>; best: Map<string, number>; flat: boolean; comparable: boolean; fams: Map<string, Family>;
   sources: ReturnType<typeof sourceById>; pick: (m: Model) => ReactNode; picks: string[]; set: SetParams;
-  showMissing: boolean; setShowMissing: (v: boolean) => void; labLabel: (id: string) => string; sort: string | null; asc: boolean; label: string;
+  linkedModel: string | null; showMissing: boolean; setShowMissing: (v: boolean) => void; labLabel: (id: string) => string; sort: string | null; asc: boolean; label: string;
 }) {
   const { arena, models, idx, suites, avgId, ranks, best, flat, fams, sources, pick, picks, set, showMissing, setShowMissing, labLabel, asc, label } = props;
+  const [expanded, setExpanded] = useState(false);
   const sort = props.sort === "params" || suites.some((s) => s.id === props.sort) ? props.sort! : avgId;
   const cols = 8 + suites.length;
   // A row whose sorted value is not comparable ("deviation") never sets its family's best value.
@@ -739,9 +710,16 @@ function PublishedTable(props: {
   // with no result at all move to the collapsed footer.
   const missingFams = [...new Set(missing.map((m) => m.family))].filter((f) => !withResult.some((m) => m.family === f));
   const footerModels = flat ? missing : missing.filter((m) => missingFams.includes(m.family));
+  // Limit the sorted rows, never the inputs to rankings or the data linked from a matrix score.
+  const groups = flat ? [] : famGroups([...withResult, ...missing.filter(m => !missingFams.includes(m.family))]);
+  const ordered = flat ? withResult : groups.flatMap(group => group.ms);
+  const limited = arena.full_list && ordered.length > PAGE_SIZE;
+  const reveal = expanded || (props.linkedModel && ordered.findIndex(m => m.id === props.linkedModel) >= PAGE_SIZE);
+  const shown = new Set((limited && !reveal ? ordered.slice(0, PAGE_SIZE) : ordered).map(m => m.id));
   const sortHead = (id: string, text: ReactNode, cls?: string) => <SortHead key={id} id={id} label={text} sort={sort} asc={asc} set={set} className={cls} />;
 
   return (
+    <>
     <div className="ab-scroll ab-published">
       <table className="ab-table">
         <thead>
@@ -759,8 +737,11 @@ function PublishedTable(props: {
         </thead>
         <tbody>
           {flat
-            ? withResult.map((m) => row(m, true))
-            : famGroups([...withResult, ...missing.filter(m => !missingFams.includes(m.family))]).flatMap(g => [famHead(g), ...g.ms.map(m => row(m, false))])}
+            ? withResult.filter(m => shown.has(m.id)).map(m => row(m, true))
+            : groups.flatMap(g => {
+              const ms = g.ms.filter(m => shown.has(m.id));
+              return ms.length ? [famHead({ ...g, ms }), ...ms.map(m => row(m, false))] : [];
+            })}
           {footerModels.length > 0 && (
             <tr className="ab-missing">
               <td colSpan={cols}>
@@ -781,6 +762,8 @@ function PublishedTable(props: {
         </tbody>
       </table>
     </div>
+    {limited && !reveal && <button type="button" className="btn ab-more" onClick={() => setExpanded(true)}>Show all {ordered.length}</button>}
+    </>
   );
 }
 
@@ -880,35 +863,38 @@ function FitScatter({ computers, models, idx, avgId, unit, benchmark, fams, sour
 }) {
   const [mode, setMode] = useState<Mode>("inference");
   const modeLabel = memoryModes.find(([id]) => id === mode)![1];
-  const points = models.flatMap((m) => {
-    const e = idx.get(m.id)?.get(avgId), mem = m.memory[mode];
-    if (!e || !mem) return [];
-    const reference = eligible(e);
-    return [{
-      m, e, mem, reference, href: arenaHref("model", {model: m.id, benchmark}),
-      status: reference ? "Verified reference" : e.protocol === "deviation" ? "Other protocol" : "Unverified reference",
-      score: sourceScore(e.value, e.metric_unit ?? unit),
-    }];
-  });
-  const withoutMemory = models.filter(m => idx.get(m.id)?.has(avgId) && !m.memory[mode]);
-  const { simulation, onboard } = computers;
-  const budgets = [simulation.gb, onboard.gb, ...points.map(p => p.mem.gb)];
-  // Round the axis out to powers of two, keeping at least 0.5 to 128 GB so the budgets always have room.
-  const minGB = 2 ** Math.floor(Math.log2(Math.min(0.5, ...budgets.filter(gb => gb > 0))));
-  const maxGB = 2 ** Math.ceil(Math.log2(Math.max(128, ...budgets)));
-  const scores = points.map(p => p.e.value);
-  const minScore = Math.min(0, ...scores), maxScore = Math.max(100, ...scores);
+  const { points, withoutMemory, simulation, onboard, minGB, maxGB, minScore, maxScore, frontier } = useMemo(() => {
+    const points = models.flatMap((m) => {
+      const e = idx.get(m.id)?.get(avgId), mem = m.memory[mode];
+      if (!e || !mem) return [];
+      const reference = eligible(e);
+      return [{
+        m, e, mem, reference, href: arenaHref("model", {model: m.id, benchmark}),
+        status: reference ? "Verified reference" : e.protocol === "deviation" ? "Other protocol" : "Unverified reference",
+        score: sourceScore(e.value, e.metric_unit ?? unit),
+      }];
+    });
+    const withoutMemory = models.filter(m => idx.get(m.id)?.has(avgId) && !m.memory[mode]);
+    const { simulation, onboard } = computers;
+    const budgets = [simulation.gb, onboard.gb, ...points.map(p => p.mem.gb)];
+    // Round the axis out to powers of two, keeping at least 0.5 to 128 GB so the budgets always have room.
+    const minGB = 2 ** Math.floor(Math.log2(Math.min(0.5, ...budgets.filter(gb => gb > 0))));
+    const maxGB = 2 ** Math.ceil(Math.log2(Math.max(128, ...budgets)));
+    const scores = points.map(p => p.e.value);
+    const minScore = Math.min(0, ...scores), maxScore = Math.max(100, ...scores);
 
-  // At equal memory only the strongest verified result contributes a step.
-  const frontier: [number, number][] = [];
-  const verified = points.filter(p => p.reference).sort((a, b) => a.mem.gb - b.mem.gb || b.e.value - a.e.value);
-  for (const { mem, e } of verified) {
-    if (e.value > (frontier.at(-1)?.[1] ?? -Infinity)) frontier.push([Math.max(minGB, mem.gb), e.value]);
-  }
-  const last = frontier.at(-1);
-  if (last && last[0] < maxGB) frontier.push([maxGB, last[1]]);
+    // At equal memory only the strongest verified result contributes a step.
+    const frontier: [number, number][] = [];
+    const verified = points.filter(p => p.reference).sort((a, b) => a.mem.gb - b.mem.gb || b.e.value - a.e.value);
+    for (const { mem, e } of verified) {
+      if (e.value > (frontier.at(-1)?.[1] ?? -Infinity)) frontier.push([Math.max(minGB, mem.gb), e.value]);
+    }
+    const last = frontier.at(-1);
+    if (last && last[0] < maxGB) frontier.push([maxGB, last[1]]);
 
-  const option = ({ color, scale, width }: PlotTheme) => {
+    return { points, withoutMemory, simulation, onboard, minGB, maxGB, minScore, maxScore, frontier };
+  }, [models, idx, avgId, mode, benchmark, unit, computers]);
+  const option = useCallback(({ color, scale, width }: PlotTheme) => {
     const surface = color("--surface"), muted = color("--muted");
     const axis = {
       axisLine: { show: false }, axisTick: { show: false },
@@ -972,7 +958,7 @@ function FitScatter({ computers, models, idx, avgId, unit, benchmark, fams, sour
         },
       }],
     };
-  };
+  }, [points, simulation, onboard, minGB, maxGB, minScore, maxScore, frontier, fams, label, sources]);
 
   return (
     <div className="card ab-chart">
@@ -995,7 +981,7 @@ function FitScatter({ computers, models, idx, avgId, unit, benchmark, fams, sour
             if (series === 0 && points[index]) navigateInApp(points[index].href);
           }} />
         <details className="ab-plot-data">
-          <summary>View chart data · {plural(points.length, "model")}</summary>
+          <summary>Show data table · {plural(points.length, "model")}</summary>
           <table aria-label={modeLabel + " memory and published scores"}>
             <thead><tr><th>Model</th><th>{modeLabel}</th><th>{label}</th></tr></thead>
             <tbody>{points.map(({ m, e, mem, href, status, score }) => (

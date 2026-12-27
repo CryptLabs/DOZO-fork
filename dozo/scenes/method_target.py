@@ -94,6 +94,6 @@ def inference_process(root, folder, plan, package):
     mailbox = folder / "policy-exchange"
     mailbox.mkdir(mode=0o700)
     with notifications(mailbox):
-        # ponytail: one request per run, so a thread on the worker replaces a sidecar process.
+        # One request per run, so a thread on the worker replaces a sidecar process.
         threading.Thread(target=answer, args=(root, folder, plan, package), daemon=True).start()
         yield

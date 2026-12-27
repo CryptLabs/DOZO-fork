@@ -8,21 +8,25 @@ group ID cannot be reassigned to an unrelated process.
 
 import argparse
 from pathlib import Path
-import signal
+import re
 import subprocess
 import sys
 import time
 
-from dozo.core.child_process import child_exit_code, signal_child_group
+from dozo.core import run_guard
 from dozo.scenes import runtime
 from dozo.training.vla_runs import read, write
+
+
+# The runs that start a named container through bin/dozo-container: a scene, or an Isaac preset of the web launcher.
+CONTAINER_RUN = re.compile(runtime.RUN_ID.pattern + r"|web-(?:isaac-grasp|workcell)-[0-9a-f]{12}")
 
 
 def remove_container(identity, settings):
     # docker run executes via the daemon. Killing its client cannot prove that
     # the exact run's container stopped. Retain the GPU lease if the daemon is
     # temporarily unavailable instead of treating a failed removal as success.
-    if not runtime.RUN_ID.fullmatch(identity):
+    if not CONTAINER_RUN.fullmatch(identity):
         raise ValueError("Invalid native container identity")
     name = "dozo-" + identity
     while True:
@@ -45,53 +49,21 @@ def remove_container(identity, settings):
 def supervise(root, identity, leases):
     folder = runtime.run_folder(root, identity)
     plan = read(folder / "plan.json")
-    worker = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "dozo.scenes.runtime",
-            str(root),
-            identity,
-            "--leases",
-            *map(str, leases),
-        ],
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        pass_fds=leases,
-    )
+    command = [sys.executable, "-m", "dozo.scenes.runtime", str(root), identity, "--leases", *map(str, leases)]
 
-    def shutdown(_signal, _frame):
-        # waitid resumes after the handler. The PID is still our unreaped child.
-        signal_child_group(worker.pid, signal.SIGKILL)
+    def release():
+        if plan["engine"] == "isaac":
+            remove_container(identity, plan["settings"]["container_cleanup"])
 
-    previous = {
-        sig: signal.signal(sig, shutdown) for sig in (signal.SIGTERM, signal.SIGINT)
-    }
-    try:
-        return_code = child_exit_code(worker.pid, block=True)
-        # An encoder or inference descendant may outlive even an orderly error.
-        # This session belongs exclusively to the unreaped supervisor.
-        shutdown(None, None)
-        try:
-            job = read(folder / "job.json")
-        finally:
-            if plan["engine"] == "isaac" and (
-                return_code != 0
-                or (folder / "container-cleanup-required").exists()
-            ):
-                remove_container(identity, plan["settings"]["container_cleanup"])
-        if job["state"] in runtime.ACTIVE:
-            job.update(
-                state="interrupted",
-                stage="Interrupted",
-                updated_at=time.time(),
-                error="The scene supervisor exited before finalization. Its native processes were stopped.",
-            )
-            write(folder / "job.json", job)
-    finally:
-        worker.wait()
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
+    ended = run_guard.supervise(command, leases=leases, cancel=folder / "cancel", grace_s=0, release=release)
+    job = read(folder / "job.json")
+    if job["state"] in runtime.ACTIVE:
+        if ended.reason == "cancelled":
+            job.update(state="cancelled", stage="Cancelled", error=None)
+        else:
+            job.update(state="interrupted", stage="Interrupted",
+                       error="The scene supervisor exited before finalization. Its native processes were stopped.")
+        write(folder / "job.json", dict(job, updated_at=time.time()))
 
 
 if __name__ == "__main__":

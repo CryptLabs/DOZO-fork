@@ -31,9 +31,9 @@ The Data and Training workspaces share the same run IDs as Simulation. `dozo/dat
 
 ## A single recorded step across tracks
 
-1. The connector validates each RGB array against that camera's calibration. Native resolution is stored as `[W,H]`, and an array is `uint8[H,W,3]`. The local agent consumes lossless PNGs and public state. Native object truth and evaluator fields stay outside its prompt.
+1. The connector validates each RGB array against that camera's calibration. Native resolution is stored as `[W,H]`, and an array is `uint8[H,W,3]`. The local agent consumes lossless PNGs and public state. A lookup on an earlier wrist image uses the camera pose at that step, even after the arm moves. Native object truth and evaluator fields stay outside the prompt.
 2. For offline OpenVLA inference pass `--observation` with a native step directory. The reader uses the saved instruction and selected camera. The default is `cam_high`. The predicted vector is expressed in checkpoint dataset units. This path requires the OpenVLA environment and checkpoint described in the research guide.
-3. For a world model, `transitions()` streams one tuple `(t, RGB_t, action, RGB_t+1)` from a finalized episode. The action has 14 values in native order, six joint targets and a gripper target for the left arm, then the same seven for the right. A rejected waypoint with zero acknowledged controls contributes zero transitions. Missing frames or discontinuities raise an error.
+3. For a world model, `transitions()` streams one tuple `(t, RGB_t, action, RGB_t+1)` from a finalized episode. The action has 14 values in native order, six joint targets and a gripper target for the left arm, then the same seven for the right. A rejected waypoint with zero acknowledged controls contributes zero transitions. Several controls can share one earlier observation from the same episode. The reader rejects mismatched IDs, missing frames, step gaps and rows beyond the final control count. Legacy recordings without IDs still use the native step sequence.
 
 From the installed DOZO runtime, use these examples.
 
@@ -54,6 +54,10 @@ print(t, rgb.shape, u.shape, next_rgb.shape)  # 0 (480,640,3) (14,) (480,640,3)
 ```
 
 ## Configuration and deployment
+
+The [gateway](../web/access_gateway.py) checks the [session](../web/session.py) on each protected browser request, including requests that reuse a connection. Public documentation and build files do not require a session. Machine endpoints authenticate callers in their own handlers. The longest matching prefix in [API routes](../web/api_routes.py) selects a handler and its workspace, cache and compression rules. Register each write in [write routes](../web/write_routes.py) and cover its permissions in the [gateway tests](../web/tests/test_write_routes.py). Resource owners provide read-only queries for inventory and workspace retirement. An unavailable store blocks a retirement check.
+
+The [overlay installer](../scripts/install_overlay.sh) selects the files for each host. `make check` compares installed Python, shell and JSON files against their sources and imports the station gateway with the checkout excluded from the interpreter’s search path.
 
 
 Configure gateway and hardware bindings in the [private installation profile](site-setup.en.md). Versioned algorithm profiles live under `configs/robot_learning/`. The optional device service uses separate permissions and storage. [Build, verification and upgrades](project-operations.en.md)

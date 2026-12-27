@@ -187,3 +187,37 @@ export function navigation(
   }
   return { pose, walk, tick, moving: () => keys.size > 0, snapshot, restore, dispose: () => events.abort() };
 }
+
+/** Keyboard equivalents for an orbit view in the Z-up frame. Keep the eye clear of the model and the poles. */
+export function orbitKeyboard(canvas: HTMLCanvasElement, camera: PerspectiveCamera, target: Vector3, update: () => void, fit: () => void) {
+  canvas.tabIndex = 0;
+  canvas.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight ArrowUp ArrowDown + - Home");
+  const keydown = (event: KeyboardEvent) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const offset = camera.position.clone().sub(target);
+    const radius = offset.length();
+    const angle = Math.PI / 18;
+    switch (event.key) {
+      case "ArrowLeft":
+      case "ArrowRight":
+        offset.applyAxisAngle(new Vector3(0, 0, 1), event.key === "ArrowLeft" ? angle : -angle);
+        break;
+      case "ArrowUp":
+      case "ArrowDown": {
+        const elevation = Math.atan2(offset.z, Math.hypot(offset.x, offset.y));
+        const next = Math.min(1.55, Math.max(-1.55, elevation + (event.key === "ArrowUp" ? angle : -angle)));
+        offset.setZ(0).setLength(radius * Math.cos(next)).setZ(radius * Math.sin(next));
+        break;
+      }
+      case "+": case "=": offset.setLength(Math.max(camera.near * 2, radius / 1.2)); break;
+      case "-": offset.setLength(Math.min(camera.far / 2, radius * 1.2)); break;
+      case "Home": event.preventDefault(); fit(); return;
+      default: return;
+    }
+    event.preventDefault();
+    camera.position.copy(target).add(offset);
+    update();
+  };
+  canvas.addEventListener("keydown", keydown);
+  return () => canvas.removeEventListener("keydown", keydown);
+}

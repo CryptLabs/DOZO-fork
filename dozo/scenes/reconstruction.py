@@ -17,7 +17,6 @@ import base64
 import binascii
 from hashlib import sha256
 from io import BytesIO
-import json
 import math
 import re
 
@@ -26,15 +25,10 @@ from PIL import Image
 from scipy import ndimage
 from scipy.spatial import ConvexHull
 
-from dozo.core.paths import CONFIG_DIR
-from .assets import digest
+from dozo.core.records import digest_json as digest
 from .base_registration import rigid_transform
+from .reconstruction_limits import profile
 from .store import OBJECT, text_value
-
-
-def profile():
-    """Return the reconstruction limits from ``configs/simulation/reconstruction.json``."""
-    return json.loads((CONFIG_DIR / 'simulation/reconstruction.json').read_text())
 
 
 def _matrix(value, shape, label):
@@ -220,7 +214,9 @@ def _carve(obj, views, cfg):
     available, lies no more than the depth tolerance plus one voxel in front of the measured
     surface. Components smaller than ``min_component_fraction`` of the largest are dropped.
     The cuboid proxy uses the carved bounds, or robust depth quantiles when at least two fit views
-    carry depth, with an optional support plane fixing its bottom. Returns the evidence record and
+    carry depth, with an optional support plane fixing its bottom. The cuboid is never rotated, so it
+    is too large for an object that is turned against the registered frame. ``proxy_heldout_pass``
+    judges it with its own limit. Returns the evidence record and
     ``(occupancy, lower corner, voxel, color)`` for meshing.
     """
     idx, xyz, dims, origin, voxel = _grid(obj, cfg)
@@ -292,7 +288,7 @@ def _carve(obj, views, cfg):
     result = dict(id=obj['id'], asset_id=obj['asset_id'], bounds_m=[lower.tolist(), upper.tolist()],
                   size_m=size.tolist(), hull_bounds_m=hull_bounds, fit_depth_views=len(observed_surfaces), color_rgb=color, occupied_voxels=len(cells), voxel_m=voxel,
                   touches_search_boundary=touches, heldout=scores, heldout_pass=bool(verified),
-                  proxy_heldout_pass=bool(verified and all(s['editor_proxy_iou'] >= cfg['min_heldout_iou'] for s in scores)))
+                  proxy_heldout_pass=bool(verified and all(s['editor_proxy_iou'] >= cfg['min_heldout_proxy_iou'] for s in scores)))
     occup = np.zeros(dims, dtype=bool)
     occup[tuple(cells.T)] = True
     return result, (occup, origin, voxel, color)

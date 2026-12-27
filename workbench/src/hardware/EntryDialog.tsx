@@ -1,11 +1,14 @@
 // Add or edit a library entry: model files first (upload or import), then name, maker, type and tags.
 // HardwarePage opens it for administrators; it uploads to /api/hardware/library/packages and saves or removes the
 // entry with the library's POST actions.
+import { Segmented } from "../ui";
+import { readJson, unavailableRead, errorText } from "../access/api";
+import { mergeDraft, needsReload, reviewChanges } from "../write";
 import { useRef, useState } from "react";
 import { Banner, Dialog, Icon, useToast } from "../ui";
 import { Select } from "../ui/Select";
 import { ConfirmButton } from "../ui/ConfirmAction";
-import { bytes, post, uploadArchive, type Entry, type Library, type Manifest } from "./libraryApi";
+import { bytes, libraryPath, post, uploadArchive, type Entry, type Library, type Manifest } from "./libraryApi";
 import type { Imported } from "./HardwareSources";
 import { CatalogPicker } from "./CatalogPicker";
 import { plural } from "../ui/plural";
@@ -26,11 +29,13 @@ const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").re
 export function EntryDialog({ library, entry, imported, onClose, onSaved }: {
   library: Library; entry: Entry | null; imported?: Imported; onClose: () => void; onSaved: (next: Library) => void;
 }) {
+  const [updated, setUpdated] = useState<Entry | null>(null);
+  const displayed = updated ?? entry;
   const [manifest, setManifest] = useState<Manifest | null>(imported?.package ?? null);
   const [source, setSource] = useState(imported?.source ?? null);
   // Only a changed package is sent on save. Leaving `package` and `source` out keeps the saved files and provenance.
   const [packageChanged, setPackageChanged] = useState(!!imported);
-  const [form, setForm] = useState({
+  const fields = (entry: Entry | null) => ({
     name: entry?.name ?? imported?.package.robot?.name ?? "",
     id: entry?.id ?? "",
     manufacturer: entry?.manufacturer ?? "",
@@ -41,6 +46,7 @@ export function EntryDialog({ library, entry, imported, onClose, onSaved }: {
     license: entry?.license ?? "",
     description: entry?.description ?? "",
   });
+  const [form, setForm] = useState(() => fields(entry));
   // A new entry starts from a public library; a folder imported from Sources or an edit opens the form directly.
   const [tab, setTab] = useState<"catalog" | "upload">(entry || imported ? "upload" : "catalog");
   const optional = (f: typeof form) => [f.manufacturer, f.kind, f.version, f.license, f.tags, f.description].some(Boolean);
@@ -82,34 +88,53 @@ export function EntryDialog({ library, entry, imported, onClose, onSaved }: {
   async function save() {
     setBusy("save"); setError("");
     const body: Record<string, unknown> = {
-      action: "save_entry", id, revision: entry?.revision ?? null, name: form.name.trim(), manufacturer: form.manufacturer.trim(),
+      action: "save_entry", id, revision: displayed?.revision ?? null, name: form.name.trim(), manufacturer: form.manufacturer.trim(),
       category: form.category, kind: form.kind, tags: form.tags.split(",").map(t => t.trim()).filter(Boolean),
       version: form.version, license: form.license, description: form.description,
     };
     if (packageChanged) { body.package = manifest?.id ?? null; body.source = source; }
-    try { onSaved(await post(body)); }
-    catch (e) { toast({tone: "danger", title: e instanceof Error ? e.message : "The entry was not saved."}); }
+    try {
+      try { onSaved(await post(body)); }
+      catch (error) {
+        if (!entry || !needsReload(error)) throw error;
+        const latest = await readJson<Library>(libraryPath);
+        const next = latest.entries.find(item => item.id === entry.id);
+        if (!latest.can_edit || !next) return onClose();
+        if (next.revision === body.revision) throw error;
+        const before = fields(displayed);
+        setForm(draft => {
+          const merged = mergeDraft(draft, before, fields(next));
+          // A type is valid only in its own category, so preserve edits to the pair together.
+          return draft.category === before.category && draft.kind === before.kind
+            ? merged : {...merged, category: draft.category, kind: draft.kind};
+        });
+        setUpdated(next);
+      }
+    } catch (error) {
+      if (unavailableRead(error)) onClose();
+      toast({tone:"danger", title:errorText(error)});
+    }
     finally { setBusy(""); }
   }
 
   async function remove() {
-    if (!entry) return;
+    if (!displayed) return;
     setBusy("remove"); setError("");
-    try { onSaved(await post({ action: "remove_entry", id: entry.id, revision: entry.revision, confirmation: entry.id })); }
+    try { onSaved(await post({ action: "remove_entry", id: displayed.id, revision: displayed.revision, confirmation: displayed.id })); }
     catch (e) { toast({tone: "danger", title: e instanceof Error ? e.message : "The entry was not removed."}); }
     finally { setBusy(""); }
   }
 
   const checks = manifest?.checks ?? [];
   // The newly chosen package, if any; otherwise the summary shows the saved package.
-  const current = packageChanged ? manifest : null;
+  const savedPackage = !packageChanged && displayed?.package;
   // Save stays disabled until a gallery model is picked (on that tab) and the name, category and ID are set.
   // Switching between the gallery and upload tabs discards the chosen package.
   return (
-    <Dialog open wide onClose={onClose} icon="arm" title={entry ? "Edit " + entry.name : "Add to the library"}
+    <Dialog open wide onClose={onClose} icon="arm" title={displayed ? "Edit " + displayed.name : "Add to the library"}
       subtitle={source ? `Imported from ${source.path || "the repository root"} at a pinned commit.` : "A robot, gripper, sensor or computer, with its model files."}
       footer={<>
-        {entry && <ConfirmButton className="btn danger-outline" disabled={!!busy} question={"Remove " + entry.name + " from the library?"}
+        {displayed && <ConfirmButton className="btn danger-outline" disabled={!!busy} question={"Remove " + displayed.name + " from the library?"}
           detail="Its model files and checks leave the library. Registered devices of this model must be removed first."
           action="Remove from library" onConfirm={() => void remove()}>Remove from library</ConfirmButton>}
         <span className="spacer" />
@@ -118,15 +143,18 @@ export function EntryDialog({ library, entry, imported, onClose, onSaved }: {
           {busy === "save" ? "Saving…" : entry ? "Save" : "Add to library"}</button>
       </>}>
       <div className="hw-dialog">
+        {updated && <Banner tone="warn">{reviewChanges}
+          <details><summary>Current library entry</summary><pre style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{JSON.stringify(updated, null, 2)}</pre></details>
+        </Banner>}
         {error && <Banner tone="danger">{error}</Banner>}
-        {!entry && !imported && <div className="seg" role="tablist" aria-label="Model files from">
-          {([["catalog", "From a public library"], ["upload", "Upload files"]] as const).map(([key, label]) =>
-            <button key={key} type="button" role="tab" aria-selected={tab === key} disabled={!!busy}
-              onClick={() => {
-                if (key === tab) return;
-                setTab(key); setManifest(null); setSource(null); setPackageChanged(false); setError("");
-              }}>{label}</button>)}
-        </div>}
+        {!entry && !imported && <Segmented label="Model files from" value={tab}
+          options={[["catalog", "From a public library"], ["upload", "Upload files"]] as const}
+          disabled={busy ? ["catalog", "upload"] : []}
+          reasons={{catalog:"Wait for the current transfer.", upload:"Wait for the current transfer."}}
+          onChange={key => {
+            if (key === tab) return;
+            setTab(key); setManifest(null); setSource(null); setPackageChanged(false); setError("");
+          }} />}
         {tab === "catalog" && !manifest ? <CatalogPicker library={library} onImported={pick} onImporting={active => setBusy(active ? "import" : "")} /> : <>
         {tab === "catalog" ? <section className="hw-drop">
           <div><strong>Model files</strong>
@@ -135,15 +163,15 @@ export function EntryDialog({ library, entry, imported, onClose, onSaved }: {
         </section> : <section className="hw-drop">
           <div>
             <strong>Model files</strong>
-            {current ? <span className="label">{current.format ?? "No description"} · {current.entry ?? "—"} · {plural(current.files.length, "file")} · {bytes(current.bytes)}</span>
-              : !packageChanged && entry?.package?.missing ? <span className="label">Package missing. Upload to restore it.</span>
-              : !packageChanged && entry?.package && !entry.package.missing ? <span className="label">{entry.package.format} · {entry.package.entry} · {plural(entry.package.files, "file")}. Upload to replace.</span>
+            {manifest ? <span className="label">{manifest.format ?? "No description"} · {manifest.entry ?? "—"} · {plural(manifest.files.length, "file")} · {bytes(manifest.bytes)}</span>
+              : savedPackage && savedPackage.missing ? <span className="label">Package missing. Upload to restore it.</span>
+              : savedPackage ? <span className="label">{savedPackage.format} · {savedPackage.entry} · {plural(savedPackage.files, "file")}. Upload to replace.</span>
               : <span className="label">Zip the model folder: a URDF, MJCF, glTF or USD file with its meshes. Up to {bytes(library.upload_bytes)}.</span>}
           </div>
           <input ref={file} type="file" accept=".zip,application/zip" hidden onChange={e => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ""; }} />
           <button type="button" className="btn" disabled={!!busy} onClick={() => file.current?.click()}>
-            <Icon name="upload" size={15} />{busy === "upload" ? "Checking…" : manifest || entry?.package ? "Replace" : "Upload .zip"}</button>
-          {(manifest || (!packageChanged && entry?.package)) && <button type="button" className="text-btn" disabled={!!busy} onClick={() => { setManifest(null); setSource(null); setPackageChanged(true); }}>Remove files</button>}
+            <Icon name="upload" size={15} />{busy === "upload" ? "Checking…" : manifest || savedPackage ? "Replace" : "Upload .zip"}</button>
+          {(manifest || savedPackage) && <button type="button" className="text-btn" disabled={!!busy} onClick={() => { setManifest(null); setSource(null); setPackageChanged(true); }}>Remove files</button>}
         </section>}
         {checks.length > 0 && (
           <ul className="hw-checks compact">

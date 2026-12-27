@@ -9,12 +9,13 @@ import unittest
 import numpy as np
 from PIL import Image
 
+from dozo.core.records import file_hash
 from dozo.data.integrity import IntegrityError, digest_json
 from dozo.scenes.store import SceneStore
 from dozo.scenes.tasks import GraspYellowCube
 from dozo.scenes.world_training import pin_recordings
 from dozo.scenes.worlds import WorldStore, selected_scene
-from dozo.training.vla_runs import file_digest, write
+from dozo.training.vla_runs import write
 from dozo.robot_learning.policies.vla.openvla.openvla_scene import OpenVLASceneEpisodes
 
 
@@ -54,10 +55,10 @@ class MultiWorldTrainingTest(unittest.TestCase):
             action = np.zeros((4,7), dtype="float32")
             action[:,6] = -1
             np.savez(directory / filename, rgb=np.full((4,4,4,3),color,dtype="uint8"), action=action)
-            manifest["episodes"].append(dict(id=key, frames=4, split=partition, file=filename, sha256=file_digest(directory/filename)))
+            manifest["episodes"].append(dict(id=key, frames=4, split=partition, file=filename, sha256=file_hash(directory/filename)))
         write(directory/"demonstrations.json", manifest)
         write(directory/"job.json", dict(id=run, scene_id=scene["id"], scene_revision=scene["id"][6:],
-            mode="demonstrate", state="completed", demonstrations_sha256=file_digest(directory/"demonstrations.json"),
+            mode="demonstrate", state="completed", demonstrations_sha256=file_hash(directory/"demonstrations.json"),
             plan_digest=digest_json(plan)))
         return {**binding, "run_id":run, "split":split}
 

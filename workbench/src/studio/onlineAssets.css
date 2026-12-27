@@ -3,7 +3,7 @@
   width: min(960px, calc(100vw - 32px));
   height: min(760px, calc(100dvh - 48px));
 }
-@media (min-width: 761px) and (any-pointer: fine) {
+@media (width >= 720px) and (any-pointer: fine) {
   dialog.dialog.wide[data-window-size]:has(.studio-source-tabs) {
     min-height: min(640px, calc(100dvh - 48px));
     min-width: min(800px, calc(100vw - 32px));
@@ -17,12 +17,12 @@
 .source-heading {
   grid-column: 1/-1;
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .source-heading h3 { flex: 1 1 180px; margin: 0; color: var(--text); }
-.studio-sourceform .input:user-invalid { border-color: var(--danger); }
-.studio-sourceform .studio-triple { gap: 10px; }
-.studio-sourceform .studio-triple .input { padding-inline: 8px; }
+.studio-sourceform input:user-invalid { border-color: var(--danger); }
+.studio-sourceform .studio-triple { gap: var(--space-2); }
+.studio-sourceform .studio-triple input { padding-inline: 8px; }
 .studio-sourceform .studio-dialog-actions { margin-top: 6px; }
 .source-heading:focus { outline: none; }
 .dialog-body:has(> .online-assets) {
@@ -35,16 +35,16 @@
   flex-direction: column;
   flex: 1 0 0;
   min-height: 0;
-  gap: 14px;
+  gap: var(--space-3);
 }
 .online-source {
   display: grid;
   margin: 0;
   grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr) auto;
-  gap: 10px;
+  gap: var(--space-2);
   align-items: end;
 }
-.online-source .btn {
+.online-source > button {
   height: var(--control-lg);
 }
 .online-results {
@@ -53,7 +53,7 @@
   min-height: 0;
   grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.3fr);
   grid-template-rows: minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--space-4);
   border-top: 1px solid var(--rule);
   padding-top: 14px;
 }
@@ -65,7 +65,7 @@
 .online-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .online-choices {
   flex: 1;
@@ -86,14 +86,14 @@
 .online-choices button {
   display: flex;
   width: 100%;
-  gap: 10px;
+  gap: var(--space-2);
   align-items: center;
   justify-content: flex-start;
   text-align: left;
   scroll-margin-top: 30px;
   overflow-wrap: anywhere;
   color: var(--text);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   padding: 6px 8px;
   outline-offset: -2px;
 }
@@ -107,7 +107,7 @@
   flex: 0 0 52px;
   height: 46px;
   overflow: hidden;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   background: var(--surface-raised);
   color: var(--muted);
 }
@@ -130,7 +130,7 @@
 .online-local span {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 .online-pages {
@@ -142,14 +142,14 @@
   display: grid;
   grid-template-rows: minmax(160px, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: var(--space-3);
   border-left: 1px solid var(--rule);
   padding-left: 16px;
   overflow: auto;
 }
 .online-details {
   display: grid;
-  gap: 6px;
+  gap: var(--space-1);
   overflow-wrap: anywhere;
 }
 .online-card h3,
@@ -161,24 +161,24 @@
   color: var(--text);
 }
 .online-links {
-  gap: 16px;
-  font-size: 12px;
+  gap: var(--space-4);
+  font-size: var(--fs-12);
 }
 .online-links [aria-disabled="true"] {
   opacity: .45;
 }
 .online-actions, .online-local {
   min-height: var(--control-md);
-  gap: 12px;
+  gap: var(--space-3);
 }
-.online-actions .label {
+.online-actions > div {
   flex: 1 1 160px;
 }
-.online-actions .label:empty { display: none; }
+.online-actions > div:empty { display: none; }
 .online-photo {
   position: relative;
   border: 1px solid var(--stroke);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   background: radial-gradient(ellipse at 50% 46%, var(--surface-raised), var(--surface) 82%);
   display: grid;
   place-items: center;
@@ -197,7 +197,7 @@
 .online-photo span,
 .online-edit {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .online-edit {
   background: transparent;
@@ -208,15 +208,15 @@
 }
 .online-local {
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 @container asset-library (max-width: 740px) {
   .online-source {
     grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   }
-  .online-source .btn { justify-self: start; }
+  .online-source > button { justify-self: start; }
 }
-@media (max-width: 760px) {
+@media (width < 720px) {
   .dialog.wide:has(.studio-source-tabs) { height: calc(100dvh - 48px); }
 }
 @container asset-library (max-width: 560px) {
@@ -233,13 +233,13 @@
   .online-source {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
-  .online-source .btn { justify-self: stretch; }
+  .online-source > button { justify-self: stretch; }
 }
 @container asset-library (max-width: 310px) {
   .online-source, .studio-sourceform {
     grid-template-columns: minmax(0, 1fr);
   }
-  .online-photo .asset-view-tools .btn { padding-inline: 6px; gap: 4px; }
+  .online-photo .asset-view-tools > button:not([aria-label]) { padding-inline: 6px; gap: var(--space-1); }
   .online-photo .asset-material-note { top: 43px; max-width: calc(100% - 14px); }
 }
 
@@ -260,7 +260,7 @@
   position: absolute;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .asset-view-tools {
   top: 7px;
@@ -269,19 +269,18 @@
   flex-wrap: wrap;
   justify-content: flex-end;
 }
-.asset-view-tools .btn, .asset-view-tools .icon-btn,
+.asset-view-tools > button,
 .asset-view-guide, .asset-view-error {
   background: var(--surface-raised);
   border: 1px solid var(--rule);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
-.asset-view-tools .icon-btn { width: 28px; height: 28px; }
 .asset-view-guide, .asset-view-error {
   left: 7px;
   bottom: 7px;
   max-width: calc(100% - 14px);
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-11);
   padding: 4px 7px;
 }
 .asset-view-guide { pointer-events: none; }
@@ -299,8 +298,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  border-radius: 4px;
+  gap: var(--space-1);
+  border-radius: var(--radius-small);
   padding: 3px 6px;
   background: var(--surface-raised);
 }

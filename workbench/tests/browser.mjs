@@ -211,7 +211,7 @@ try {
   await page.getByRole("button", { name: "Panels", exact: true }).click();
   assert.equal(await page.getByTitle("Close Camera feed").count(), 0);
   await page
-    .getByRole("button", { name: "Camera feed", exact: true, pressed: false })
+    .getByRole("checkbox", { name: "Camera feed", exact: true, checked: false })
     .click();
   await page.getByRole("button", { name: "Reset layout" }).click();
   await page.getByRole("img", { name: "Depth camera rgb feed" }).waitFor();
@@ -222,7 +222,7 @@ try {
   await page.getByRole("button", { name: "Color", exact: true }).click();
   await page.getByRole("img", { name: "Depth camera rgb feed" }).waitFor();
   // An instrument trend detaches into a window, opens in a separate browser window and docks back.
-  await page.getByRole("tab", { name: "Trends", exact: true }).click();
+  await page.getByRole("button", { name: "Trends", exact: true }).click();
   await choose(page.getByLabel("Instrument metric"), "feedback");
   await page.getByTitle("Detach selected tab").click();
   await page.getByTitle("Close Joint feedback rate").waitFor();
@@ -235,9 +235,9 @@ try {
   assert.equal(await page.getByTitle("Close Joint feedback rate").count(), 0);
   // Instruments show base registration, and a task run with paired images compares the simulation
   // and hardware observations.
-  await page.getByRole("tab", { name: "Status", exact: true }).click();
+  await page.getByRole("group", {name:"Instruments", exact:true}).getByRole("button", {name:"Status", exact:true}).click();
   await page.getByText("Base registration", { exact: true }).waitFor();
-  await page.getByRole("tab", { name: "Task", exact: true }).click();
+  await page.getByRole("button", { name: "Task", exact: true }).click();
   const taskData = await (
     await ctx.request.get(new URL("/api/tasks", url).href)
   ).json();
@@ -255,7 +255,7 @@ try {
 
   // The Depth camera page: Preview quality switches the decoded frame from 424 to 848 px wide, the
   // theme matches Spatial, and Inspect a frame holds a depth reading steady until Resume live.
-  await page.getByRole("tab", { name: "Arms", exact: true }).click();
+  await page.getByRole("button", { name: "Arms", exact: true }).click();
   await nav.getByRole("link", { name: "Depth camera", exact: true }).click();
   await page.getByRole("img", { name: "Depth camera depth feed" }).waitFor();
   await page.getByRole("img", { name: "Depth camera rgb feed" }).waitFor();
@@ -300,7 +300,7 @@ try {
   await nav.getByRole("link", { name: "Spatial", exact: true }).click();
   await page.getByRole("button", { name: "Panels", exact: true }).click();
   await page
-    .getByRole("button", { name: "Spatial view", exact: true, pressed: true })
+    .getByRole("checkbox", { name: "Spatial view", exact: true, checked: true })
     .click();
   await page.getByLabel("Close panel menu").click();
   assert.equal(await canvas.count(), 0);
@@ -605,7 +605,7 @@ try {
   // Turning off Spatial view persists across a reload.
   await direct.getByRole("button", { name: "Panels", exact: true }).click();
   await direct
-    .getByRole("button", { name: "Spatial view", exact: true, pressed: true })
+    .getByRole("checkbox", { name: "Spatial view", exact: true, checked: true })
     .click();
   await direct.reload();
   await direct.getByRole("button", { name: "Open spatial view" }).waitFor();

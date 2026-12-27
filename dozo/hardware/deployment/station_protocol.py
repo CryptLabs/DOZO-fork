@@ -9,6 +9,8 @@ import time
 from dozo.data.integrity import digest_json
 
 EXECUTABLE_VERSIONS = (2,)
+# Encoder angles in radians of the commissioned jaw. Reports of older receivers do not have them.
+JAW_ENDPOINTS = ("gripper_open_rad", "gripper_closed_rad")
 
 
 def report(config, timestamp=None):
@@ -19,13 +21,15 @@ def report(config, timestamp=None):
               "reported_at":time.time() if timestamp is None else timestamp}
     for k in ("device_id", "camera_id", "camera_serial", "calibration_id"):
         record[k] = config.get(k)
+    if all(k in config for k in JAW_ENDPOINTS):
+        record.update({k: config[k] for k in JAW_ENDPOINTS})
     return validate(record)
 
 
 def validate(record):
     required = {"schema","device_id","camera_id","camera_serial","calibration_id","supported_handover_versions",
                 "max_handover_version","commissioning_sha256","reported_at"}
-    if not isinstance(record, dict) or set(record) != required or record["schema"] != "dozo.physical.station_protocol.v1":
+    if not isinstance(record, dict) or set(record) not in (required, required | set(JAW_ENDPOINTS)) or record["schema"] != "dozo.physical.station_protocol.v1":
         raise ValueError("Expected a station receiver capability report.")
     versions = record["supported_handover_versions"]
     if (not isinstance(versions, list) or not versions or len(versions) > 32
@@ -36,7 +40,19 @@ def validate(record):
             or not re.fullmatch("[0-9a-f]{64}", str(record["commissioning_sha256"]))
             or type(record["reported_at"]) not in (int,float) or not math.isfinite(record["reported_at"]) or record["reported_at"] <= 0):
         raise ValueError("Invalid station capability fields or supported protocol versions.")
+    jaw = [record[k] for k in JAW_ENDPOINTS if k in record]
+    if jaw and (any(type(v) not in (int, float) or not math.isfinite(v) for v in jaw) or jaw[0] <= jaw[1]):
+        raise ValueError("The reported open jaw angle must be larger than the closed jaw angle.")
     return record
+
+
+def matches(active, pinned):
+    """Compare two reports of one receiver, whenever they were made.
+
+    A report without jaw endpoints matches one that has them. The commissioning digest covers their values.
+    """
+    return all(active.get(k) == pinned.get(k) for k in active.keys() | pinned.keys()
+               if k != "reported_at" and not (k in JAW_ENDPOINTS and (k not in active or k not in pinned)))
 
 
 def latest(family, device_id):
@@ -47,8 +63,10 @@ def latest(family, device_id):
 def current(family, package):
     active = latest(family, package["device_id"])
     pinned = package.get("station_protocol")
-    if not active or not pinned or any(active[k] != pinned.get(k) for k in active if k != "reported_at"):
+    if not active or not pinned or not matches(active, pinned):
         raise ValueError("The station capability or commissioning profile changed. Prepare a new handover.")
+    if pinned.keys() - active.keys():  # A receiver that does not report a field refuses a package that has it.
+        raise ValueError("The station runs an older receiver than this handover was prepared for. Prepare a new handover.")
 
 
 def main():

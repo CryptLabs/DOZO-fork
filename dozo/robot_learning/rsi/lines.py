@@ -23,9 +23,10 @@ from contextlib import nullcontext
 import hashlib
 import json
 
+from dozo.core.records import digest_json
 from dozo.core.research_config import ConfigChanged
 from dozo.data.integrity import IntegrityError
-from dozo.robot_learning.evaluation import study_runs
+from dozo.robot_learning.evaluation import study_records, study_runs
 from dozo.robot_learning.rsi import profile, records, recipe, store
 
 ACTIONS = ("pause", "resume", "cancel", "approve", "decline", "retry", "rollback")
@@ -73,11 +74,11 @@ def _legacy_digest(root, workspace, line):
     run = next((row.get("run") for row in reversed(line["history"]) if row.get("action") == "generation"
                 and row.get("generation") == g and row.get("outcome") == kind), None)
     try:
-        folder, job = study_runs.get(root, workspace, run)
+        folder, job = study_records.get(root, workspace, run)
         if (job["study_id"] != "rsi-generation" or job["owner"]["line"] != line["id"]
                 or job["params"]["generation"] != g):
             raise IntegrityError("This approval names a different generation run.")
-        pins = study_runs.verify(folder, job)
+        pins = study_records.verify(folder, job)
         decision = records.read_verified(folder / "decision.json", pins["decision.json"])
         carried = records.read_verified(folder / "next-carried.json", pins["next-carried.json"])
         if decision["generation"] != g or decision["outcome"] != kind or decision["approval"] != "editor":
@@ -98,7 +99,7 @@ def pending_artifact(root, workspace, line):
         artifact = records.read_verified(path, expected)
     except FileNotFoundError:
         raise ValueError(f"Generation {generation} has no {name} to apply.") from None
-    if not isinstance(artifact, dict) or records.digest(artifact) != expected:
+    if not isinstance(artifact, dict) or digest_json(artifact) != expected:
         raise IntegrityError(f"Generation {generation} does not contain a canonical artifact.")
     return artifact
 
@@ -117,8 +118,8 @@ def _apply(root, workspace, line, actor, action, body, stop, document):
     elif action == "resume":
         if line.get("reason") == "code_changed":
             entry = _revalidate(line, document if document is not None else profile.load())
-            line["plugin_digest"] = records.digest(entry)
-            line["code_revision"] = study_runs.code_revision(recipe.__name__)
+            line["plugin_digest"] = digest_json(entry)
+            line["code_revision"] = study_records.code_revision(recipe.__name__)
             line["reason"] = None
         line["state"] = "awaiting_approval" if line.get("pending") else "running"
     elif action == "cancel":
@@ -142,7 +143,7 @@ def _apply(root, workspace, line, actor, action, body, stop, document):
         if action == "approve":
             artifact = pending_artifact(root, workspace, line)
             # Resolve the ancestor before recording the verdict, as a damaged revision can fail verification.
-            restored = (store.restored(root, workspace, line["id"], line["current"], records.digest(artifact))
+            restored = (store.restored(root, workspace, line["id"], line["current"], digest_json(artifact))
                         if kind == "rollback" else None)
         actor = _approval(root, workspace, line, generation, actor, action)["actor"]
         if action == "approve":

@@ -8,9 +8,9 @@ import { chromium } from "playwright-core";
 const origin = JSON.parse(process.argv[2]).research;
 assert.equal(new URL(origin).hostname, "127.0.0.1");
 // The role defaults with Get started first, as an empty workspace draws them.
-const memberDefault = [["Get started", "next L"], ["Activity", "running L", "runs M", "activity M"],
+const memberDefault = [["Get started", "next M"], ["Activity", "running L", "runs M", "activity M"],
   ["Results", "checkpoints M", "benchmarks M", "datasets M", "gpu M"]];
-const adminDefault = [["Get started", "next L"], ["Activity", "running L", "activity M", "runs M"],
+const adminDefault = [["Get started", "next M"], ["Activity", "running L", "activity M", "runs M"],
   ["Compute", "gpu M", "machines M"], ["Results", "checkpoints M", "benchmarks M", "datasets L"]];
 const browser = await chromium.launch({ channel: "chrome" });
 const errors = [];
@@ -68,7 +68,7 @@ try {
   await admin.getByRole("region", { name: "Notifications", exact: true }).waitFor();
   assert.equal(await admin.getByRole("region", { name: "Activity", exact: true }).count(), 0);
   const machines = admin.getByRole("region", { name: "Machines", exact: true });
-  await machines.locator(".home-rows, .home-empty").first().waitFor();
+  await machines.locator(".home-rows, .empty-note").first().waitFor();
   if (await machines.locator(".home-rows > li").count() <= 1) assert.ok((await machines.boundingBox()).height <= 125, "Machines sizes to its content");
   // Cancel via keyboard while the pointer is still down. Escape must not restore the abandoned draft.
   await button(admin, "Customize").click();

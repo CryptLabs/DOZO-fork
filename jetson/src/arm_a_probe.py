@@ -123,6 +123,7 @@ def execute(ticket, read, send, operator_connected, record=lambda event, **field
 def serve_once(listener, connection, publish, last_observation, trace_dir=LOGS):
     """Poll on the existing Arm A feedback thread. The serial port remains open."""
     import select
+    import termios
 
     if not select.select([listener], [], [], 0)[0]:
         return last_observation
@@ -179,10 +180,10 @@ def serve_once(listener, connection, publish, last_observation, trace_dir=LOGS):
                 record("selection", ticket=ticket)
                 try:
                     result = execute(ticket, fresh, send, connected, record)
-                except (ValueError, KeyError, TypeError, OSError) as error:
+                except (ValueError, KeyError, TypeError, OSError, termios.error) as error:
                     result = {"ok": False, "error": str(error)}
                 record("result", **result)
-        except (ValueError, KeyError, TypeError, OSError) as error:
+        except (ValueError, KeyError, TypeError, OSError, termios.error) as error:
             result = {"ok": False, "error": str(error)}
         if trace_path:
             result["trace_file"] = trace_path

@@ -4,23 +4,26 @@ Members who can view the workcell read the library. Platform administrators chan
 entry extends a registered hardware model, so devices, participation and Spatial keep one model ID.
 """
 
+from contextlib import ExitStack, contextmanager
 import json
 import logging
+import os
 import shutil
 import re
 import sqlite3
 import tempfile
 import time
 import threading
+import uuid
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from access_capabilities import effective_access
-from auth_routes import session_token
+from session import session_token
 from dozo.hardware import packages, sources
-from dozo.scenes.assets import digest
+from dozo.core.records import digest_json as digest
 from hardware_registry import CATEGORIES, InventoryConflict, _change
 from json_request import request_body
-from workbench_http import PRIVATE_REVALIDATE, serve_revalidated_file
+from workbench_http import PRIVATE_REVALIDATE, serve_revalidated_file, SYSTEM_FAILURES, fault_reply
 
 
 BASE = "/api/hardware/library"
@@ -179,7 +182,11 @@ def save_entry(db, root, body):
     package = body["package"] if "package" in body else saved and saved["package"]
     if package is not None and "package" in body:
         try:
-            packages.read_manifest(root, package)
+            # The collector keeps the package lock through commit and retirement.
+            with packages.package_lock(root):
+                if isinstance(package, str) and _retiring(db, package):
+                    raise KeyError(package)
+                packages.read_manifest(root, package)
         except KeyError:
             raise InventoryConflict("This model package is unavailable. Upload or import it again.") from None
     provenance = body.get("source")
@@ -208,25 +215,158 @@ def remember_draft(db, identity):
                   ON CONFLICT(package) DO UPDATE SET touched=excluded.touched""", (identity, time.time()))
 
 
-def collect_drafts(db, root, now=None):
-    """Only never-published drafts expire. Version pins protect every committed model and its history."""
-    cutoff = (time.time() if now is None else now) - packages.limits()["draft_retention_s"]
-    rows = db.execute("""SELECT package FROM hardware_package_drafts WHERE touched < ?
+def _retiring(db, package):
+    return db.execute("SELECT 1 FROM hardware_package_drafts WHERE package=? AND touched<0", (package,)).fetchone()
+
+
+def _finish_retirement(db, name, identity):
+    # A concurrent upload has replaced its own receipt with a real timestamp.
+    if db.execute("DELETE FROM hardware_package_retirements WHERE name=? AND package=?", (name, identity)).rowcount:
+        db.execute("DELETE FROM hardware_package_drafts WHERE package IN (?,?) AND touched<0", (name, identity))
+
+
+def _directory_stamp(stat):
+    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_ctime_ns}"
+
+
+def _hide_draft_indexes(folder, stamp, name, rollback):
+    """Older gateways look up both index names without consulting the retirement queue."""
+    with ExitStack() as undo:
+        # Keep the original age for a previous gateway's sweeper. Hidden names are
+        # reserved by the package format and can never be publisher-supplied files.
+        times = (stamp.st_atime_ns, stamp.st_mtime_ns)
+        undo.callback(os.utime, folder, ns=times)
+        backup = folder / name
+        backup.mkdir(mode=0o700)
+        undo.callback(backup.rmdir)
+        for filename in ("manifest.json", packages.METADATA):
+            source = folder / filename
+            hidden = backup / filename
+            try:
+                os.replace(source, hidden)
+            except FileNotFoundError:
+                continue
+            undo.callback(os.replace, hidden, source)
+        os.utime(folder, ns=times)
+        rollback[name] = undo.pop_all()
+
+
+@contextmanager
+def _retirement_transaction(authority):
+    """Check durable receipts on an ambiguous commit before restoring any draft indexes."""
+    rollback = {}
+    try:
+        with authority.transaction() as db:
+            yield db, rollback
+    except BaseException:
+        if rollback:
+            # The package lock still excludes uploads. A read transaction does not
+            # take the account writer lock while we hold the package lock.
+            with authority.transaction(write=False) as db, ExitStack() as restore:
+                for name, undo in rollback.items():
+                    if not db.execute("SELECT 1 FROM hardware_package_retirements WHERE name=?", (name,)).fetchone():
+                        restore.callback(undo.close)
+        raise
+
+
+def collect_drafts(db, root, locks, rollback, now):
+    """Commit a unique cleanup receipt before detaching a draft. Retry interrupted moves and removals."""
+    cutoff = now - packages.limits()["draft_retention_s"]
+    rows = db.execute("""SELECT package FROM hardware_package_drafts WHERE touched >= 0 AND touched < ?
                         AND package NOT IN (SELECT package FROM hardware_package_versions)
+                        AND package NOT IN (SELECT package FROM hardware_package_retirements)
                         ORDER BY touched LIMIT 64""", (cutoff,)).fetchall()
-    if not rows:
-        return
-    with packages.package_lock(root):
-        for row in rows:
-            identity = row["package"]
-            folder = packages.store_root(root) / identity
-            # An identical reupload may have just been published while its DB receipt waits on this transaction.
-            if folder.is_dir():
-                if folder.stat().st_mtime > cutoff:
-                    continue
-                shutil.rmtree(folder)
-            db.execute("DELETE FROM hardware_package_imports WHERE package=?", (identity,))
+    pending = db.execute("""SELECT name,package,stamp FROM hardware_package_retirements
+                            ORDER BY rowid LIMIT 64""").fetchall()
+    if not rows and not pending:
+        return []
+    # Take the account lock before the package lock, as in the site inventory importer.
+    locks.enter_context(packages.package_lock(root))
+    store = packages.store_root(root)
+    expired = []
+    for name, identity, stamp in pending:
+        if not packages.RETIRED.fullmatch(name) or not packages.PACKAGE.fullmatch(identity):
+            continue
+        retired = store / name
+        folder = store / identity
+        if retired.is_dir() and not retired.is_symlink():
+            # Only this detached directory belongs to the old receipt, even after an identical upload.
+            expired.append((None, retired, identity))
+        elif (folder.is_dir() and not folder.is_symlink() and _directory_stamp(folder.stat()) == stamp
+              and not db.execute("""SELECT 1 FROM hardware_package_drafts WHERE package=? AND touched>=0
+                                    UNION ALL SELECT 1 FROM hardware_package_versions WHERE package=?""",
+                                 (identity, identity)).fetchone()):
+            expired.append((folder, retired, identity))
+        elif (not folder.is_symlink() and (folder / name).is_dir() and not (folder / name).is_symlink()):
+            # A reupload refreshed the original directory. Only the hidden indexes
+            # belong to this cleanup, never the newly installed files.
+            expired.append((folder / name, retired, identity))
+        else:
+            _finish_retirement(db, name, identity)
+    for row in rows:
+        identity = row["package"]
+        if not packages.PACKAGE.fullmatch(identity):
+            continue
+        folder = store / identity
+        if folder.is_dir():
+            stat = folder.stat()
+            # A reupload may have just refreshed these bytes while waiting to post its receipt.
+            if folder.is_symlink() or stat.st_mtime > cutoff:
+                continue
+            retired = folder.with_name(".expired-" + uuid.uuid4().hex)
+            try:
+                _hide_draft_indexes(folder, stat, retired.name, rollback)
+            except OSError as error:
+                logging.warning("Hardware draft retirement deferred (%s)", type(error).__name__)
+                continue
+            db.execute("INSERT INTO hardware_package_retirements VALUES(?,?,?)",
+                       (retired.name, identity, _directory_stamp(folder.stat())))
+            # Older gateways sweep only hardware_package_drafts. Keep both possible paths in
+            # that queue until removal succeeds. A negative time marks a retirement, never an upload.
+            db.execute("UPDATE hardware_package_drafts SET touched=-1 WHERE package=?", (identity,))
+            db.execute("INSERT INTO hardware_package_drafts VALUES(?,-1)", (retired.name,))
+            expired.append((folder, retired, identity))
+        else:
             db.execute("DELETE FROM hardware_package_drafts WHERE package=?", (identity,))
+        db.execute("DELETE FROM hardware_package_imports WHERE package=?", (identity,))
+    return expired
+
+
+@contextmanager
+def library_update(authority, root, *, now=None):
+    """Detach only committed drafts under the package lock, then remove them outside both locks."""
+    retired = []
+    with ExitStack() as locks:
+        with _retirement_transaction(authority) as (db, rollback):
+            yield db
+            expired = collect_drafts(db, root, locks, rollback, time.time() if now is None else now)
+        for folder, target, identity in expired:
+            try:
+                if folder is not None:
+                    folder.rename(target)
+                retired.append((target, identity))
+            except OSError as error:
+                logging.warning("Hardware draft retirement failed (%s)", type(error).__name__)
+    removed = []
+    for folder, identity in retired:
+        try:
+            shutil.rmtree(folder)
+        except FileNotFoundError:
+            # A concurrent sweep may already have removed the tree or just one child.
+            # Keep the receipt until the next locked scan can verify which occurred.
+            continue
+        except OSError as error:
+            logging.warning("Hardware draft removal failed (%s)", type(error).__name__)
+            continue
+        removed.append((folder.name, identity))
+    if removed:
+        try:
+            with authority.transaction() as db:
+                for name, identity in removed:
+                    _finish_retirement(db, name, identity)
+        except (OSError, sqlite3.Error) as error:
+            # The original write has already committed. A later sweep can finish these receipts.
+            logging.warning("Hardware draft receipt cleanup deferred (%s)", type(error).__name__)
 
 
 def start_package_maintenance(authority, root):
@@ -235,8 +375,8 @@ def start_package_maintenance(authority, root):
     def maintain():
         while not stop.is_set():
             try:
-                with authority.transaction() as db:
-                    collect_drafts(db, root)
+                with library_update(authority, root):
+                    pass
             except (OSError, sqlite3.Error) as error:
                 logging.warning("Hardware draft cleanup deferred (%s)", type(error).__name__)
             stop.wait(packages.limits()["draft_sweep_s"])
@@ -252,7 +392,7 @@ def _query(handler, *keys):
     return {k: v[0] for k, v in query.items()}
 
 
-def serve(handler, path):
+def serve(handler, path, actor):
     authority, root = handler.server.accounts, handler.server.launch_root
     read = handler.command in ("GET", "HEAD")
     package_match, source_match = PACKAGE.fullmatch(path), SOURCE.fullmatch(path)
@@ -277,17 +417,23 @@ def serve(handler, path):
                                  LEFT JOIN hardware_library l ON v.model_id=l.model_id ORDER BY v.model_id,v.revision""")]
                     for row in revisions:
                         row["provenance"] = json.loads(row["provenance"]) if row["provenance"] else None
-                    tracked = {row["package"] for row in drafts + revisions}
-                    store = packages.store_root(root)
-                    unclassified = sorted(p.name for p in store.iterdir() if p.name not in tracked and
-                                          packages.PACKAGE.fullmatch(p.name) and p.is_dir()) if store.is_dir() else []
-                    return handler.json_reply(200, {"drafts": drafts, "versions": revisions, "unclassified": unclassified,
-                                              "draft_retention_s": packages.limits()["draft_retention_s"]})
-                if path == BASE:
+                elif package_match and _retiring(db, package_match[1]):
+                    raise KeyError(package_match[1])
+                elif path == BASE:
                     part = parse_qs(urlsplit(handler.path).query).get("part", [""])[0]
-                    return handler.json_reply(200, snapshot_part(db, actor["admin"], part) if part else snapshot(db, root, actor["admin"]))
-                if source_match:
+                    state = snapshot_part(db, actor["admin"], part) if part else snapshot(db, root, actor["admin"])
+                elif source_match:
                     source = _source_row(db, source_match.group(1))
+            if upload:
+                tracked = {row["package"] for row in drafts + revisions}
+                drafts = [row for row in drafts if row["touched"] >= 0]
+                store = packages.store_root(root)
+                unclassified = sorted(p.name for p in store.iterdir() if p.name not in tracked and
+                                      packages.PACKAGE.fullmatch(p.name) and p.is_dir()) if store.is_dir() else []
+                return handler.json_reply(200, {"drafts": drafts, "versions": revisions, "unclassified": unclassified,
+                                                "draft_retention_s": packages.limits()["draft_retention_s"]})
+            if path == BASE:
+                return handler.json_reply(200, state)
             if package_match:
                 identity, name = package_match.groups()
                 if name is None:
@@ -321,10 +467,9 @@ def serve(handler, path):
                     remaining -= len(block)
                 spool.seek(0)
                 manifest = packages.store_archive(root, spool)
-            with authority.transaction() as db:
+            with library_update(authority, root) as db:
                 _actor(authority, db, handler, True)
                 remember_draft(db, manifest["id"])
-                collect_drafts(db, root)
                 authority._audit(db, actor["user"], "hardware_package_upload", manifest["id"])
             return handler.json_reply(200, manifest)
         body = request_body(handler, 65536)
@@ -347,7 +492,7 @@ def serve(handler, path):
             result = {"package": sources.import_folder(root, source, folder)}
         elif action not in ("save_entry", "remove_entry", "remove_source"):
             raise ValueError("Unknown hardware library action.")
-        with authority.transaction() as db:
+        with library_update(authority, root) as db:
             actor = _actor(authority, db, handler, True)
             target = body.get("id") or body.get("source") or ""
             if action == "save_entry":
@@ -373,19 +518,16 @@ def serve(handler, path):
                 remember_draft(db, target)
                 db.execute("INSERT OR REPLACE INTO hardware_package_imports VALUES(?,?,?,?)",
                            (target, source["id"], folder, json.dumps(sources.describe(source, folder))))
-            collect_drafts(db, root)
             authority._audit(db, actor["user"], "hardware_library_" + action, str(target))
             state = snapshot(db, root, True)
         return handler.json_reply(200, {**state, **(result or {})})
     except KeyError:
         return handler.json_reply(404, {"error": "This package or file is unavailable."})
-    except PermissionError as error:
-        return handler.json_reply(403, {"error": str(error)})
     except InventoryConflict as error:
         return handler.json_reply(409, {"error": str(error)})
     except sqlite3.IntegrityError:
         return handler.json_reply(409, {"error": "The model name is already registered."})
     except (ValueError, TypeError) as error:
         return handler.json_reply(400, {"error": str(error)})
-    except (OSError, sqlite3.Error):
-        return handler.json_reply(503, {"error": "The hardware library is unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "The hardware library is unavailable.")

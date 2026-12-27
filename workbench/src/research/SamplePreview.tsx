@@ -16,7 +16,7 @@ import {
   type DatasetDetail,
   type Sample,
 } from "./api";
-import { Loading, Notice } from "./WorkspaceTools";
+import { LoadingState } from "../ui/LoadingState";
 import { SignalPlot } from "./SignalPlot";
 import { plural } from "../ui/plural";
 
@@ -222,8 +222,8 @@ export function SamplePreview({ detail }: { detail: DatasetDetail }) {
           </button>
         </div>
       </div>
-      {error && !hasInitial && <Notice error={error} />}
-      {!rows && !error && <Loading text="Loading recorded transitions" />}
+      {error && !hasInitial && <p role="alert" className="r-error"><Icon name="fail" size={15} />{error}</p>}
+      {!rows && !error && <LoadingState label="Loading recorded transitions" />}
       {/* The plot remounts when the series set changes between state only and state with commands. */}
       {rows && rows.length > 0 && (
         <>

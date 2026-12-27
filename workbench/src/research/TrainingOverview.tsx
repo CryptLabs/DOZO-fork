@@ -9,7 +9,7 @@
 // task's trials and replays (TaskDialog), opens a benchmark report or checkpoint in Manage runs, and follows the
 // activity feed of the primary run. All times follow Settings → Time zone.
 import { useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
-import { EmptyState, Icon, Skeleton, useTimeFormat, type TimeFormat } from "../ui";
+import { EmptyState, Icon, Segmented, Skeleton, useTimeFormat, type TimeFormat } from "../ui";
 import { routeHref } from "../routes";
 import { type MetricRun } from "./TrainingMetricBrowser";
 import { fractionLabel, numberLabel } from "./format";
@@ -49,6 +49,7 @@ type OverviewProps = {
   /** Opens a run in Manage runs. */
   openRun: (id: string) => void;
   /** The training curves section, between the benchmarks and the activity feed. */
+  notices: ReactNode;
   curves: ReactNode;
 };
 
@@ -518,10 +519,12 @@ export function TrainingOverview({
   loadingReports,
   unscored,
   openRun,
+  notices,
   curves,
 }: OverviewProps) {
   const time = useTimeFormat();
   const [selectedSuite, selectSuite] = useState("");
+  const [activity, setActivity] = useState<"runs" | "feed" | "trials">("runs");
   const [focusTask, setFocusTask] = useState("");
   // The task dialog; `replay` opens it on one trial's recorded video.
   const [dialog, setDialog] = useState<{ task: BenchmarkTask; entry: BenchmarkEntry; replay?: string } | null>(null);
@@ -713,7 +716,14 @@ export function TrainingOverview({
       {/* time of day. The trials card lists one closed-loop task of the active suite (see trialTask). */}
       {primary && (
         <section className="to-pair" aria-label="Activity">
-          <div className="card to-list" aria-label="Feed" role="region">
+          <div className="to-list-head">
+            <h2>Activity</h2>
+            <Segmented label="Activity type" value={activity === "trials" && !showBenchmarks ? "runs" : activity}
+              options={[["runs", "Runs"], ["feed", "Feed"], ...showBenchmarks ? [["trials", "Trials"] as const] : []]}
+              onChange={setActivity}/>
+          </div>
+          {(activity === "runs" || (!showBenchmarks && activity === "trials")) && notices}
+          {activity === "feed" && <div className="card to-list" aria-label="Feed" role="region">
             <div className="to-list-head">
               <h2>Feed</h2>
               <span className="mono label">{time.utc ? "UTC" : "Local time"} · {short(primary.id)}</span>
@@ -729,8 +739,8 @@ export function TrainingOverview({
                 </li>
               ))}
             </ul>
-          </div>
-          {showBenchmarks && <div className="card to-list" aria-label="Trials" role="region">
+          </div>}
+          {activity === "trials" && showBenchmarks && <div className="card to-list" aria-label="Trials" role="region">
             {trialSource && trialTask ? (
               <>
                 <div className="to-list-head">

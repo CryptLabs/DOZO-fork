@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from dozo.core.records import file_hash
 from dozo.data.integrity import IntegrityError, digest_json
 from dozo.scenes.sealed_evaluation import geometry as layout_digest
 from dozo.scenes.worlds import WorldStore, selected_scene
@@ -61,4 +62,4 @@ def pin_recordings(root, workspace, rows, target):
     path = target / "demonstrations.json"
     vla_runs.write(path, manifest)
     return {**{k: anchor[k] for k in ("run_id","scene_id","scene_revision","task_id")},
-            "sources": sources, "split_scope": grouping, "manifest_sha256": vla_runs.file_digest(path)}
+            "sources": sources, "split_scope": grouping, "manifest_sha256": file_hash(path)}

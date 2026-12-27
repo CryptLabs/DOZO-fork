@@ -2,7 +2,7 @@
 
 import math
 
-from .assets import digest
+from dozo.core.records import digest_json as digest
 
 
 def fit_sliding(observations, settings):
@@ -76,7 +76,9 @@ def fit_sliding(observations, settings):
             x = -x
         if x[prefix - 1] <= 0 or np.max(x) < settings["min_travel_m"]:
             raise ValueError("The initial samples must show forward motion and observable travel.")
-        fingerprint = digest([np.round(t, 9).tolist(), np.round(x, 9).tolist()])
+        # Reversing the travel axis can produce -0.0 at the origin. Numeric
+        # keys compare both signs of zero equally, unlike serialized JSON.
+        fingerprint = (tuple(np.round(t, 9)), tuple(np.round(x, 9)))
         if fingerprint in fingerprints:
             raise ValueError("The same trajectory cannot serve as an independent release.")
         names.add(name)
@@ -150,7 +152,7 @@ def fit_bounce(observations, settings, root=None):
         t, h = np.asarray(ts,dtype=float), np.asarray(hs,dtype=float)
         if t[0]!=0 or np.any(np.diff(t)<=0) or not settings["min_release_height_m"] <= h[0] <= settings["max_release_height_m"]:
             raise ValueError("Start each drop at time zero from a known, bounded clearance above the support.")
-        fingerprint = digest([np.round(t,9).tolist(),np.round(h,9).tolist()])
+        fingerprint = (tuple(np.round(t, 9)), tuple(np.round(h, 9)))  # By value, so 0.0 equals -0.0.
         if fingerprint in hashes:
             raise ValueError("A repeated drop trajectory cannot validate the fit.")
         names.add(name)

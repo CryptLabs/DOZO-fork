@@ -6,10 +6,9 @@ from the target simulation itself, that reads a key's hidden installation (``tar
 ``development_check(artifact, key, streams, params)`` for one artifact on one key:
 
 1. The uncorrected robot lifts from the original side (stream ``development``, key, ``failure``). If that
-   lift is level the key has no failure to assign and the result is None. Development rows come only
-   from keys where the incumbent fails, and the failure is the uncorrected deployment, which
-   no artifact influences. So the incumbent and the candidate checked on one key are both None or both
-   rows, and a caller pairs them by key.
+   lift is level the key has no failure to assign and the result is None. The failure is the uncorrected
+   deployment, which no artifact influences. So the incumbent and the candidate checked on one key are both
+   None or both rows, and a caller pairs them by key.
 2. The artifact handles the failure. Lift ``i`` draws from (``development``, key, ``attempt``, ``i``), so
    two artifacts that send the same command on the same key see the same reading.
 3. Healthy starts: a uniform reference box on the same robot, lifted from each side before the correction

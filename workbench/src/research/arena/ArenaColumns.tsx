@@ -3,10 +3,12 @@
 // The Columns dialog of the overview matrix. It edits a local draft and saves it with
 // POST /api/arena/preferences {scope, visible_benchmarks, revision}; the server stores the account's view
 // or the workspace's lab default and rejects a stale revision. Reload saved columns reads GET /api/arena.
+import { needsReload } from "../../write";
+import { useBackdrop } from "../../ui/useBackdrop";
 import { useEffect, useRef, useState } from "react";
 import { Banner, Icon, Segmented } from "../../ui";
-import { useDraftNavigationGuard } from "../../ui/useDraftNavigationGuard";
-import { useWorkbenchPrompt } from "../../ui/useWorkbenchPrompt";
+import { useDraftNavigationGuard } from "../../useDraftNavigationGuard";
+import { useWorkbenchPrompt } from "../../useWorkbenchPrompt";
 import { WindowResize } from "../../ui/WindowResize";
 import { arenaWrite, type Arena, type MatrixPreferences } from "./arenaApi";
 import { arenaHref } from "./arenaModel";
@@ -58,6 +60,7 @@ export default function ArenaColumns({ arena, columns, preferences, close, saved
   useDraftNavigationGuard(dirty && !saving, "Discard your unsaved benchmark columns?", remainsOutside);
   useEffect(() => { dialog.current?.showModal(); }, []);
 
+  const backdrop = useBackdrop(cancel);
   const byId = new Map(columns.map(c => [c.id, c]));
   /** A column's name; a suite sub-column adds its suite (as in "LIBERO · Spatial") so suites of one benchmark stay distinct. */
   const name = (c: Column) => c.label + (c.id.includes("/") ? " · " + c.metric.split(" · ")[0] : "");
@@ -80,7 +83,7 @@ export default function ArenaColumns({ arena, columns, preferences, close, saved
   /**
    * Save the draft for the current scope, sending the revision captured when the dialog opened (or at the last reload). The
    * server answers 409 when the preferences or the available columns changed in the meantime, 403 when a
-   * non-editor saves the lab default. Any failure keeps the dialog open with the draft and offers a reload.
+   * non-editor saves the lab default. Failures keep the draft. Only a revision conflict offers a reload.
    */
   async function done() {
     if (!dirty) return close();
@@ -89,7 +92,7 @@ export default function ArenaColumns({ arena, columns, preferences, close, saved
       const next = await arenaWrite<MatrixPreferences>("/api/arena/preferences", { scope, visible_benchmarks: reset ? null : draft, revision: base.revision });
       saved(next); close();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Columns could not be saved."); setConflict(true);
+      setError(cause instanceof Error ? cause.message : "Columns could not be saved."); setConflict(needsReload(cause));
     } finally { setSaving(false); }
   }
   /**
@@ -134,7 +137,7 @@ export default function ArenaColumns({ arena, columns, preferences, close, saved
   // A native modal dialog. Escape (the cancel event) and a click on the backdrop both go through cancel()
   // so a dirty draft asks first. The workbench prompt renders inside the dialog to stack above its layer.
   return <dialog ref={dialog} className="mxc" aria-labelledby="mxc-title" onCancel={e => { e.preventDefault(); void cancel(); }}
-    onClick={e => { if (e.target === dialog.current) void cancel(); }}>
+    {...backdrop}>
     <div className="mxc-panel">
       <header className="mxc-head"><Icon name="sliders" size={22} />
         <div><h2 id="mxc-title">Columns</h2><span className="label">Which benchmarks the overview shows, and in what order</span></div>
@@ -175,7 +178,7 @@ export default function ArenaColumns({ arena, columns, preferences, close, saved
       <footer className="mxc-foot">
         {/* In My view, a saved reset follows the lab default again; in Lab default, it restores the configured default (configs/model_arena/matrix.json). Save needs at least one shown column, as the server does. */}
         <button type="button" className="btn" disabled={saving} onClick={restore}>{scope === "workspace" ? "Reset to configured default" : "Reset to lab default"}</button>
-        <span className="label">{scope === "workspace" ? "Saved for this workspace" : "Saved in your view"} · {draft.length} of {columns.length} shown</span>
+        <span className="label mxc-summary">{scope === "workspace" ? "Saved for this workspace" : "Saved in your view"} · {draft.length} of {columns.length} shown</span>
         <button type="button" className="btn primary" disabled={saving || !draft.length} onClick={() => void done()}><Icon name="check" size={16} />{saving ? "Saving…" : dirty ? "Save columns" : "Done"}</button>
       </footer>
     </div>

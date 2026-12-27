@@ -1,13 +1,13 @@
 """Read-only sensor observations submitted to the research host by workcell publishers."""
 
+from workbench_http import SYSTEM_FAILURES, fault_reply
 import json
 import math
 import re
-import sqlite3
 import time
 
 from access_capabilities import effective_access
-from auth_routes import _reply, session_token
+from session import _reply, session_token
 from hardware_registry import EXTERNAL_SOURCE, InventoryConflict, builtin_policy, observation_limits
 from json_request import request_body
 
@@ -131,13 +131,11 @@ def serve(handler, path, actor):
                         row = db.execute(QUERY + " AND d.id=?", (key,)).fetchone()
                 result = view(row, now, admission)
         return _reply(handler, 200, result)
-    except PermissionError as exc:
-        return _reply(handler, 403, {"error": str(exc)})
     except InventoryConflict as exc:
         return _reply(handler, 409, {"error": str(exc)})
     except LookupError as exc:
         return _reply(handler, 404, {"error": str(exc)})
     except (ValueError, OverflowError, RecursionError) as exc:
         return _reply(handler, 400, {"error": str(exc)})
-    except sqlite3.Error:
-        return _reply(handler, 503, {"error": "Hardware observations are temporarily unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "Hardware observations are temporarily unavailable.")

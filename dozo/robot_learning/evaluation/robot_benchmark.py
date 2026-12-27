@@ -152,9 +152,9 @@ def trial(cfg, path, task, initial, out, runner, actions, env, progress=None):
                     proc.stdin.flush()
                     stopped = receive(proc, cfg["simulator_timeout_s"])
                     if stopped.get("stage") != "policy_stopped":
-                        raise RuntimeError("Simulator did not acknowledge the rejected action")
+                        raise RuntimeError("Simulator did not acknowledge the rejected action") from error
                     if proc.wait(timeout=cfg["simulator_timeout_s"]) != 0:
-                        raise RuntimeError("Simulator failed to finalize an invalid-action episode")
+                        raise RuntimeError("Simulator failed to finalize an invalid-action episode") from error
                     append_line(actions, dict(task_id=task["id"], initial_state=initial, step=step,
                                               observation_sha256=obs["image_sha256"], action=None,
                                               error=str(error), applied=False))
@@ -234,7 +234,7 @@ def run(protocol, parent, output):
     with (output / "actions.jsonl").open("x") as actions, (output / "episodes.jsonl").open("x") as episodes:
         for task in cfg["tasks"]:
             for init in cfg["initial_states"]:
-                def progress(step, latency, frame_sha=None, png=None):
+                def progress(step, latency, frame_sha=None, png=None, task=task, init=init):
                     report = summarize(cfg, episode_rows, checkpoint, "running")
                     report["active_episode"] = dict(task_id=task["id"], label=task["label"], initial_state=init,
                                                     step=step, max_steps=cfg["max_steps"], latest_inference_ms=latency)

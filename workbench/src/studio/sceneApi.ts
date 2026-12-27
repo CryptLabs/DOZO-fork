@@ -1,3 +1,4 @@
+import { transferTimeout, writeJson } from "../write";
 import { readSnapshot } from "../responseCache";
 import { routeHref } from "../routes";
 import { recordHref } from "../research/api";
@@ -98,11 +99,13 @@ export type TaskTemplate = {
   goal: {object: string; axis: string; min_m:number; max_m:number} | null;
 };
 export type SceneRun = {
+  cancelling?: boolean;
   template_revision?: string;
   adapter_versions?: Pick<AdapterPair, "controller" | "scorer">;
   adapter_result?: {score: number; pass_at: number; passed: boolean};
   goal_result?: { passed: boolean; position_m: number };
   id: string;
+  /** "unreadable" marks a list row whose stored record is damaged: its scene, engine and mode are empty. */
   state: string;
   engine: Engine;
   mode: "preview" | "demonstrate" | "policy" | "control" | "adapter";
@@ -133,7 +136,8 @@ export type SceneRun = {
   scene_revision: string;
   stage: string;
   progress: number;
-  created_at: number;
+  /** UNIX seconds, null on an unreadable row. */
+  created_at: number | null;
   updated_at: number;
   latest_frame: string | null;
   frame_revision?: string;
@@ -198,21 +202,13 @@ export async function sceneRequest<T>(
   if (body === undefined && !/^\/api\/scenes\/(discover|asset-preview)\?/.test(path)) {
     return readSnapshot<T>(path, signal);
   }
-  const response = await fetch(
-    path,
-    body === undefined
-      ? { cache: "no-store", signal }
-      : {
-          method: "POST",
-          signal,
-          headers: {
-            "Content-Type": "application/json",
-            "X-Workcell-Action": "scene",
-            "X-Dozo-Config": revision!,
-          },
-          body: JSON.stringify(body),
-        },
-  );
+  if (body !== undefined) {
+    return writeJson<T>(path, {
+      action:"scene", headers:{"X-Dozo-Config":revision!}, body, signal,
+      timeout:path.startsWith(sceneApi + "/assets/") || path.startsWith(sceneApi + "/reconstructions") ? transferTimeout() : undefined,
+    });
+  }
+  const response = await fetch(path, {cache:"no-store", signal});
   if (!response.ok) {
     const failure = await response.json().catch(() => null);
     throw Object.assign(new Error(failure?.error || "HTTP " + response.status), { httpStatus: response.status });

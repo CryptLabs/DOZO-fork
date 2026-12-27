@@ -103,6 +103,7 @@ try {
   assert.equal(await page.getByLabel("Account ID").getAttribute("aria-invalid"), "true");
   assert.equal((await form().boundingBox()).y, formTop, "An error leaves the form in place");
   await fill("admin", password);
+  await button("My account").click();
   await button("My permissions").click();
   const permissions = page.getByRole("dialog", { name: "My permissions" });
   await permissions.getByRole("cell", { name:"Manage", exact:true }).waitFor();
@@ -114,7 +115,7 @@ try {
   assert.equal(await securitySettings.getByRole("button",{name:"Security",exact:true}).count(),0);
   await securitySettings.getByRole("button",{name:"Sign-in policy",exact:true}).click();
   await select("Allowed sign-in", "Operator device or enrolled authenticator", securitySettings);
-  await securitySettings.getByRole("button",{name:"Save changes"}).click();
+  await securitySettings.getByRole("button",{name:"Save all changes"}).click();
   await securitySettings.getByText("All changes saved").waitFor();
   assert.equal((await (await context.request.get(hosts.research+"/api/auth/factory-policy")).json()).mode,"operator_or_authenticator");
   await select("Allowed sign-in","Operator device",securitySettings);
@@ -135,6 +136,7 @@ try {
   await changeDialog.getByRole("button",{name:"Confirm change"}).waitFor();
   assert.equal((await context.request.get(hosts.research+"/api/auth/session")).status(),200);
   await changeDialog.getByRole("button",{name:"Cancel",exact:true}).click();
+  await button("Accounts").click();
   const builtIn = page.getByRole("table", {name: "Accounts"}).getByRole("row").filter({hasText: "admin"});
   const manage = builtIn.getByRole("button", {name: "Manage"});
   const desktop = page.viewportSize();
@@ -365,6 +367,8 @@ try {
   await page.goto(hosts.research + "/workbench/#access");
   await form().waitFor();
   await fill("scientist", memberPassword);
+  await page.getByRole("heading", { name: "My account", exact: true }).waitFor();
+  assert.equal(await button("Resources").count(), 0);
   await page.getByRole("heading", { name: "Resources", exact: true }).waitFor();
   assert.equal(await button("Accounts").count(), 0);
   await button("My permissions").click();

@@ -9,6 +9,7 @@
 // A workspace editor registers a Hugging Face dataset import (FoundationRegister), chooses a dataset, adjusts the
 // recipe's job parameters and the GPU allocation, rechecks readiness and starts the run with
 // POST /api/training/vla/runs (kind `foundation`). Viewers see the recipe and its checks; Start stays disabled.
+import { editorCan } from "../ui/copy";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { usePoll } from "../data";
 import { Banner, EmptyState, Icon, PanelPending, Time, useToast } from "../ui";
@@ -50,16 +51,17 @@ function SourceLinks({ model }: { model: FoundationModel }) {
  * @param changes Overrides for this run only; an emptied field drops its override.
  * @param onChange Receives the next set of overrides; the parent rechecks the preflight with them.
  */
-function JobParameters({ recipe, registered, changes, onChange }: {
+function JobParameters({ recipe, registered, changes, onChange, onBlur }: {
   recipe: Recipe; registered: TrainingParameters; changes: TrainingParameters;
-  onChange: (parameters: TrainingParameters) => void;
+  onChange: (parameters: TrainingParameters, immediate?: boolean) => void;
+  onBlur: () => void;
 }) {
   // Store a number when the recipe's sample value is a number, so the preflight and the run get typed values.
-  function update(name: string, raw: string) {
+  function update(name: string, raw: string, immediate = false) {
     const next = { ...changes };
     if (!raw) delete next[name];
     else next[name] = typeof recipe.sample_settings?.[name] === "number" ? Number(raw) : raw;
-    onChange(next);
+    onChange(next, immediate);
   }
   return <details className="foundation-sources">
     <summary>Training parameters</summary>
@@ -70,18 +72,18 @@ function JobParameters({ recipe, registered, changes, onChange }: {
         const label = name.charAt(0).toUpperCase() + name.slice(1).replaceAll("_", " ");
         return <div className="field" key={name}>
           <label htmlFor={"parameter-" + name}>{label}</label>
-          {choices.length ? <Select id={"parameter-" + name} value={String(value)} onValueChange={v => update(name, v)}>
+          {choices.length ? <Select id={"parameter-" + name} value={String(value)} onValueChange={v => update(name, v, true)}>
             <option value="">Recipe default</option>
             {choices.map(choice => <option key={choice} value={choice}>{choice}</option>)}
           </Select> : <input id={"parameter-" + name} type="number"
             step={Number.isInteger(recipe.sample_settings?.[name]) ? 1 : "any"}
             className="input" placeholder={String(recipe.sample_settings?.[name] ?? "")} value={value}
-            onChange={event => update(name, event.target.value)} />}
+            onBlur={onBlur} onChange={event => update(name, event.target.value)} />}
           <span className="label">{recipe.settings_help?.[name]}</span>
         </div>;
       })}
     </div>
-    {Object.keys(changes).length > 0 && <button type="button" className="btn ghost sm" onClick={() => onChange({})}>Restore registered settings</button>}
+    {Object.keys(changes).length > 0 && <button type="button" className="btn ghost sm" onClick={() => onChange({}, true)}>Restore registered settings</button>}
   </details>;
 }
 
@@ -102,6 +104,14 @@ function FoundationRecipe({ model, stage, index, onSaved }: {
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [parameters, setParameters] = useState<TrainingParameters>({});
+  const [pending, setPending] = useState<TrainingParameters | null>(null);
+  const [registered, setRegistered] = useState<TrainingParameters>({});
+  function changeDataset(value: string) {
+    setParameters({});
+    setPending(null);
+    setRegistered({});
+    setDataset(value);
+  }
   const query = new URLSearchParams({ model: model.id, stage });
   const preflight = "/api/training/foundation/preflight?" + query;
   // The stage response supplies the authorized datasets. Readiness for one dataset
@@ -114,6 +124,11 @@ function FoundationRecipe({ model, stage, index, onSaved }: {
     dataset ? "/api/training/foundation/preflight?" + query : null, settings.ui.detail_poll_ms, refresh, false,
   );
   const check = dataset ? selectedCheck : catalogCheck;
+  // Keep the dataset's registered values visible while checking changed parameters. Never reuse readiness.
+  useEffect(() => {
+    if (selectedCheck.unavailable || catalogCheck.unavailable) setRegistered({});
+    else if (selectedCheck.data?.registered_parameters) setRegistered(selectedCheck.data.registered_parameters);
+  }, [selectedCheck.data, selectedCheck.unavailable, catalogCheck.unavailable]);
   const recipe = model.stages[stage]!;
   const initialWeights = model.weights.find(weight => weight.id === recipe.weight);
   // GPU count and memory bounds from the preflight, else the recipe's published minimums. Until a preflight
@@ -139,7 +154,7 @@ function FoundationRecipe({ model, stage, index, onSaved }: {
   const preflightDelayed = check.delayed || catalogCheck.delayed;
   // Both preflights answered for the latest Recheck without error. Only a current answer can enable Start, so
   // readiness from before a Recheck never authorizes a submission.
-  const current = check.readRevision === refresh && catalogCheck.readRevision === refresh &&
+  const current = !pending && check.readRevision === refresh && catalogCheck.readRevision === refresh &&
     !preflightDelayed && !check.error && !catalogCheck.error;
   // After a Recheck, the time of the newer of the two reads (`lastRead` is in milliseconds), in seconds for <Time>.
   const rechecked = refresh && current && catalogCheck.lastRead && check.lastRead
@@ -149,10 +164,14 @@ function FoundationRecipe({ model, stage, index, onSaved }: {
     && inputReady && !check.error && !busy);
   const noGpu = !!index.execution && !index.execution.devices.length;
   // The first thing that keeps Start disabled, in the order an operator would fix it.
-  // The notice above the form is the one place that names a missing GPU.
-  const blocker = busy || canSubmit ? "" : !index.operator ? "" : noGpu ? "Training cannot start on this installation."
-    : !datasets.some(item => item.id === dataset) ? "Choose a registered dataset."
-    : check.data && !check.data.ready ? check.data.message : !allocationReady ? "Review the selected GPU allocation." : "";
+  const checks = check.data?.checks ?? [];
+  const missingGPU = (item: typeof checks[number]) => noGpu && !item.ready && /gpu|cuda/i.test(item.name + " " + item.message);
+  const blocker = busy || canSubmit ? "" : !index.operator ? editorCan("submit training")
+    : noGpu ? "The Simulation Computer reports no CUDA GPU. You can register datasets and review their settings."
+    : pending ? "Leave the edited field to check the new parameters."
+    : preflightDelayed || check.error || catalogCheck.error ? ""
+    : checks.find(item => !item.ready)?.message || (!datasets.some(item => item.id === dataset) ? "Choose a registered dataset."
+      : check.data && !check.data.ready ? check.data.message : !allocationReady ? "Review the selected GPU allocation." : "");
   /**
    * Submit the run: POST /api/training/vla/runs with recipe `<model>.<stage>`, the dataset, the overrides and the
    * GPU allocation, under the settings and catalog revisions. On success a toast names the run and onSaved opens it.
@@ -181,9 +200,6 @@ function FoundationRecipe({ model, stage, index, onSaved }: {
           <h2 className="h2">{model.label}</h2>
           <p className="tl-text">{recipe.description}</p>
         </header>
-        {/* Say so before the form: without a CUDA GPU nothing on this page can start a run. */}
-        {noGpu && <Banner tone="warn">The Simulation Computer reports no CUDA GPU,
-          so foundation training cannot run on this installation. You can still register datasets and review their settings.</Banner>}
         <dl className="tl-kv foundation-facts">
           <div><dt>Training data</dt><dd>{recipe.inputs}</dd></div>
           {recipe.required_dataset_count && <div><dt>Published mixture</dt><dd>{recipe.required_dataset_count.toLocaleString()} dataset repositories</dd></div>}
@@ -191,16 +207,17 @@ function FoundationRecipe({ model, stage, index, onSaved }: {
           {recipe.weight && <div><dt>Initialization</dt><dd className="mono">{initialWeights?.repo ?? recipe.weight}</dd></div>}
         </dl>
         <div className="field foundation-dataset">
+          {(!catalogCheck.data || datasets.length > 0) && <>
           <label htmlFor="foundation-dataset">Dataset</label>
           <Select id="foundation-dataset" value={dataset} disabled={!datasets.length || busy} onValueChange={value => {
             // Overrides were made against the previous dataset's registered settings; start clean.
-            setParameters({}); setDataset(value);
+            changeDataset(value);
           }}>
-            <option value="">{datasets.length ? "Choose a dataset" : catalogCheck.data ? "No registered datasets" : catalogCheck.error ? "Datasets unavailable" : "Loading datasets…"}</option>
+            <option value="">{datasets.length ? "Choose a dataset" : catalogCheck.error ? "Datasets unavailable" : "Loading datasets…"}</option>
             {datasets.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
-          </Select>
+          </Select></>}
           {index.operator && <RegisterDataset model={model} stage={stage} revision={settings.revision} taken={datasets.map(item => item.id)}
-            onRegistered={id => { setRefresh(v => v + 1); setParameters({}); setDataset(id); }} />}
+            onRegistered={id => { setRefresh(v => v + 1); changeDataset(id); }} />}
           {catalogCheck.data && !datasets.length && <p className="tl-text" role="note">
             No dataset is registered for {model.label} {stageLabels[stage].toLowerCase()} in this workspace yet.{" "}
             {index.operator ? <>Register a Hugging Face dataset import with Register a dataset, or download one first under{" "}
@@ -209,7 +226,12 @@ function FoundationRecipe({ model, stage, index, onSaved }: {
           </p>}
         </div>
         {dataset && !!recipe.job_parameters?.length && <JobParameters recipe={recipe}
-          registered={check.data?.registered_parameters ?? {}} changes={parameters} onChange={setParameters} />}
+          registered={check.data?.registered_parameters ?? registered} changes={pending ?? parameters}
+          onChange={(next, immediate) => {
+            if (immediate) { setPending(null); setParameters(next); }
+            else setPending(next);
+          }}
+          onBlur={() => { if (pending) { setParameters(pending); setPending(null); } }} />}
         {!dataset && !!recipe.job_parameters?.length && <p className="label">Training parameters appear once you choose a dataset,
           because each registered dataset carries its own settings.</p>}
         {!noGpu && compute.controls}
@@ -239,21 +261,19 @@ function FoundationRecipe({ model, stage, index, onSaved }: {
         {!check.data ? !check.error && <span role="status">Checking this training recipe…</span> : <>
             <span className={inputReady ? "tl-ready t-success" : "tl-ready t-warn"}>
               <Icon name={inputReady ? "ok" : "warn"} size={16} />
-              {preflightDelayed ? "Current availability is unconfirmed." : noGpu ? "Not ready to start."
-                : check.data.ready && !allocationReady ? "Review the selected GPU allocation." : check.data.message}
+              {inputReady ? "Ready to start" : "Not ready to start"}
             </span>
             <ul className="foundation-checks">
-              {check.data.checks.map(item => <li key={item.name}>
+              {checks.filter(item => !missingGPU(item)).map(item => <li key={item.name}>
                 <Icon name={item.ready ? "ok" : "warn"} className={item.ready ? "t-success" : "t-warn"} size={14} />
-                <span><strong>{item.name}</strong><span className="label">{item.message}</span></span>
+                <span><strong>{item.name}</strong>{item.message !== blocker && <span className="label foundation-note">{item.message}</span>}</span>
               </li>)}
             </ul>
-            {check.data.checks.some(item => !item.ready) && <p className="label">
+            {check.data.checks.some(item => !item.ready) && <p className="label foundation-note">
               An administrator installs the trainer source, runtime and weights on the Simulation Computer. An editor registers the
               dataset on this page. <a href={handbookHref("foundation", "en", "prepare-the-research-host")}>What each check needs</a>
             </p>}
           </>}
-        {!index.operator && <span className="label">Workspace editor access is required to submit training.</span>}
         {blocker && <span className="label" id="foundation-blocker">{blocker}</span>}
         <button className="btn primary" type="button" disabled={!canSubmit} title={!canSubmit && blocker ? blocker : undefined} onClick={start} aria-describedby={blocker ? "foundation-blocker" : undefined}>
           <Icon name={busy ? "running" : "play"} size={15} /> {busy ? "Submitting…" : "Start " + stageLabels[stage].toLowerCase()}

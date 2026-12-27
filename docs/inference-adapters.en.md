@@ -12,7 +12,7 @@ Workspace registrations support offline vector inference and compatible MuJoCo s
 {"inputs":{"state":[0.04,-0.02]}}
 ```
 
-For a Hugging Face model, include the inference manifest in its repository, import the JSON file into the same workspace, open the completed import, then select the file and register it. DOZO verifies its file digest and saves the originating repository, immutable commit and file SHA-256. The registry also keeps its own validated manifest, so removing the download later preserves the registered version. Standard Hugging Face model or tokenizer configuration files require a model-specific runtime before they can be used for prediction.
+For a Hugging Face model, include the inference manifest in its repository, import the JSON file into the same workspace, open the completed import, then type the file's path under **DOZO adapter manifest in this import** and click **Register from import**. DOZO verifies its file digest and saves the originating repository, immutable commit and file SHA-256. The registry also keeps its own validated manifest, so removing the download later preserves the registered version. Standard Hugging Face model or tokenizer configuration files require a model-specific runtime before they can be used for prediction.
 
 ### Transformer and OpenVLA checkpoints
 
@@ -89,7 +89,7 @@ python -m pip wheel --no-deps --no-build-isolation \
 | `max_dense_parameters` | 65,536 | Sum of all dense weight and bias elements in one manifest. |
 | `enabled_plugins` | `dozo-radial-step==1.0.0` | Allowlisted package pins on this installation. Each pin supplies the runtime ID, distribution name and exact version. |
 
-Workspace viewers can inspect entries and their manifests. Editors and administrators can register, predict, archive and restore versions. Only platform administrators can permanently delete an archived version, with its exact digest. Switch to the owning workspace before managing its records. Workspace retirement requires removing all owned adapter versions and Hugging Face imports. The durable registry is under `var/dozo/integrations/adapters.sqlite3` in the research deployment root.
+Workspace viewers can inspect entries and their manifests. Editors and administrators can register, predict, archive and restore versions. Only platform administrators can permanently delete an archived version, with its exact digest. Switch to the owning workspace before managing its records. Workspace retirement requires removing all owned adapter versions, wheel sets and Hugging Face imports. The durable registry is under `var/dozo/integrations/adapters.sqlite3` in the research deployment root.
 
 ### HTTP interface
 
@@ -97,8 +97,8 @@ All routes start at `/api/integrations/adapters`. Mutations use the session cook
 
 | Method and suffix | Request or response |
 | --- | --- |
-| GET base | Inventory, supported runtimes and their availability, edit access, example manifest. |
-| POST base | Supply the complete manifest or `{"import_id":"hub-…","path":"adapter.json"}`. A new version returns 201. Retrying identical content and provenance returns 200. |
+| GET base | Inventory, supported runtimes and their availability, installed wheel sets, edit access, manifest templates and an example manifest. |
+| POST base | Supply the complete manifest, `{"import_id":"hub-…","path":"adapter.json"}`, or `{"manifest":{…},"wheel_digest":"…"}` for an installed wheel set. A new version returns 201. Retrying identical content and provenance returns 200. |
 | GET `/{id}/{version}` | Returns registration metadata and the exact manifest. |
 | POST `/{id}/{version}/predict` | Supply `{"inputs":{"state":[0.04,-0.02]}}`. Returns named outputs, digest, runtime release and elapsed inference time in milliseconds. |
 | POST `/{id}/{version}/archive` or `/restore` | Supply `{}`. Archived versions retain their metadata and parameters. Restore them to run inference again. |
@@ -126,9 +126,9 @@ Open **Integrations → Registered adapters → Upload Python wheel** in the des
 
 For a wheel without embedded manifests, open **Register adapter**, select the installed wheel under **Runtime source**, and supply a manifest naming one of its entry points. The list shows its distribution, version, entry points and digest. Each workspace owns its wheel sets. Editors can remove a set once its adapter registrations are removed. Re-uploading the same bytes against the same image is idempotent.
 
-The research host needs Docker. On first upload DOZO prepares a shared base image from the shipped recipe. Each installation pins the image ID, wheel filenames and SHA-256 digests. Retain that image and the installation database when moving historical experiments. Uploaded code runs as a non-root user in a disposable container with no host mounts or network. Controller and scorer workers start on first use, stay warm across consecutive samples, release their private environment on completion or inactivity, and cold-start from the same pins on next use. Existing site-installed registrations retain their original runtime.
+The research host needs Docker. On first upload DOZO prepares a shared base image from the shipped recipe. Each installation pins the image ID, wheel filenames and SHA-256 digests. Retain that image and the installation database when moving historical experiments. Uploaded code runs as a non-root user in a disposable container with no host mounts or network. Controller and scorer workers start on first use, stay warm across consecutive samples, release their private environment on completion or inactivity, and cold-start from the same pins on next use. Consecutive **Predict** calls by the same account in the same workspace reuse the worker for the registered wheel version until the idle timeout. Each call rechecks access and the registered version. Existing site-installed registrations retain their original runtime.
 
-The site profile defaults to 16 MiB per wheel set (up to 32 files), 128 MiB and 32 installations per workspace, eight simultaneous workers, 512 MiB per worker, a 60 s startup deadline, a 10 s call deadline and a 20 s idle timeout. Adjust these values for the host. List installations with authenticated `GET /api/integrations/adapters/wheels`. To install, POST `files` (primary first, each with basename `name` and base64 `data`) and boolean `register_manifests` to that route using the adapter action. Manual registration accepts `{manifest, wheel_digest}` at the adapter base route. [Wheel profile](../configs/project/workspace-wheels.json)
+The site profile defaults to 16 MiB per wheel set (up to 32 files), 128 MiB and 32 installations per workspace, eight simultaneous workers, 512 MiB per worker, a 60 s startup deadline, a 10 s call deadline and a 20 s idle timeout. To adjust these values for the host, change the profile in the checkout and deploy it. A release stops at a profile that was edited only on the host. List installations with authenticated `GET /api/integrations/adapters/wheels`. To install, POST `files` (primary first, each with basename `name` and base64 `data`) and boolean `register_manifests` to that route using the adapter action. An upload whose primary wheel includes more than 16 manifests is refused. To remove a set, use **Remove wheel set**, or POST `{"digest":"<wheel set digest>"}` to `/api/integrations/adapters/wheels/<digest>/delete`. Manual registration accepts `{manifest, wheel_digest}` at the adapter base route. [Wheel profile](../configs/project/workspace-wheels.json)
 
 Workspace editors can then register either example or their own compatible manifest. With the **Bounded base-joint servo** and **Terminal base-joint accuracy** examples, try 48 intervals and threshold 0.8. The score is `1 − abs(measured_base_rad − goal_rad) / scale_rad`. [Controller manifest](../configs/integrations/joint-servo.json) · [Scorer manifest](../configs/integrations/joint-accuracy.json)
 

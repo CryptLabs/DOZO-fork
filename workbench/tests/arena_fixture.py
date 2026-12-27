@@ -220,6 +220,7 @@ def main():
                     if "--test" in sys.argv or "--assistant-only" in sys.argv:
                         # The research assistant runs the real pi agent worker against a scripted model.
                         subprocess.run(["node", str(Path(__file__).with_name("assistant-models.mjs"))], check=True, env=env)
+                        subprocess.run(["node", str(Path(__file__).with_name("assistant-render.mjs"))], check=True, env=env)
                         os.environ["DOZO_RA_FAUX"] = str(Path(__file__).with_name("assistant-script.json"))
                         # No Claude Code or Codex is found, whatever this computer has installed.
                         os.environ["DOZO_RA_TOOL_PATH"] = ""

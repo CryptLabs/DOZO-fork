@@ -1,18 +1,21 @@
 """Drive the fixture study from the shell entry point."""
 import contextlib
+import fcntl
 import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
 import fixture_study_coin_flip as coin
-from dozo.robot_learning.evaluation import study_cli, study_registry, study_runs
+from dozo.robot_learning.evaluation import study_cli, study_records, study_registry, study_runs
 
 
 class StudyCliTests(unittest.TestCase):
@@ -20,14 +23,21 @@ class StudyCliTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.addCleanup(self.supervisors_end)
         source = self.root / "studies.json"
         source.write_text(json.dumps(coin.registry()))
         for started in (
             patch.object(study_registry, "SOURCE", source),
-            patch.dict(os.environ, {"PYTHONPATH": str(TESTS), study_runs.INTERPRETER_ENV: sys.executable}),
+            patch.dict(os.environ, {"PYTHONPATH": str(TESTS), study_records.INTERPRETER_ENV: sys.executable}),
         ):
             started.start()
             self.addCleanup(started.stop)
+
+    def supervisors_end(self):
+        """A supervisor publishes the final status before it finishes the notification."""
+        for lock in self.root.rglob("worker.lock"):
+            with lock.open("rb") as held:
+                fcntl.flock(held, fcntl.LOCK_SH)
 
     def call(self, *argv):
         out = io.StringIO()
@@ -55,6 +65,25 @@ class StudyCliTests(unittest.TestCase):
         _, text = self.call("launch", "coin-flip", "pilot", "--param", "behavior=exit_nonzero")
         code, text = self.call("wait", json.loads(text)["id"], "--interval", "0.1")
         self.assertEqual((code, json.loads(text)["reason"]), (1, "exit_code"))
+
+    def test_wait_blocks_while_the_run_has_not_started(self):
+        with patch.object(study_runs, "_standalone_active", return_value=1):
+            job = study_runs.launch(self.root, "local", "alice", {"study_id": "coin-flip", "phase": "pilot", "queue": True})
+        self.assertEqual(job["state"], "waiting")
+
+        deadline = time.monotonic() + 60
+
+        def pause(_seconds):
+            run = study_records.get(self.root, "local", job["id"])[1]
+            if time.monotonic() > deadline:
+                self.fail(f"The run did not end within a minute: {run['state']}, {run.get('message')}")
+            if run["state"] == "waiting":
+                study_runs.dispatch(self.root)
+            time.sleep(0.05)
+
+        with patch.object(study_cli, "time", SimpleNamespace(sleep=pause)):
+            code, text = self.call("wait", job["id"], "--interval", "0.1")
+        self.assertEqual((code, json.loads(text)["state"]), (0, "completed"))
 
     def test_mistakes_are_reported_in_words(self):
         for argv, phrase in (

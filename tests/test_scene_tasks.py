@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+from dozo.core.records import file_hash
 from dozo.scenes import SceneStore, runtime
 from dozo.scenes.capture import record
 from dozo.scenes.demo_artifacts import verify
@@ -114,7 +115,7 @@ class SceneTaskTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "task binding"):
                 recorded_task(bad)
             runtime.write(inputs / "demonstrations.json", bad)
-            source["manifest_sha256"] = vla_runs.file_digest(inputs / "demonstrations.json")
+            source["manifest_sha256"] = file_hash(inputs / "demonstrations.json")
             with self.assertRaisesRegex(ValueError, "task binding"):
                 OpenVLASceneEpisodes(config, inputs)
 

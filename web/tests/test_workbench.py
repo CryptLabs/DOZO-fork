@@ -25,6 +25,9 @@ class WorkbenchTests(unittest.TestCase):
             self.assertEqual(identify_cli(folder, result), identity)
             (folder / "policy_manifest.json").unlink()
             self.assertEqual(identify_cli(folder, result)[2], "Model target + grasp controller")
+            # A missed target ends the run before any lift is measured.
+            missed = dict(engine="Isaac Sim", open_jaw_control=False, failure_reason="target_missed", model="fixture")
+            self.assertEqual(identify_cli(folder, missed)[2], "Model target + grasp controller")
 
     def test_cancelled_denial_keeps_its_status(self):
         from access_gateway import reply

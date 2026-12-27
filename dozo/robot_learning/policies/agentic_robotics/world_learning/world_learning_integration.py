@@ -3,14 +3,13 @@ from copy import deepcopy
 
 from dozo.scenes.physics_calibration import fit_contact
 from dozo.scenes.world_geometry import cousin_environment, generate, placements, role_objects
+from dozo.scenes.world_study_transfer import require_view_checks
 
 from .world_learning_protocol import digest
 
 
 def sealed_cousins(reference_plan, commitment, reconstructed, tracks, worlds_profile, *, calibration=None, root=None):
     evidence = reconstructed["reconstruction"]
-    if evidence.get("heldout_pass") is not True:
-        raise ValueError("A reconstruction must pass independent image-view checks before transfer.")
     if calibration is None:
         calibration = fit_contact(tracks, worlds_profile, root)
     if calibration.get("input_sha256") != digest(tracks) or not calibration["accepted"]:
@@ -20,6 +19,7 @@ def sealed_cousins(reference_plan, commitment, reconstructed, tracks, worlds_pro
     arms = [o for o in scene["objects"] if o["asset_id"] == "roarm-m3"]
     if len(cubes) != 1 or len(arms) != 1:
         raise ValueError("The grasp transfer requires one reconstructed cuboid and one registered RoArm.")
+    require_view_checks(evidence, cubes[0]["id"])
     roles = {"robot_id":arms[0]["id"],"target_id":cubes[0]["id"],"support_id":"@ground"}
     objects = role_objects(scene,roles)
     profile = "tabletop-cousins-v1"

@@ -38,7 +38,7 @@ The optional preview-fps argument accepts a positive value up to 30 (default 5).
 3. While a depth inspector holds a request, continuous mode writes a raw depth frame on wake and every 15 publications thereafter. That frame is not necessarily paired with the latest RGB JPEG, so use finite capture for quantitative paired-frame recording.
 4. Continuous mode atomically replaces its files instead of writing unbounded frame logs or video. Finite mode keeps a per-frame CSV with 17-digit timestamps.
 5. Status separates capture FPS, publication FPS, native frame-number gaps and GUI frame counts. Point clouds use native SDK deprojection; details are in the scene guide.
-6. The RGB preview, colorized depth, raw-depth sample and point-cloud products have independent eight-second demand windows. Opening a view or taking a snapshot renews its product. A new station publishes an initial cloud for table fitting.
+6. The RGB preview, colorized depth, raw-depth sample and point-cloud products have independent eight-second demand windows. Opening a view or taking a snapshot renews its product. A new station publishes an initial cloud for table fitting. **Refit table** in the 3D view fits the world frame again from the next cloud that the monitor reads. The fit estimates the largest white plane in view from random samples and does not check that it is the table, so keep a white wall or board out of view. When it finds no such plane, the request is closed, the page shows the reason and the previous frame stays in use.
 7. A station release rebuilds the camera executable when its source changes, using a C++17 compiler and the installed realsense2 and opencv4 pkg-config files.
 
 ## Operational charts

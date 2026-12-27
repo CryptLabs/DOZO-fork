@@ -23,6 +23,8 @@ Keep calibration, learned normalization and action conventions attached to the a
 
 ## Keep study execution reproducible
 
+- Keep hidden labels out of policy inputs, including identifiers. Keep live runs and offline substitutes in separate records and compare the pinned model revision, parameters and inputs on resume.
+- Give each run and phase its own writable folder. Only operator-published inputs may cross that boundary. Test two workspaces with the same phase and a resumed run with a changed lock.
 - Add runtime files to [staging](../scripts/stage_modules.py) and exercise the registered entry point from outside the checkout. See [studies](../docs/studies.en.md) for runtime prerequisites. Score held-out trajectories after the initialization prefix. Keep the later samples unavailable to the initializer.
 
 ## Preserve persistent state

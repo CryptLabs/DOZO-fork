@@ -4,6 +4,7 @@
 // (/api/access/audit), the last three served by serve_management in web/workspace_scope.py.
 // readJson, errorText and unavailableRead are also the shared JSON helpers of most other pages
 // (Compute, Integrations, Notifications, Settings, Studies, Hardware and the assistant).
+import { responseJson, writeJson } from "../write";
 import { site } from "../site";
 import { readSnapshot } from "../responseCache";
 
@@ -87,26 +88,18 @@ export type ManagedResource = {
  *   share one request, ETags revalidate and the cache clears on an identity or workspace change. Those reads
  *   always use the site profile's request timeout and ignore `timeoutMs`.
  * - Any other GET is aborted after `timeoutMs` (milliseconds, default the site profile's request timeout) or when
- *   `init.signal` aborts. A write has no timeout of its own; pass a signal to bound it.
+ *   `init.signal` aborts. Use `writeJson` for state changes.
  *
  * Rejects with an Error that carries `httpStatus` and, when the server names a rejected form value, `field`, so a
  * dialog can show the message under that field. A 2xx answer whose body is not JSON also rejects.
  */
-export async function readJson<T>(route: string, init: RequestInit = {}, timeoutMs = site.ui.request_timeout_ms): Promise<T> {
-  const read = !init.method || init.method === "GET";
-  if (read && ["/api/access/resources", "/api/access/audit", "/api/admin/directory"].includes(route.split("?")[0]))
+export async function readJson<T>(route: string, init: Omit<RequestInit, "method" | "body"> = {}, timeoutMs = site.ui.request_timeout_ms): Promise<T> {
+  if (["/api/access/resources", "/api/access/audit", "/api/admin/directory"].includes(route.split("?")[0]))
     return readSnapshot<T>(route, init.signal ?? undefined);
-  const timeout = read ? AbortSignal.timeout(timeoutMs) : null;
-  const signal = timeout && init.signal ? AbortSignal.any([timeout, init.signal]) : timeout ?? init.signal;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = init.signal ? AbortSignal.any([timeout, init.signal]) : timeout;
   const response = await fetch(route, { cache: "no-store", credentials: "same-origin", ...init, signal });
-  const value = await response.json().catch(() => null);
-  if (!response.ok) {
-    // A rejected form value names its field, so the dialog can show the message beside it.
-    throw Object.assign(new Error(value?.error || "Request failed (" + response.status + ")."),
-      {httpStatus: response.status, field: typeof value?.field === "string" ? value.field : undefined});
-  }
-  if (value === null) throw new Error("The server returned an unreadable response.");
-  return value as T;
+  return responseJson<T>(response);
 }
 /**
  * POST a JSON body to an access endpoint, such as a directory change to /api/admin/directory or a resource action
@@ -114,11 +107,7 @@ export async function readJson<T>(route: string, init: RequestInit = {}, timeout
  * whose Origin is not the workbench's own.
  */
 export function postJson<T>(path: string, body: Mutation) {
-  return readJson<T>(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Workcell-Action": "access" },
-    body: JSON.stringify(body),
-  });
+  return writeJson<T>(path, {action:"access", body});
 }
 /**
  * Whether a failed read means the data is no longer the caller's to see: 401, 403, 404 or 410. Accepts an HTTP
@@ -129,15 +118,9 @@ export function unavailableRead(error: unknown) {
   const status = typeof error === "number" ? error : error && typeof error === "object" && "httpStatus" in error ? Number(error.httpStatus) : 0;
   return status === 401 || status === 403 || status === 404 || status === 410;
 }
-/** The message of a thrown Error for a toast or banner, or a generic sentence for anything else. */
+/** The message of a thrown Error for a toast or banner, or a generic sentence for a deadline and for anything else. */
 export function errorText(e: unknown) {
-  return e instanceof Error ? e.message : "The request failed.";
+  if (e instanceof Error) return e.name === "TimeoutError" ? "The request timed out." : e.message;
+  return "The request failed.";
 }
-/** A byte count in binary units with one decimal ("512 B", "1.5 MiB", "2.0 GiB"); null or non-finite reads "—". */
-export function sizeLabel(size: number | null) {
-  if (size == null || !Number.isFinite(size)) return "—";
-  if (size < 1024) return size + " B";
-  if (size < 1024 ** 2) return (size / 1024).toFixed(1) + " KiB";
-  if (size < 1024 ** 3) return (size / 1024 ** 2).toFixed(1) + " MiB";
-  return (size / 1024 ** 3).toFixed(1) + " GiB";
-}
+export { formatBytes as sizeLabel } from "../ui/format";

@@ -1,3 +1,4 @@
+import { needsReload, writeJson } from "../write";
 import { useEffect, useState } from "react";
 import { unavailableRead } from "../access/api";
 import { submissionScope } from "../auth";
@@ -47,14 +48,14 @@ export function useWorkspaceDefaults(active: boolean) {
     }
     const overrides = Object.fromEntries(Object.entries(draft.values).filter(([,v]) => v !== "")
       .map(([k,v]) => [k, k === "default_recipe" ? v : Number(v)]));
-    const response = await fetch(path, {method:"PUT", headers:{"Content-Type":"application/json",
-      "X-Workcell-Action":"train","X-Dozo-Config":draft.base.revision},
-      body:JSON.stringify({expected:draft.base.workspace_revision,overrides}),
-      signal:AbortSignal.timeout(site.ui.action_timeout_ms)});
-    if (response.status === 409) { setConflict(true); refresh(n => n + 1); }
-    if (unavailableRead(response.status)) discard();
-    const result = await response.json();
-    if (!response.ok) throw Error(result.error || "Workspace defaults could not be saved.");
+    const result = await writeJson<Snapshot>(path, {
+      method:"PUT", action:"train", headers:{"X-Dozo-Config":draft.base.revision},
+      body:{expected:draft.base.workspace_revision, overrides},
+    }).catch(error => {
+      if (needsReload(error)) { setConflict(true); refresh(n => n + 1); }
+      if (unavailableRead(error)) discard();
+      throw error;
+    });
     setReceipt(result); setDraft(null); setSaved(true); refresh(n => n + 1);
     window.dispatchEvent(new Event("dozo:research-settings-saved"));
   }
@@ -70,7 +71,7 @@ export function WorkspaceDefaults({state, busy, onSave, clearError}: {
     <p>Leave a field empty to inherit its site default.</p>
     {!base && <PanelPending label="Loading workspace defaults…" error={error} />}
     {keys.map(key => <label key={key} className="settings-row">
-      <span>{labels[key]}</span><input aria-label={"Workspace " + labels[key]} placeholder={String(base?.site_defaults[key] ?? "")}
+      <span>{labels[key]}</span><input className="input compact" aria-label={"Workspace " + labels[key]} placeholder={String(base?.site_defaults[key] ?? "")}
         disabled={!base || busy || disabled} value={values?.[key] ?? ""}
         onChange={e => { clearError(); state.edit(key, e.target.value); }} />
     </label>)}

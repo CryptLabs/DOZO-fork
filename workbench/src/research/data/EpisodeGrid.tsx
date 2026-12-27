@@ -39,17 +39,20 @@ const annotationView = {
  * @param detail The version manifest; its schema feeds the coverage table.
  * @param episodes The version's episodes, or undefined while they load (skeleton cards are shown).
  * @param indexed Whether the episode index answered, as opposed to the manifest fallback without media or labels.
+ * @param note What to say about the index until it has answered (see `useEpisodes`).
  * @param openPair Opens one run in the Pairs tab.
  */
 export function EpisodeGrid({
   detail,
   episodes,
   indexed,
+  note,
   openPair,
 }: {
   detail: DatasetDetail;
   episodes?: Episode[];
   indexed: boolean;
+  note: string;
   openPair: (runId: string) => void;
 }) {
   const [camera, setCamera] = useState("cam_high");
@@ -60,12 +63,12 @@ export function EpisodeGrid({
     [offset, setOffset] = useState(0);
   // Offer only the known cameras that at least one episode recorded; a card without the chosen camera shows its first one.
   const cameras = Object.keys(cameraNames).filter((c) => episodes?.some((e) => e.media?.cameras.includes(c)));
-  // A missing outcome becomes "", which the filter lists as "No outcome recorded".
-  const outcomes = Array.from(new Set((episodes ?? []).map((e) => e.outcome ?? "")));
+  // A missing outcome becomes "none", which the filter lists as "No outcome recorded"; "" is the choice of all.
+  const outcomes = Array.from(new Set((episodes ?? []).map((e) => e.outcome || "none")));
   const shown = (episodes ?? []).filter(
     (e) =>
       (!split || e.split === split) &&
-      (!outcome || (e.outcome ?? "") === outcome) &&
+      (!outcome || (e.outcome || "none") === outcome) &&
       (!annotation || (e.annotation?.status ?? "none") === annotation),
   );
   const page = shown.slice(offset, offset + PAGE);
@@ -96,7 +99,7 @@ export function EpisodeGrid({
           <option value="">Outcome · All</option>
           {outcomes.map((o) => (
             <option key={o} value={o}>
-              {outcomeView(o || null).text}
+              {outcomeView(o === "none" ? null : o).text}
             </option>
           ))}
         </Select>
@@ -194,7 +197,7 @@ export function EpisodeGrid({
           Next
         </button>
       </div>
-      <Modalities detail={detail} episodes={episodes} indexed={indexed} />
+      <Modalities detail={detail} episodes={episodes} indexed={indexed} note={note} />
     </>
   );
 }
@@ -328,8 +331,9 @@ function EpisodeCard({
  * @param detail The version manifest: run count, features and the channel schema (units, action features).
  * @param episodes The episode index, or undefined while it loads.
  * @param indexed Whether the episode index answered.
+ * @param note What to say about the index until it has answered.
  */
-function Modalities({ detail, episodes, indexed }: { detail: DatasetDetail; episodes?: Episode[]; indexed: boolean }) {
+function Modalities({ detail, episodes, indexed, note }: { detail: DatasetDetail; episodes?: Episode[]; indexed: boolean; note: string }) {
   const n = detail.run_count;
   const schema = typeof detail.schema === "object" ? detail.schema : {};
   const units = Array.isArray(schema.units) ? Array.from(new Set(schema.units as string[])).join(", ") : "";
@@ -358,9 +362,9 @@ function Modalities({ detail, episodes, indexed }: { detail: DatasetDetail; epis
           What each episode recorded, and what is missing. Frames and videos stay in the run archive; they are not pinned.
         </span>
       </div>
-      {!indexed && (
+      {note && (
         <div className="ds-pad-x ds-pad-b">
-          <span className="label">This Simulation Computer does not index recorded media, so camera coverage is unavailable.</span>
+          <span className="label" role="status">{note}</span>
         </div>
       )}
       <div className="table-scroll">

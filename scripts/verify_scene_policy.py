@@ -21,7 +21,7 @@ from dozo.scenes.verification_client import evidence_reader, options
 
 def verify(origin, identity, session_state=None, ca_file=None):
     if not re.fullmatch(r"scene-run-[a-f0-9]{32}", identity):
-        raise ValueError("Expected a Scene Studio run ID.")
+        raise ValueError("Expected a Scene editor run ID.")
     prefix = "/api/scenes/runs/" + identity
 
     read = evidence_reader(origin, session_state, ca_file)

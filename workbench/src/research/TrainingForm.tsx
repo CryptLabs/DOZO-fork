@@ -13,9 +13,10 @@
 //   fine-tunes a checkpoint.
 // Both go through submitRun, which keeps a per-intent request ID until the server confirms a run ID, so a retry
 // after a lost response returns the same run instead of queuing a duplicate.
+import { editorCan } from "../ui/copy";
 import { submitRun } from "../runSubmission";
 import { navigateInApp } from "../appNavigation";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
 import { useComputeAllocation } from "./ComputeAllocation";
 import { Select } from "../ui/Select";
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
@@ -165,7 +166,7 @@ export function Section({
  * @param onClose Leaves the page without submitting (Back to Manage runs).
  * @param onSaved Receives the new run ID once the server has confirmed the submission.
  */
-export function TrainingForm({
+function useTrainingForm({
   index,
   versions,
   jobs,
@@ -410,6 +411,251 @@ export function TrainingForm({
         ["Settings revision", config.revision.slice(0, 8)],
       ];
 
+  return {
+    activeGpu, allowed, busy, canCollapse, canRun, choices, chosen, compute, config, configuredRecipe,
+    dataset, eligible, epochs, errors, gpu, index, mode, numericalCompute, numericalFineTune, numericalGpu,
+    offered, onClose, parent, problems, queued, rate, recipe, recipeHint, recipes, recording, recordings,
+    returnToDataset, sceneRecipe, selectedParent, selectedRecipe, setEpochs, setMode, setParent, setRate,
+    setRecipe, setRecording, setShowOther, setVersion, showOther, start, summary, supportsCuda, version,
+    versions, workers,
+  };
+}
+
+function DatasetFields({state}: {state: ReturnType<typeof useTrainingForm>}) {
+  const {
+    chosen, configuredRecipe, dataset, errors, gpu, recipe, recipes, recording, recordings, sceneRecipe,
+    setParent, setRecipe, setRecording, setVersion, version, versions
+  } = state;
+  return (
+    <Section n={1} title="Dataset version" done={gpu ? !errors.dataset : !!dataset && !errors.dataset}>
+      {sceneRecipe ? (
+        <label className="field">
+          <span>Scene recording</span>
+          <Select className="input" disabled={!recordings.length} value={recording} onValueChange={value => setRecording(value)}>
+            {!recordings.length && <option value="">No completed demonstrations</option>}
+            {recordings.map(r => <option key={r.id} value={r.id}>{r.engine} · {r.scene_id.slice(0,14)} · {r.id.slice(-8)}</option>)}
+          </Select>
+          {errors.dataset && <span className="label">{errors.dataset}</span>}
+          {!recordings.length && site.research_components?.studio !== false &&
+            <a href={demonstrationHref()}>Record a demonstration in the Scene editor</a>}
+        </label>
+      ) : gpu ? (
+        <div className="field">
+          <span>Training data</span>
+          <div className="input tl-static">
+            <Icon name="data" size={16} />
+            Registered with the recipe
+          </div>
+          <span className="label">{chosen?.description}</span>
+        </div>
+      ) : (
+        <label className="field">
+          <span>Dataset version</span>
+          <Select
+            className="input"
+            value={version}
+            disabled={!versions.length}
+            aria-invalid={!!errors.dataset}
+            onValueChange={(next) => {
+              setVersion(next);
+              // Keep a recipe that still trains on the new version's channel; otherwise fall back to the
+              // workspace default for that channel and drop the parent, which belonged to the old recipe.
+              const channel = versions.find((v) => v.id === next)?.channel;
+              if (!recipes.some((r) => r.id === recipe && r.available && r.channel === channel)) {
+                setRecipe(configuredRecipe(next));
+                setParent("");
+              }
+            }}
+          >
+            <option value="" disabled>
+              {versions.length ? "Select a saved version" : "No saved dataset versions"}
+            </option>
+            {versions.map((v) => (
+              <option value={v.id} key={v.id}>
+                {v.name} · v{v.version}
+              </option>
+            ))}
+          </Select>
+          {!versions.length && <a href={routeHref("data")}>Create a dataset version</a>}
+          {dataset && (
+            <span className="label">
+              {channelName(dataset.channel)} · {numberLabel(dataset.splits.train)} training ·{" "}
+              {numberLabel(dataset.splits.validation)} validation transitions
+              {dataset.run_count != null && ` · ${dataset.run_count} source runs`}
+            </span>
+          )}
+          {errors.dataset && (
+            <span className="field-error">
+              <Icon name="warn" size={12} stroke={2} /> {errors.dataset}
+            </span>
+          )}
+        </label>
+      )}
+    </Section>
+  );
+}
+
+function InitializationFields({state}: {state: ReturnType<typeof useTrainingForm>}) {
+  const {
+    config, eligible, errors, gpu, mode, parent, rate, selectedParent, setMode, setParent, setRate, versions
+  } = state;
+  return (
+               <Section
+      n={3}
+      title="Initialization"
+      done={gpu || mode === "train" || !!selectedParent}
+      current={!gpu && mode === "fine-tune" && !selectedParent}
+    >
+      {gpu ? (
+        <p className="tl-text">
+          Starts from the published base weights pinned by the recipe and trains LoRA
+          adapters. Continue from a saved adapter is not offered by the GPU runner.
+        </p>
+      ) : (
+        <>
+          <div className="tl-radios" role="radiogroup" aria-label="Initialization">
+            {(
+              [
+                ["train", "Train from scratch"],
+                ["fine-tune", "Fine-tune checkpoint"],
+              ] as const
+            ).map(([value, label]) => (
+              <label key={value}>
+                <input
+                  type="radio"
+                  name="init"
+                  checked={mode === value}
+                  onChange={() => {
+                    // Each mode has its own default learning rate. Switch the field to the new mode's
+                    // default only while it still holds the old mode's default, so a typed rate survives.
+                    const defaults = config.training;
+                    const old = mode === "fine-tune" ? defaults.finetune_learning_rate : defaults.default_learning_rate;
+                    if (Number(rate) === old)
+                      setRate(
+                        String(value === "fine-tune" ? defaults.finetune_learning_rate : defaults.default_learning_rate),
+                      );
+                    setMode(value);
+                  }}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+          {mode === "fine-tune" && (
+            <fieldset className="tl-checkpoints">
+              <legend>Parent checkpoint</legend>
+              {eligible.length ? (
+                eligible.map((j) => {
+                  const v = versions.find((x) => x.id === j.version_id);
+                  return (
+                    <label key={j.id} className={parent === j.id ? "on" : ""}>
+                      <input
+                        type="radio"
+                        name="parent"
+                        value={j.id}
+                        checked={parent === j.id}
+                        onChange={() => setParent(j.id)}
+                      />
+                      <Icon name={parent === j.id ? "check" : "dot"} size={14} stroke={2.2} />
+                      <span className="mono">
+                        {j.id.slice(-6)} · epoch {j.epoch}
+                      </span>
+                      <span className="label tl-checkpoint-data">
+                        {v ? v.name + " v" + v.version : j.version_id} · <Time at={j.created_at} />
+                      </span>
+                      <span className="mono label">
+                        val {displayMetric(j.metrics?.validation_loss)}
+                      </span>
+                    </label>
+                  );
+                })
+              ) : (
+                <p className="label tl-checkpoint-data">No completed checkpoints for this recipe.</p>
+              )}
+              {errors.parent && <span className="field-error">{errors.parent}</span>}
+            </fieldset>
+          )}
+        </>
+      )}
+    </Section>
+  );
+}
+
+function TrainingParameters({state}: {state: ReturnType<typeof useTrainingForm>}) {
+  const {
+    compute, config, epochs, errors, gpu, numericalCompute, numericalFineTune, rate, setEpochs, setRate
+  } = state;
+  return (
+               <Section
+      n={4}
+      title="Training parameters"
+      done={gpu || (!errors.epochs && !errors.rate)}
+      caption={gpu ? "Set by the recipe" : `${epochs || "—"} epochs · LR ${rate || "—"}`}
+    >
+      {gpu && compute.controls}
+      {numericalFineTune && numericalCompute.controls}
+      {gpu ? (
+        <p className="tl-text">
+          Steps, learning rate and adapter settings come from the registered recipe so every
+          run of it stays comparable. Run details records the exact configuration.
+        </p>
+      ) : (
+        <div className="tl-params">
+          <p className="label">Edits apply to this run. Workspace defaults stay available for the next run.</p>
+          <label className="field">
+            <span>Epochs</span>
+            <input
+              className="input mono"
+              type="number"
+              min="1"
+              max={config.training.max_epochs}
+              step="1"
+              value={epochs}
+              aria-label="Epochs"
+              aria-describedby={errors.epochs ? "epochs-error" : undefined}
+              aria-invalid={!!errors.epochs}
+              onChange={(e) => setEpochs(e.target.value)}
+            />
+            {errors.epochs && (
+              <span id="epochs-error" className="field-error">
+                <Icon name="warn" size={12} stroke={2} /> {errors.epochs}
+              </span>
+            )}
+          </label>
+          <label className="field">
+            <span>Learning rate</span>
+            <input
+              className="input mono"
+              type="number"
+              min="0"
+              max={config.training.max_learning_rate}
+              step="any"
+              value={rate}
+              aria-label="Learning rate"
+              aria-describedby={errors.rate ? "rate-error" : undefined}
+              aria-invalid={!!errors.rate}
+              onChange={(e) => setRate(e.target.value)}
+            />
+            {errors.rate && (
+              <span id="rate-error" className="field-error">
+                <Icon name="warn" size={12} stroke={2} /> {errors.rate}
+              </span>
+            )}
+          </label>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+export function TrainingForm(props: Parameters<typeof useTrainingForm>[0]) {
+  const state = useTrainingForm(props);
+  const {
+    activeGpu, allowed, busy, canCollapse, canRun, choices, chosen, dataset, errors, gpu, index, mode,
+    numericalFineTune, numericalGpu, offered, onClose, problems, queued, recipe, recipeHint,
+    returnToDataset, sceneRecipe, selectedRecipe, setParent, setRecipe, setShowOther, showOther, start,
+    summary, supportsCuda, workers
+  } = state;
   return (
     <div className="tl-launch-page">
       <PageHeader
@@ -429,71 +675,7 @@ export function TrainingForm({
       </PageHeader>
       <div className="tl-launch">
         <form id="training-launch" className="tl-launch-form" onSubmit={start} noValidate>
-          <Section n={1} title="Dataset version" done={gpu ? !errors.dataset : !!dataset && !errors.dataset}>
-            {sceneRecipe ? (
-              <label className="field">
-                <span>Scene recording</span>
-                <Select className="input" disabled={!recordings.length} value={recording} onValueChange={value => setRecording(value)}>
-                  {!recordings.length && <option value="">No completed demonstrations</option>}
-                  {recordings.map(r => <option key={r.id} value={r.id}>{r.engine} · {r.scene_id.slice(0,14)} · {r.id.slice(-8)}</option>)}
-                </Select>
-                {errors.dataset && <span className="label">{errors.dataset}</span>}
-                {!recordings.length && site.research_components?.studio !== false &&
-                  <a href={demonstrationHref()}>Record a demonstration in the Scene editor</a>}
-              </label>
-            ) : gpu ? (
-              <div className="field">
-                <span>Training data</span>
-                <div className="input tl-static">
-                  <Icon name="data" size={16} />
-                  Registered with the recipe
-                </div>
-                <span className="label">{chosen?.description}</span>
-              </div>
-            ) : (
-              <label className="field">
-                <span>Dataset version</span>
-                <Select
-                  className="input"
-                  value={version}
-                  disabled={!versions.length}
-                  aria-invalid={!!errors.dataset}
-                  onValueChange={(next) => {
-                    setVersion(next);
-                    // Keep a recipe that still trains on the new version's channel; otherwise fall back to the
-                    // workspace default for that channel and drop the parent, which belonged to the old recipe.
-                    const channel = versions.find((v) => v.id === next)?.channel;
-                    if (!recipes.some((r) => r.id === recipe && r.available && r.channel === channel)) {
-                      setRecipe(configuredRecipe(next));
-                      setParent("");
-                    }
-                  }}
-                >
-                  <option value="" disabled>
-                    {versions.length ? "Select a saved version" : "No saved dataset versions"}
-                  </option>
-                  {versions.map((v) => (
-                    <option value={v.id} key={v.id}>
-                      {v.name} · v{v.version}
-                    </option>
-                  ))}
-                </Select>
-                {!versions.length && <a href={routeHref("data")}>Create a dataset version</a>}
-                {dataset && (
-                  <span className="label">
-                    {channelName(dataset.channel)} · {numberLabel(dataset.splits.train)} training ·{" "}
-                    {numberLabel(dataset.splits.validation)} validation transitions
-                    {dataset.run_count != null && ` · ${dataset.run_count} source runs`}
-                  </span>
-                )}
-                {errors.dataset && (
-                  <span className="field-error">
-                    <Icon name="warn" size={12} stroke={2} /> {errors.dataset}
-                  </span>
-                )}
-              </label>
-            )}
-          </Section>
+          <DatasetFields state={state} />
 
           <Section n={2} title="Recipe" done={!!chosen?.available && !errors.recipe} current={!chosen}>
             {!chosen && !errors.recipe && <p className="label">{recipeHint}</p>}
@@ -520,13 +702,13 @@ export function TrainingForm({
                       <b>{c.label}</b>
                       <span className="chip mono">{c.available ? (!c.gpu && mode === "fine-tune" ? "CUDA" : c.device) : "Unavailable"}</span>
                     </span>
-                    <span className="mono label">{c.id}</span>
-                    <span className="label">
+                    <span className="mono label tl-recipe-info">{c.id}</span>
+                    <span className="label tl-recipe-info">
                       {mismatch
                         ? `Requires the ${channelName(c.channel || "matching")} channel.`
                         : c.description}
                     </span>
-                    {!c.available && <span className="label t-warn">{c.reason || "No CPU worker offers this recipe now."}</span>}
+                    {!c.available && <span className="label t-warn tl-recipe-info">{c.reason || "No CPU worker offers this recipe now."}</span>}
                   </label>
                 );
               })}
@@ -539,144 +721,9 @@ export function TrainingForm({
               Metrics and test its predictions from Checkpoints. Benchmarks and Compare score fine-tuned policies.</p>}
           </Section>
 
-          {chosen && <Section
-            n={3}
-            title="Initialization"
-            done={gpu || mode === "train" || !!selectedParent}
-            current={!gpu && mode === "fine-tune" && !selectedParent}
-          >
-            {gpu ? (
-              <p className="tl-text">
-                Starts from the published base weights pinned by the recipe and trains LoRA
-                adapters. Continue from a saved adapter is not offered by the GPU runner.
-              </p>
-            ) : (
-              <>
-                <div className="tl-radios" role="radiogroup" aria-label="Initialization">
-                  {(
-                    [
-                      ["train", "Train from scratch"],
-                      ["fine-tune", "Fine-tune checkpoint"],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <label key={value}>
-                      <input
-                        type="radio"
-                        name="init"
-                        checked={mode === value}
-                        onChange={() => {
-                          // Each mode has its own default learning rate. Switch the field to the new mode's
-                          // default only while it still holds the old mode's default, so a typed rate survives.
-                          const defaults = config.training;
-                          const old = mode === "fine-tune" ? defaults.finetune_learning_rate : defaults.default_learning_rate;
-                          if (Number(rate) === old)
-                            setRate(
-                              String(value === "fine-tune" ? defaults.finetune_learning_rate : defaults.default_learning_rate),
-                            );
-                          setMode(value);
-                        }}
-                      />
-                      {label}
-                    </label>
-                  ))}
-                </div>
-                {mode === "fine-tune" && (
-                  <fieldset className="tl-checkpoints">
-                    <legend>Parent checkpoint</legend>
-                    {eligible.length ? (
-                      eligible.map((j) => {
-                        const v = versions.find((x) => x.id === j.version_id);
-                        return (
-                          <label key={j.id} className={parent === j.id ? "on" : ""}>
-                            <input
-                              type="radio"
-                              name="parent"
-                              value={j.id}
-                              checked={parent === j.id}
-                              onChange={() => setParent(j.id)}
-                            />
-                            <Icon name={parent === j.id ? "check" : "dot"} size={14} stroke={2.2} />
-                            <span className="mono">
-                              {j.id.slice(-6)} · epoch {j.epoch}
-                            </span>
-                            <span className="label">
-                              {v ? v.name + " v" + v.version : j.version_id} · <Time at={j.created_at} />
-                            </span>
-                            <span className="mono label">
-                              val {displayMetric(j.metrics?.validation_loss)}
-                            </span>
-                          </label>
-                        );
-                      })
-                    ) : (
-                      <p className="label">No completed checkpoints for this recipe.</p>
-                    )}
-                    {errors.parent && <span className="field-error">{errors.parent}</span>}
-                  </fieldset>
-                )}
-              </>
-            )}
-          </Section>}
+          {chosen && <InitializationFields state={state} />}
 
-          {chosen && <Section
-            n={4}
-            title="Training parameters"
-            done={gpu || (!errors.epochs && !errors.rate)}
-            caption={gpu ? "Set by the recipe" : `${epochs || "—"} epochs · LR ${rate || "—"}`}
-          >
-            {gpu && compute.controls}
-            {numericalFineTune && numericalCompute.controls}
-            {gpu ? (
-              <p className="tl-text">
-                Steps, learning rate and adapter settings come from the registered recipe so every
-                run of it stays comparable. Run details records the exact configuration.
-              </p>
-            ) : (
-              <div className="tl-params">
-                <p className="label">Edits apply to this run. Workspace defaults stay available for the next run.</p>
-                <label className="field">
-                  <span>Epochs</span>
-                  <input
-                    className="input mono"
-                    type="number"
-                    min="1"
-                    max={config.training.max_epochs}
-                    step="1"
-                    value={epochs}
-                    aria-label="Epochs"
-                    aria-describedby={errors.epochs ? "epochs-error" : undefined}
-                    aria-invalid={!!errors.epochs}
-                    onChange={(e) => setEpochs(e.target.value)}
-                  />
-                  {errors.epochs && (
-                    <span id="epochs-error" className="field-error">
-                      <Icon name="warn" size={12} stroke={2} /> {errors.epochs}
-                    </span>
-                  )}
-                </label>
-                <label className="field">
-                  <span>Learning rate</span>
-                  <input
-                    className="input mono"
-                    type="number"
-                    min="0"
-                    max={config.training.max_learning_rate}
-                    step="any"
-                    value={rate}
-                    aria-label="Learning rate"
-                    aria-describedby={errors.rate ? "rate-error" : undefined}
-                    aria-invalid={!!errors.rate}
-                    onChange={(e) => setRate(e.target.value)}
-                  />
-                  {errors.rate && (
-                    <span id="rate-error" className="field-error">
-                      <Icon name="warn" size={12} stroke={2} /> {errors.rate}
-                    </span>
-                  )}
-                </label>
-              </div>
-            )}
-          </Section>}
+          {chosen && <TrainingParameters state={state} />}
 
           {/* Benchmark suites score OpenVLA checkpoints only. The list matches the recipe's input (scene */}
           {/* demonstrations or the registered dataset) and leaves out the foundation-model suites. */}
@@ -692,7 +739,7 @@ export function TrainingForm({
                     <Icon name="gauge" size={14} />
                     <span>
                       {s.label}
-                      <span className="label">
+                      <span className="label tl-suite-info">
                         {s.kind === "offline" ? "Offline" : "Closed-loop simulation"} · {s.description}
                       </span>
                     </span>
@@ -727,7 +774,7 @@ export function TrainingForm({
             <Banner tone="warn">{supportsCuda ? numericalGpu?.message || "Checking CUDA GPU availability." : "This recipe has no CUDA optimizer."}</Banner>
           )}
           {(gpu ? !index?.operator : !canRun) ? (
-            <Banner tone="info" icon="lock">Read-only access. A workspace editor can start training.</Banner>
+            <Banner tone="info" icon="lock">Read-only access. {editorCan("start training")}</Banner>
           ) : gpu && chosen?.reason && <Banner tone="warn">{chosen.reason}</Banner>}
           {gpu && activeGpu && (
             <Banner tone="info">

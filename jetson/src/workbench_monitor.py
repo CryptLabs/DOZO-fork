@@ -22,6 +22,7 @@ def main():
         points=0,
         T_world_color_optical=None,
         table_plane=None,
+        refit_error=None,  # The page keeps the last value it saw, also across a restart of this monitor.
         registered_arms=[],
         robot_extrinsics=extrinsics,
         config_error=error,
@@ -48,18 +49,27 @@ def main():
                 if scene["T_world_color_optical"] is None or refit.exists():
                     pts, colors, _ = read_cloud(path)
                     count = len(pts)
-                    transform, plane = table_frame(pts, colors)
-                    refit.unlink(missing_ok=True)
-                    scene.update(
-                        fitted_at=now,
-                        T_world_color_optical=transform.tolist(),
-                        table_plane=plane,
-                        registered_arms=[
-                            k
-                            for k, v in extrinsics["arms"].items()
-                            if v and v.get("status") == "calibrated"
-                        ],
-                    )
+                    try:
+                        transform, plane = table_frame(pts, colors)
+                    except ValueError as exc:
+                        if scene["T_world_color_optical"] is None:
+                            raise  # There is no world frame to show the cloud in yet.
+                        # Close the request. A table seen later must not move the world frame unasked.
+                        refit.unlink(missing_ok=True)
+                        scene["refit_error"] = {"message": str(exc), "at": now}
+                    else:
+                        refit.unlink(missing_ok=True)
+                        scene.update(
+                            fitted_at=now,
+                            refit_error=None,
+                            T_world_color_optical=transform.tolist(),
+                            table_plane=plane,
+                            registered_arms=[
+                                k
+                                for k, v in extrinsics["arms"].items()
+                                if v and v.get("status") == "calibrated"
+                            ],
+                        )
                 else:
                     count = cloud_count(path)
                 scene.update(points=count, cloud_stamp=stat.st_mtime_ns // 1000000)

@@ -1,7 +1,7 @@
 """Private SSH event writer and read-only workcell task feed."""
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 import fcntl
 from http.server import BaseHTTPRequestHandler
 import json
@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 from site_config import site
+from workbench_http import BoundedHeaders
 
 ROOT = Path(os.environ.get("DOZO_ROOT", "/opt/dozo/current"))
 RUNS = ROOT / "captures" / "tasks"
@@ -23,6 +24,20 @@ FINAL = {"complete", "failed", "cancelled"}
 
 def read(path):
     return json.loads(path.read_text())
+
+
+def _catalog(directory):
+    """The disposable index of a task folder. The service may read the station's folder but not write to it."""
+    if directory == RUNS:
+        return ROOT / "var/telemetry/task-index.sqlite"
+    return directory / ".feed-index/tasks.sqlite"
+
+
+@contextmanager
+def _catalog_lock(catalog):
+    with catalog.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def event(
@@ -78,10 +93,10 @@ def event(
             json.dump(row, tmp, allow_nan=False)
         os.replace(tmp.name, path)
         # The event JSON is authoritative even when the disposable catalog is unavailable.
-        catalog = directory / ".feed-index" / "tasks.sqlite"
+        catalog = _catalog(directory)
         if catalog.is_file():
             try:
-                with closing(sqlite3.connect(catalog)) as db, db:
+                with _catalog_lock(catalog), closing(sqlite3.connect(catalog)) as db, db:
                     if db.execute("SELECT stamp FROM scan").fetchone() == (previous_stamp,):
                         _index_row(db, path, row)
                         db.execute("UPDATE scan SET stamp=?", (directory.stat().st_mtime_ns,))
@@ -173,7 +188,7 @@ def _index_row(db, path, row, stat=None):
                 state == "complete" and mode == "matched"))
 
 
-def _refresh_index(db, directory):
+def _refresh_index(db, directory, locked):
     db.execute("CREATE TABLE IF NOT EXISTS scan(stamp INTEGER, refreshed REAL)")
     db.execute("""CREATE TABLE IF NOT EXISTS tasks(name TEXT PRIMARY KEY, mtime INTEGER, ctime INTEGER, id TEXT,
                terminal INTEGER, updated REAL, pair INTEGER)""")
@@ -196,7 +211,9 @@ def _refresh_index(db, directory):
             db.execute("DELETE FROM tasks WHERE name=?", (path.name,))
     db.executemany("DELETE FROM tasks WHERE name=?", ((name,) for name in known))
     db.execute("DELETE FROM scan")
-    db.execute("INSERT INTO scan VALUES (?,?)", (stamp, time.time()))
+    # Without the lock of the writers the first event may follow this scan within one tick of the folder clock.
+    if locked or time.time_ns() - stamp > 2 * 10**9:
+        db.execute("INSERT INTO scan VALUES (?,?)", (stamp, time.time()))
 
 
 def _visible_runs(db, directory, now):
@@ -228,21 +245,28 @@ def runs(directory, now):
     if not directory.is_dir():
         return []
     try:
-        with (directory / ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            base = directory / ".feed-index"
-            base.mkdir(exist_ok=True)
-            path = base / "tasks.sqlite"
+        path = _catalog(directory)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with ExitStack() as stack:
+            # An event changes the folder twice, possibly within one tick of the folder clock. Without the lock of the
+            # writers a scan between the two would look current afterwards. Holding it needs only read permission.
+            locked = True
+            try:
+                writers = stack.enter_context((directory / ".lock").open("rb"))
+                fcntl.flock(writers, fcntl.LOCK_EX)
+            except FileNotFoundError:
+                locked = False  # No event was written here yet.
+            stack.enter_context(_catalog_lock(path))
             for attempt in range(2):
                 try:
                     with closing(sqlite3.connect(path)) as db, db:
-                        _refresh_index(db, directory)
+                        _refresh_index(db, directory, locked)
                         return _visible_runs(db, directory, now)
                 except sqlite3.DatabaseError as error:
                     corrupt = getattr(error, "sqlite_errorname", None) in ("SQLITE_CORRUPT", "SQLITE_NOTADB")
                     if attempt or not (corrupt or str(error) in ("file is not a database", "database disk image is malformed")):
                         raise
-                    # Only remove a derived index while holding the event writer lock.
+                    # Only remove a derived index while holding its lock.
                     path.unlink(missing_ok=True)
     except (OSError, sqlite3.Error):
         return _catalogless_runs(directory, now)
@@ -269,7 +293,7 @@ def hardware(root, now):
         return {"monitor_live": False, "arms": {}, "registered": None}
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(BoundedHeaders, BaseHTTPRequestHandler):
     def end_headers(self):
         from access_gateway import headers
         headers(self)
@@ -343,7 +367,10 @@ class Handler(BaseHTTPRequestHandler):
             return send_file(self, ROOT / "captures/monitor" / files[path])
         if path == "/api/isaac-snapshot":
             try:
-                snapshot = subprocess.run([sys.executable, ROOT / "src/snapshot.py"],
+                # The camera publishes a cloud on demand and leaves it in place. A reader that takes two
+                # exposures must not get the cloud of its first request again, so only a cloud of the last
+                # 0.3 s counts, as the command line collector asks for.
+                snapshot = subprocess.run([sys.executable, ROOT / "src/snapshot.py", "--max-cloud-age-s", "0.3"],
                                           check=True, capture_output=True, timeout=8)
             except (OSError, subprocess.SubprocessError):
                 return self.send_error(503, "Fresh D455 snapshot unavailable")

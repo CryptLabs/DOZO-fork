@@ -19,6 +19,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from uuid import uuid4
 
 from . import tables as table_formats
+from dozo.core.sqlite_read import open_existing
 from dozo.core.paths import CONFIG_DIR
 
 
@@ -245,7 +246,7 @@ def _pdf_worker(raw, operation, table=None):
             if done.returncode or not output.is_file():
                 raise ValueError("The PDF reader failed or exceeded its resource limit.")
             if output.stat().st_size > settings()["paper_output_bytes"]:
-                raise ValueError("The extracted tables exceed the configured output limit.")
+                raise ValueError("The extracted content exceeds the configured output limit.")
             result = output.read_bytes()
             if result.startswith(b"ERROR "):
                 raise ValueError(result[6:].decode("utf-8", "replace"))
@@ -258,6 +259,11 @@ def _pdf_worker(raw, operation, table=None):
 
 def _paper(raw):
     return json.loads(_pdf_worker(raw, "tables"))
+
+
+def paper_text(raw):
+    """The ``[page number, text]`` rows of the pages of a PDF that hold text, and its page count."""
+    return json.loads(_pdf_worker(raw, "text"))
 
 
 def page_image(raw, table):
@@ -296,9 +302,32 @@ def _table(raw, table=0, read=None):
     return table_formats.read_export(raw, max_rows=limits["max_rows"], max_columns=limits["max_columns"])
 
 
+def _database_path(root):
+    return Path(root) / "var/dozo/arena/leaderboards.sqlite3"
+
+
+def has_workspace_records(root, workspace):
+    """Previews alone do not own a workspace. A queued import can still publish a board."""
+    with open_existing(_database_path(root)) as db:
+        if db is None:
+            return False
+        if db.execute("SELECT 1 FROM boards WHERE workspace=? LIMIT 1", (workspace,)).fetchone():
+            return True
+        # Papers, submissions and import workers create their own tables on first use.
+        existing = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("papers", "agent_submissions", "agent_artifacts"):
+            if table in existing and db.execute(
+                f"SELECT 1 FROM {table} WHERE workspace=? LIMIT 1", (workspace,)
+            ).fetchone():
+                return True
+        return "import_jobs" in existing and db.execute(
+            "SELECT 1 FROM import_jobs WHERE workspace=? AND state IN ('queued','reading') LIMIT 1", (workspace,)
+        ).fetchone() is not None
+
+
 @contextmanager
 def _db(root):
-    path = Path(root) / "var/dozo/arena/leaderboards.sqlite3"
+    path = _database_path(root)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.executescript("""
@@ -318,7 +347,7 @@ def _db(root):
 
 
 def boards(root, workspace):
-    path = Path(root) / "var/dozo/arena/leaderboards.sqlite3"
+    path = _database_path(root)
     if not workspace or not path.is_file():
         return []
     # SQLite publishes changes to the database or its WAL, including writes from other processes.
@@ -341,7 +370,7 @@ def _read_boards(path, workspace, revision):
             "SELECT details FROM boards WHERE workspace=? ORDER BY ordinal,id", (workspace,))]
 
 
-def preview(root, workspace, body, *, fetch=None, original=None, preview_key=None):
+def preview(root, workspace, body, *, fetch=None, original=None, preview_key=None, ownership=nullcontext()):
     source = _url(body.get("source_url"))
     if original is not None:
         raw, kind = original
@@ -368,7 +397,7 @@ def preview(root, workspace, body, *, fetch=None, original=None, preview_key=Non
                                 "rows": len(t["rows"])} for t in tables]}
     sha = hashlib.sha256(raw).hexdigest()
     key = preview_key or uuid4().hex
-    with _db(root) as db:
+    with ownership, _db(root) as db:
         db.execute("BEGIN IMMEDIATE")
         # Background work keeps its exact source available for review after the browser closes.
         retained = " AND id NOT IN (SELECT id FROM import_jobs WHERE workspace=previews.workspace)"
@@ -514,8 +543,23 @@ def _archive(db, workspace, key, raw, sha, mime):
     used = db.execute(
         "SELECT COALESCE(SUM(length(raw)),0) FROM snapshots WHERE workspace=?", (workspace,)
     ).fetchone()[0]
-    if used + len(raw) > settings()["snapshot_bytes_per_workspace"]:
-        raise ValueError("The workspace source archive is full. Remove an unused imported leaderboard.")
+    deficit = used + len(raw) - settings()["snapshot_bytes_per_workspace"]
+    if deficit > 0:
+        # Keep every board's current source, including the last archived source after a failed archive.
+        victims = []
+        for row in db.execute("""
+            SELECT s.rowid, length(s.raw) FROM snapshots s JOIN boards b
+              ON s.workspace=b.workspace AND s.board=b.id
+            WHERE s.workspace=? AND s.sha<>json_extract(b.details,'$.sha256')
+              AND s.rowid<>(SELECT MAX(rowid) FROM snapshots WHERE workspace=s.workspace AND board=s.board)
+            ORDER BY s.rowid""", (workspace,)):
+            victims.append((row[0],))
+            deficit -= row[1]
+            if deficit <= 0:
+                break
+        if deficit > 0:
+            raise ValueError("The workspace source archive is full. The latest source could not be archived.")
+        db.executemany("DELETE FROM snapshots WHERE rowid=?", victims)
     db.execute("INSERT INTO snapshots VALUES(?,?,?,?,?)", (workspace, key, sha, mime, raw))
 
 
@@ -598,7 +642,7 @@ def _current(db, workspace, body):
     return board, json.loads(row["spec"])
 
 
-def refresh(root, workspace, body, actor, models, *, fetch=None):
+def refresh(root, workspace, body, actor, models, *, fetch=None, ownership=nullcontext()):
     with _db(root) as db:
         board, spec = _current(db, workspace, body)
     if board["kind"] != "url":
@@ -615,13 +659,22 @@ def refresh(root, workspace, body, actor, models, *, fetch=None):
                 raise ValueError("The document table changed identity. Reimport and review the table.")
     except (ValueError, OSError, RuntimeError) as exc:
         failure = exc
-    with _db(root) as db:
+    with ownership, _db(root) as db:
         db.execute("BEGIN IMMEDIATE")
         board, _ = _current(db, workspace, body)
         now = time.time()
         if failure is None:
             sha = hashlib.sha256(raw).hexdigest()
-            _archive(db, workspace, board["id"], raw, sha, mime)
+            db.execute("SAVEPOINT archive")
+            try:
+                _archive(db, workspace, board["id"], raw, sha, mime)
+            except (ValueError, OSError, sqlite3.Error):
+                db.execute("ROLLBACK TO archive")
+                board["archive_error"] = "Scores were refreshed but the source snapshot could not be saved. Check storage and archive limits."
+            else:
+                board.pop("archive_error", None)
+            finally:
+                db.execute("RELEASE archive")
             if sha != board["sha256"]:
                 board["updated_at"] = now
             board.update(sha256=sha, rows=rows, unscored_names=missing, unscored_cells=unscored_cells, source_columns_version=1)
@@ -640,8 +693,8 @@ def refresh(root, workspace, body, actor, models, *, fetch=None):
     return board
 
 
-def remove(root, workspace, body):
-    with _db(root) as db:
+def remove(root, workspace, body, *, ownership=nullcontext()):
+    with ownership, _db(root) as db:
         db.execute("BEGIN IMMEDIATE")
         board, _ = _current(db, workspace, body)
         if board.get("submission_kind"):
@@ -672,7 +725,7 @@ def artifact(root, workspace, key, sha):
 
 def index_archived_columns(root):
     """Recover missing source columns in older imports without downloading or changing evidence."""
-    path = Path(root) / "var/dozo/arena/leaderboards.sqlite3"
+    path = _database_path(root)
     if not path.is_file():
         return
     with _db(root) as db:
@@ -709,7 +762,7 @@ def index_archived_columns(root):
 
 
 def refresh_due_boards(root, interval, stop):
-    path = Path(root) / "var/dozo/arena/leaderboards.sqlite3"
+    path = _database_path(root)
     if not path.is_file():
         return
     with _db(root) as db:

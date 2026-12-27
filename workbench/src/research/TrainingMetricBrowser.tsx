@@ -208,7 +208,7 @@ function ChartNotes({
   return (
     <>
       {!result.hasData && (
-        <p className="tc-empty">
+        <p className="empty-note centered">
           {filtered
             ? "No positive measurements on the log scale."
             : "No measurements on this axis."}

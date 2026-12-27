@@ -1,5 +1,6 @@
 // Training reader, run registry and foundation recipe catalog. Source: design/prototype/Training.dc.html,
 // Metrics.dc.html, Job.dc.html and Launch.dc.html.
+import { editorCan } from "../ui/copy";
 import { routeHref } from "../routes";
 import { LoadingState } from "../ui/LoadingState";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
@@ -40,7 +41,7 @@ function TrainingReader() {
   }, [page, route.launch]);
   const reading = page === "overview";
   const vla = usePoll<VlaIndex>(route.view === "runs" ? null : reading ? vlaPath + "?view=registry" : vlaPath, settings.ui.jobs_poll_ms);
-  const cpu = usePoll<{ jobs: Job[]; recipes: Recipe[] }>(
+  const cpu = usePoll<{ operator: boolean; jobs: Job[]; recipes: Recipe[] }>(
     route.view === "runs" || route.view === "foundation" ? null : jobsPath + "?view=registry",
     settings.ui.jobs_poll_ms,
   );
@@ -48,8 +49,9 @@ function TrainingReader() {
   const recipes = cpu.data?.recipes || noRecipes;
   const suites = vla.data?.suites || noSuites;
   const all = [...gpuRuns, ...(cpu.data?.jobs || [])];
+  // A run with a damaged record has no measurements to show. The notices name it.
   const fits = all
-    .filter((r) => !isVla(r) || r.kind !== "benchmark")
+    .filter((r) => r.state !== "unreadable" && (!isVla(r) || r.kind !== "benchmark"))
     .sort((a, b) => b.created_at - a.created_at);
   const linked = all.find((r) => r.id === route.job);
   const parent = linked && isVla(linked) && linked.kind === "benchmark" ? linked.parent_id : route.job;
@@ -199,6 +201,8 @@ function TrainingReader() {
     <a className="btn" href={compareHref([primary.id, comparison.id])}>Compare checkpoints</a>
   );
 
+  const canStart = (vla.data?.operator && !vla.error && !vla.delayed) || (cpu.data?.operator && !cpu.error && !cpu.delayed);
+  const activity = <Notices runs={all} recipes={recipes} suites={suites} openRun={openRun} />;
   return (
     <div className={"page training view-" + route.view}>
       {header(
@@ -206,7 +210,10 @@ function TrainingReader() {
           <>
             {counters}
             {compareLink}
-            <button type="button" className="btn primary lg" onClick={() => openRun(primary?.id ?? "")}>Manage training runs</button>
+            <button type="button" className="btn lg" onClick={() => openRun(primary?.id ?? "")}>Manage runs</button>
+            <button type="button" className="btn primary lg tr-launch" disabled={!canStart}
+              title={canStart ? undefined : editorCan("start a run")} onClick={() =>
+                navigate({...tabRoute("runs"), launch:"new", job:"", compare:""})}>New training run</button>
           </>
         ) : undefined,
       )}
@@ -239,7 +246,7 @@ function TrainingReader() {
             )
           ) : (
             <>
-              <Notices runs={all} recipes={recipes} suites={suites} openRun={openRun} />
+              {!first.series && <section aria-label="Activity">{activity}</section>}
               {absent && (
                 <Banner tone="warn">
                   Training run unavailable: <span className="mono">{route.job}</span>. Select a run to continue.
@@ -317,6 +324,7 @@ function TrainingReader() {
                   ) : (
                     first.series && (
                       <TrainingOverview
+                        notices={activity}
                         primary={primary}
                         compare={comparison}
                         showBenchmarks={!!primary && isVla(primary) && primary.kind === "finetune"}

@@ -4,6 +4,7 @@
     "seed": 0,
     "isaac_timeout_s": 420
   },
+  "mujoco_timeout_s": 420,
   "model_sets": {
     "configured": []
   },

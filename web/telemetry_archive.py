@@ -152,3 +152,9 @@ class TelemetryArchive:
         thread = threading.Thread(target=collect, name=self.role + "-telemetry", daemon=True)
         thread.start()
         return stop
+
+
+def serve(handler, path, actor):
+    if not hasattr(handler.server, "telemetry"):
+        return handler.json_reply(503, {"error": "Telemetry recorder unavailable."})
+    return handler.server.telemetry.serve(handler)

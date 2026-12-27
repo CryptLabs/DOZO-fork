@@ -45,6 +45,28 @@ class ResearchApiTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
+    def test_source_media_reads_the_request_grants_once(self):
+        from test_workspace_scope import Request, actor
+        from research_api import source_media
+        from workspace_scope import Scope
+        scope = Scope(Request(self.root, "/api/data/versions", "GET"), actor(), "alpha")
+        scope.catalog.record("run", self.run_id, "alpha", "alice")
+        with patch("sqlite3.connect", wraps=sqlite3.connect) as connect:
+            for i in range(500):
+                source = dict(run_id=self.run_id if i % 2 else f"hidden-{i}", simulator="isaac")
+                media = source_media(self.root, source, set(), scope)
+                self.assertEqual("unavailable in this workspace" in media["reason"], i % 2 == 0)
+        self.assertLessEqual(connect.call_count, 3)
+
+    def test_record_created_in_the_same_request_is_visible(self):
+        from test_workspace_scope import Request, actor
+        from workspace_scope import Scope
+        scope = Scope(Request(self.root, "/api/training/vla/runs", "POST"), actor(), "alpha")
+        identity = "vla-" + "e" * 32
+        self.assertFalse(scope.visible("vla", identity))
+        scope.catalog.record("vla", identity, "alpha", "alice")
+        scope.require("vla", identity)
+
     def test_hashed_browser_asset_get_and_head_agree_on_cache_and_transfer_size(self):
         fixture = self.root / "workbench/assets/entry-hashed.js"
         fixture.parent.mkdir(parents=True)
@@ -145,7 +167,7 @@ class ResearchApiTests(unittest.TestCase):
         from shutil import copytree
         from accounts import Accounts
         from resource_catalog import ResourceCatalog
-        from dozo.training import TrainingQueue
+        from dozo.training.queue import TrainingQueue
 
         accounts = Accounts(self.root)
         password = "local-test-account-passphrase"
@@ -252,7 +274,8 @@ class ResearchApiTests(unittest.TestCase):
         with (patch("dozo.training.gpu_devices.inventory", side_effect=AssertionError("GPU probe")),
               patch("dozo.training.vla_runs.readiness", side_effect=AssertionError("runtime probe")),
               patch("dozo.training.queue.TrainingQueue._health", side_effect=AssertionError("worker probe"))):
-            for collection, keys in (("vla", {"runs", "suites", "metrics", "operator"}), ("jobs", {"recipes", "jobs"})):
+            for collection, keys in (("vla", {"runs", "suites", "metrics", "operator", "revision", "config_revision"}),
+                                     ("jobs", {"recipes", "jobs", "operator", "config_revision"})):
                 status, result = self.request("/api/training/" + collection + "?view=registry")
                 self.assertEqual(status, 200)
                 self.assertEqual(set(result), keys)
@@ -427,7 +450,7 @@ class ResearchApiTests(unittest.TestCase):
 
     def test_damaged_training_archive_only_blocks_that_job_and_its_weights(self):
         from dozo.core.research_config import CONFIG_PATH
-        from dozo.training import TrainingQueue
+        from dozo.training.queue import TrainingQueue
         from dozo.training.worker import run_once
         jobs = "/api/training/jobs"
         datasets = "/api/data/versions"
@@ -465,7 +488,7 @@ class ResearchApiTests(unittest.TestCase):
                 self.assertEqual(self.request(jobs + "/" + second["id"] + suffix)[0], 200)
 
     def test_checkpoint_http_consistency_and_trash_restore(self):
-        from dozo.training import TrainingQueue
+        from dozo.training.queue import TrainingQueue
         from dozo.training.worker import run_once
         _,version=self.request("/api/data/versions", {"name":"Test", "run_ids":[self.run_id]}, "dataset")
         _,job=self.request("/api/training/jobs", {"version_id":version["id"], "epochs":1}, "train")
@@ -576,6 +599,26 @@ class ResearchApiTests(unittest.TestCase):
         self.assertIn("Trash", episode["media"]["reason"])
         self.assertEqual(self.request(base + f"/sources/{run_id}/frames/1/cam_high")[0], 404)
 
+    def test_changed_native_records_of_a_sealed_run_are_not_pinned(self):
+        from dozo.simulation.recording import outcome, seal
+        run_id = self.robodojo_run()
+        folder = self.root / "var/runs" / run_id
+        report = {"id": run_id, "preset": "policy", "state": "finished",
+                  "outcome": outcome(json.loads((folder / "result.json").read_text()))}
+        seal(report, folder)
+        (self.root / "logs").mkdir(exist_ok=True)
+        (self.root / "logs" / (run_id + ".json")).write_text(json.dumps(report))
+        body = {"name": "Joint", "run_ids": [run_id]}
+        code, version = self.request("/api/data/versions", body, "dataset")
+        self.assertEqual(code, 201, version)
+        source, = self.request("/api/data/versions/" + version["id"] + "/manifest")[1]["sources"]
+        self.assertEqual(source["native_receipt"], "verified")
+        state = folder / "sim/observations/000001/state.json"
+        state.write_text(state.read_text() + "\n")
+        code, refused = self.request("/api/data/versions", body, "dataset")
+        self.assertEqual(code, 400)
+        self.assertRegex(refused["error"], run_id + ".*recording manifest")
+
     def test_labels_need_operator_current_revision_and_carry_into_next_version(self):
         _, version = self.request("/api/data/versions", {"name": "Grasp", "run_ids": [self.run_id]}, "dataset")
         base = "/api/data/versions/" + version["id"]
@@ -606,10 +649,23 @@ class ResearchApiTests(unittest.TestCase):
         self.assertEqual(self.request("/api/data/versions")[1]["versions"][0]["labels"], {"labeled": 0, "review": 1})
         exported = self.request(base + "/annotations/export")[1]
         self.assertEqual([label["run_id"] for label in exported["labels"]], [self.run_id])
+        # An episode labeled Exclude enters the next version only with a confirmation.
+        self.assertEqual(self.request(base + "/annotations")[1]["items"][0]["quality"], "good")
+        code, excluded = self.put(url, {"label": {**label, "quality": "exclude"}, "status": "review", "revision": reviewed["revision"]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.request(base + "/annotations")[1]["items"][0]["quality"], "exclude")
+        extension = {"name": "Grasp", "run_ids": [self.run_id], "labels_from": version["id"]}
+        code, refused = self.request("/api/data/versions", extension, "dataset")
+        self.assertEqual(code, 400)
+        self.assertIn(self.run_id, refused["error"])
+        code, confirmed = self.request("/api/data/versions", {**extension, "keep_excluded": [self.run_id]}, "dataset")
+        self.assertEqual((code, confirmed["version"]), (201, 2))
+        code, _ = self.put(url, {**body, "status": "review", "revision": excluded["revision"]})
+        self.assertEqual(code, 200)
         # Pinning the same runs with the labels makes a new version that freezes them.
         code, nxt = self.request("/api/data/versions", {"name": "Grasp", "run_ids": [self.run_id],
                                                         "labels_from": version["id"]}, "dataset")
-        self.assertEqual((code, nxt["version"], nxt["annotations"]["count"]), (201, 2, 1))
+        self.assertEqual((code, nxt["version"], nxt["annotations"]["count"]), (201, 3, 1))
         carried = self.request("/api/data/versions/" + nxt["id"] + "/annotations/" + self.run_id)[1]
         self.assertEqual(self.request(base + "/pinned-labels.json")[0], 404)
         self.assertEqual(self.request("/api/data/versions/ds-00000000000000000000000000000000/annotations")[0], 404)

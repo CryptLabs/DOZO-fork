@@ -2,8 +2,8 @@
 // (/api/compute/state, /api/compute/machines/<id>/history, /api/compute/usage, POST /api/compute/machines and
 // /api/compute/settings). Read by the Compute page, the Home widgets, Hardware status and the setup checklist.
 // Sizes are bytes, times Unix seconds, utilization percent, temperatures °C and power W unless a name says otherwise.
+import { writeJson } from "../write";
 import { useMemo } from "react";
-import { readJson } from "../access/api";
 import { usePoll } from "../data";
 import { site } from "../site";
 
@@ -48,12 +48,13 @@ export type Machine = { id: string; name: string; kind: "server" | "cloud" | "ed
  * A job of any queue: a study phase, a VLA run, a training run or a simulation run. `kind` is the label shown
  * ("Study", "Training", "Benchmark", "Simulation"). `machine` is the machine ID, or "" while a study phase waits
  * to be placed.
+ * `start_unknown` marks a run whose start is older than the records of its queue.
  * `href` opens the job's own page. `position` is its place among waiting jobs, 1 being next. A job the caller may
  * not see, such as one of another workspace, arrives redacted: `workspace` "other", null `id`, `owner`, `href`
  * and times, and a generic title.
  */
 export type Job = { id: string | null; source: "study" | "vla" | "training" | "simulation"; kind: string; title: string; workspace: string | null;
-  owner: string | null; state: string; created_at: number | null; started_at: number | null; finished_at: number | null;
+  owner: string | null; state: string; created_at: number | null; started_at: number | null; start_unknown?: boolean; finished_at: number | null;
   progress: { stage?: string; done?: number; total?: number } | null; requests: { gpus: number; note: string | null };
   machine: string; gpu_index: number | null; href: string | null; position?: number };
 /** Everything the Compute page shows; `useCompute` assembles it from the two halves of /api/compute/state. */
@@ -100,8 +101,8 @@ const LOCAL = "simulation";
  * The machines alone, for a reader that never shows a job, such as the setup checklist. Polls at the site's
  * monitor interval (at least 2 s); `enabled` false stops the read.
  */
-export function useMachines(enabled = true, revision = 0) {
-  return usePoll<MachinesPart>(statePath + "?part=machines", Math.max(2000, site.ui.monitor_poll_ms), revision, true, { enabled });
+export function useMachines(enabled = true, interval = Math.max(2000, site.ui.monitor_poll_ms), revision = 0) {
+  return usePoll<MachinesPart>(statePath + "?part=machines", interval, revision, true, { enabled });
 }
 
 /**
@@ -190,12 +191,10 @@ export function inNightWindow(w: NightWindow, weekday: number, hour: number) {
  * POST a machine action (create_join, update, pause, remove or hold) to /api/compute/machines, or the settings
  * body to `path`. Platform administrators only. Aborts after the site's action timeout; rejects with the server's
  * message. The default answer lists the machines and, for create_join, the one-time `code` and its `expires` time.
+ * `audit_recorded` is false when the change is active but its audit entry could not be written, and absent otherwise.
  */
 export function manage<T = { machines: Machine[]; code?: string; expires?: number }>(body: Record<string, unknown>, path = "/api/compute/machines") {
-  return readJson<T>(path, {
-    method: "POST", headers: { "Content-Type": "application/json", "X-Workcell-Action": "compute" }, body: JSON.stringify(body),
-    signal: AbortSignal.timeout(site.ui.action_timeout_ms),
-  });
+  return writeJson<T & { audit_recorded?: false }>(path, {action:"compute", body});
 }
 
 /** Bytes in one GiB. The interface writes binary sizes as GiB. */

@@ -104,7 +104,7 @@ class TelemetryArchiveTests(unittest.TestCase):
         finally:
             stop.set()
         import time
-        for i in range(100):
+        for _ in range(100):
             if self.store.snapshot(now=100)["samples"]: break
             time.sleep(.01)
         self.assertEqual(self.store.snapshot(now=100)["samples"], [{"time":100, "gpu_percent":0}])

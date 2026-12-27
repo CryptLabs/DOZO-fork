@@ -5,18 +5,26 @@
 // Reads: GET /api/sim/catalog (simulators, tasks, methods, models and the catalog revision), GET /api/launch (whether
 // this member may launch, GPU state and the current job), GET /api/runs/library?view=selector (one page of the
 // workspace's runs), and per run GET /api/runs/<id>/status, /events (live frames), /trajectory (stage history), /replay,
-// /frame, camera views and evidence files. Writes: POST /api/launch through launchExample. Every run read is scoped to
+// /frame, camera views and evidence files. Writes: POST /api/launch and POST /api/runs/<id>/cancel. Every run read is scoped to
 // the active workspace by the server.
+import { editorCan } from "../ui/copy";
+import { ListState, ReadWarning } from "../ui/ListState";
+import { routeHref } from "../routes";
+import { type RtxRow } from "../chartSpecs";
+import { useHostTelemetry } from "../hostTelemetry";
+import { Menu } from "../ui/Menu";
 import { VideoPlayer } from "../ui/VideoPlayer";
 import { Select } from "../ui/Select";
-import { site } from "../site";
+import { site, siteLabels } from "../site";
 import { temporaryReadFailure } from "../catalogReads";
 import { recordHref } from "../research/api";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { fmt, loadSetting, saveSetting, simulationUrl, usePoll } from "../data";
+import { isActive, fmt, loadSetting, saveSetting, simulationUrl, usePoll } from "../data";
+import { CancelRun } from "../CancelRun";
+import { writeJson } from "../write";
 import { RtxTelemetry } from "../Charts";
 import { demonstrationHref, gpuReason, onlineLibraryHref, studioHref } from "../studio/sceneApi";
-import { Banner, EmptyState, Icon, PanelPending, Segmented, Skeleton, StatusBadge, statusTone, type IconName, type Tone } from "../ui";
+import { Banner, EmptyState, Icon, PageHeader, Time, Segmented, Skeleton, StatusBadge, statusTone, type IconName, type Tone } from "../ui";
 import { humanize, outcomeTone } from "../research/format";
 import {
   describeRun,
@@ -37,7 +45,7 @@ type RunSelector = {
   latest: string | null;
 };
 // The most recent job on the Simulation Computer, from GET /api/launch.
-type Job = { id: string; state: string; preset: string };
+type Job = { id: string; state: string; preset: string; cancelling?: boolean };
 // A recent policy event a run reports: a rejected action or a model provider's rate limit or retry.
 type PolicyDiagnostic = {
   code: "action_rejected" | "provider_rate_limited" | "provider_retry";
@@ -70,6 +78,7 @@ type Run = RunIdentity & {
   outcome?: string;
   last_tool?: string;
   reason?: string;
+  failure_reason?: string;
   error?: string;
   frame: boolean;
   replay: boolean;
@@ -184,6 +193,7 @@ function runFacts(run: Run | null | undefined): [string, ReactNode, Tone?][] {
             ["Last tool", run?.last_tool],
             ["Native success", run ? (run.native_success == null ? "Unscored" : String(run.native_success)) : null],
           ]) as [string, ReactNode][]),
+    ...(run?.failure_reason ? [["Failure", humanize(run.failure_reason)] as [string, ReactNode]] : []),
     ...(run?.reason ? [["Termination", humanize(run.reason)] as [string, ReactNode]] : []),
   ];
 }
@@ -377,7 +387,67 @@ function StageHistory({ run, history, at }: { run: Run; history: ReturnType<type
  *
  * The launcher choice and the monitored run persist in browser storage (`dozo.sim.config`, `dozo.sim.run`).
  */
-export function Simulation({ linkedId }: { linkedId: string }) {
+// EventSource updates stay within the frame. A replay or alternate camera does not need a live feed.
+function LiveFrame({id, run, watch, isLive, placeholder}: {
+  id:string; run:Run; watch:boolean; isLive:boolean; placeholder:ReactNode;
+}) {
+  const [liveFrame, showFrame] = useState<{ id: string; jpeg: string; delayed?: boolean } | null>(null);
+  useEffect(() => {
+    showFrame(null);
+    if (!watch) return;
+    const source = new EventSource(runBase(id) + "/events");
+    const delayed = () => showFrame(frame => frame?.id === id && !frame.delayed ? {...frame, delayed:true} : frame);
+    source.onmessage = (e) => {
+      try {
+        const event = JSON.parse(e.data);
+        if (event?.run === id && typeof event.jpeg === "string") showFrame({ id, jpeg: event.jpeg });
+      } catch {
+        delayed();
+      }
+    };
+    source.onerror = delayed;
+    return () => source.close();
+  }, [id, run.preset, watch]);
+  const jpeg = watch && liveFrame?.id === id ? liveFrame.jpeg : run?.event.jpeg,
+    base = runBase(id);
+  return jpeg ? (
+    <div className="sim-frame">
+      <img src={jpeg.startsWith("data:") ? jpeg : "data:image/jpeg;base64," + jpeg} alt="Live simulation" />
+      <span className="frame-chip tl">
+        {watch && !liveFrame?.delayed ? "LIVE" : "Last simulation frame"}
+      </span>
+      {run.event.sim_time != null && <span className="frame-chip br">t = {fmt(run.event.sim_time)} s</span>}
+    </div>
+  ) : run.frame ? (
+    <div className="sim-frame">
+      <img src={base + "/frame?step=" + (run.step ?? run.event.stage ?? 0)} alt="Selected run observation" />
+      {isLive && (
+        <span className="frame-chip tl live">
+          <span className="dot" />
+          LIVE
+        </span>
+      )}
+    </div>
+  ) : (
+    placeholder
+  );
+}
+
+function HostSummary() {
+  const [expanded, expand] = useState(false);
+  const {data, error, fresh} = useHostTelemetry<RtxRow>("research", false, undefined, !expanded);
+  const gpu = fresh && !error ? data?.samples.at(-1)?.gpu_percent : null;
+  return <>
+    <div className="card sim-host">
+      <a href={routeHref("monitoring")}>{siteLabels.research} · Monitoring</a>
+      {!expanded && <span>{error ? "Unavailable" : fresh ? "Online" : data ? "Stale" : "Connecting"} · GPU {gpu == null ? "—" : fmt(gpu) + "%"}</span>}
+      <button className="btn sm" aria-expanded={expanded} onClick={() => expand(!expanded)}>{expanded ? "Hide trends" : "Show trends"}</button>
+    </div>
+    {expanded && <RtxTelemetry />}
+  </>;
+}
+
+function useSimulation({ linkedId }: { linkedId: string }) {
   const [config, setConfig] = useState(() =>
     loadSetting("dozo.sim.config", { simulator: "", task: "", preset: "", model: "" }),
   );
@@ -393,9 +463,10 @@ export function Simulation({ linkedId }: { linkedId: string }) {
   const [exampleDraft, editExample] = useState<{name:string;revision:string;choice:ExampleChoice}>();
   const [notice, setNotice] = useState("");
   const [replayAt, setReplayAt] = useState<number | null>(null);
-  const { data: catalog, error: catalogError, delayed: catalogDelayed } = usePoll<SimulationCatalog>(
+  const [catalogRead, retryCatalog] = useState(0);
+  const { data: catalog, error: catalogError, delayed: catalogDelayed, lastRead: catalogAt } = usePoll<SimulationCatalog>(
     "/api/sim/catalog",
-    site.ui.catalog_poll_ms,
+    site.ui.catalog_poll_ms, catalogRead,
   );
   const catalogStatus = !catalog && (catalogError ? "Catalog unavailable" : "Awaiting catalog");
   const simulators = useMemo(() => catalog?.simulators ?? [], [catalog]);
@@ -405,16 +476,16 @@ export function Simulation({ linkedId }: { linkedId: string }) {
   const task = simulator?.tasks.find((task) => task.id === config.task) || simulator?.tasks[0];
   const method = task?.methods.find((method) => (method.id || method.preset) === config.preset) || task?.methods[0];
   const model = method?.models?.includes(config.model) ? config.model : "";
-  const { data: server, error, delayed: launchDelayed } = usePoll<{
+  const { data: server, error, delayed: launchDelayed, lastRead: launchAt } = usePoll<{
     operator: boolean;
     can_record_workcell: boolean;
     workcell_capture_enabled?: boolean | null;
     gpu: { ready: boolean; message: string };
     run: Partial<Job>;
-  }>("/api/launch", site.ui.launch_poll_ms, revision);
+  }>("/api/launch", site.ui.launch_poll_ms, revision, true, { active: value => isActive(value.run?.state) });
   const selectorQuery = new URLSearchParams({view:"selector", page:String(selectorPage), limit:String(site.ui.history_page_size)});
   if (selected) selectorQuery.set("selected", selected);
-  const { data: library, error: libraryError, accessDenied: selectorDenied } = usePoll<RunSelector>("/api/runs/library?" + selectorQuery, site.ui.library_poll_ms, revision);
+  const { data: library, error: libraryError, delayed: libraryDelayed, lastRead: libraryAt, accessDenied: selectorDenied } = usePoll<RunSelector>("/api/runs/library?" + selectorQuery, site.ui.library_poll_ms, revision);
   const pausedCapture = method?.preset === "workcell" && server?.workcell_capture_enabled === false;
   const needsWorkcell = method?.preset === "workcell" && !server?.can_record_workcell;
   const live = server?.run.state === "starting" || server?.run.state === "running";
@@ -438,7 +509,16 @@ export function Simulation({ linkedId }: { linkedId: string }) {
   // A shared link should never silently display another run in its place.
   const unavailable = !!linkedId && !keepSelection;
   const id = unavailable || selectorDenied ? "" : keepSelection && selected ? selected : latest;
-  const { data: run, error: runError } = usePoll<Run>(id ? runBase(id) + "/status" : null, site.ui.run_poll_ms);
+  const { data: run, error: runError, delayed: runDelayed, lastRead: runAt } = usePoll<Run>(id ? runBase(id) + "/status" : null, site.ui.run_poll_ms, revision);
+  const retry = () => refresh(v => v + 1);
+  const historyIssue = libraryError || libraryDelayed ? "Run history could not be read." : undefined;
+  const runIssue = (runError || runDelayed) && <ReadWarning source="Run data" lastRead={runAt} retry={retry} />;
+  const cancelRun = server?.operator && !error && !launchDelayed && !runDelayed && live && id === currentJob &&
+    run?.id === id && isActive(run.state) && (
+      <CancelRun key={id} cancelling={server.run.cancelling}
+        cancel={() => writeJson(runBase(id) + "/cancel", {action:"cancel", body:{}})}
+        refresh={() => { setNotice(""); refresh(v => v + 1); }} />
+    );
   // A submitted run stops being pending once the library lists it.
   useEffect(() => {
     if (pendingLaunch && library?.records.some((row) => row.id === pendingLaunch)) setPendingLaunch("");
@@ -480,30 +560,12 @@ export function Simulation({ linkedId }: { linkedId: string }) {
       send(false);
     }
   }
-  const [liveFrame, showFrame] = useState<{ id: string; jpeg: string; delayed?: boolean } | null>(null);
   const engine = run?.preset;
   const inspected = run ? describeRun(catalogIndex, run) : null;
   // Only a running MuJoCo or Isaac grasp job streams frames. A malformed event or a dropped connection marks the frame
   // delayed, so the chip reads "Last simulation frame" instead of LIVE; EventSource reconnects on its own.
   const watch = server?.run.id === id && live && (engine === "isaac-grasp" || engine === "mujoco");
-  useEffect(() => {
-    showFrame(null);
-    if (!watch) return;
-    const source = new EventSource(runBase(id) + "/events");
-    const delayed = () => showFrame(frame => frame?.id === id && !frame.delayed ? {...frame, delayed:true} : frame);
-    source.onmessage = (e) => {
-      try {
-        const event = JSON.parse(e.data);
-        if (event?.run === id && typeof event.jpeg === "string") showFrame({ id, jpeg: event.jpeg });
-      } catch {
-        delayed();
-      }
-    };
-    source.onerror = delayed;
-    return () => source.close();
-  }, [id, engine, watch]);
-  const jpeg = watch && liveFrame?.id === id ? liveFrame.jpeg : run?.event.jpeg,
-    base = runBase(id);
+  const base = runBase(id);
   const stageHistory = useStages(id, stageRun === id && !!run?.artifacts?.includes("trajectory"));
   const isLive = server?.run.id === id && live;
   const hasModel = !!(model || method?.default_model);
@@ -518,7 +580,7 @@ export function Simulation({ linkedId }: { linkedId: string }) {
   function exampleLaunchIssue(preset: string) {
     if (!catalogRevision) return "Waiting for the current simulation catalog.";
     if (!server || error || launchDelayed) return "Waiting for current GPU availability.";
-    if (!server.operator) return "A workspace editor or administrator can start this task.";
+    if (!server.operator) return editorCan("start this task");
     if (preset === "workcell" && server.workcell_capture_enabled === false) return "Workcell capture is paused.";
     if (preset === "workcell" && !server.can_record_workcell) return "Workcell recording access is required.";
     if (live || sending || pendingLaunch) return "Wait for the current simulation to finish.";
@@ -544,7 +606,7 @@ export function Simulation({ linkedId }: { linkedId: string }) {
 
   const placeholder = (
     <div className="sim-frame">
-      <span className="sim-frame-empty">
+      <span className="empty-note">
         <Icon name="video" size={22} />
         {runError ? "Run data unavailable" : "Waiting for run frames"}
       </span>
@@ -577,27 +639,7 @@ export function Simulation({ linkedId }: { linkedId: string }) {
     </div>
   ) : run.replay ? (
     <Replay key={id} src={base + "/replay"} poster={run.frame ? base + "/frame" : undefined} stages={stageHistory.stages} onProgress={setReplayAt} loadStages={() => setStageRun(id)} />
-  ) : jpeg ? (
-    <div className="sim-frame">
-      <img src={jpeg.startsWith("data:") ? jpeg : "data:image/jpeg;base64," + jpeg} alt="Live simulation" />
-      <span className="frame-chip tl">
-        {watch && !liveFrame?.delayed ? "LIVE" : "Last simulation frame"}
-      </span>
-      {run.event.sim_time != null && <span className="frame-chip br">t = {fmt(run.event.sim_time)} s</span>}
-    </div>
-  ) : run.frame ? (
-    <div className="sim-frame">
-      <img src={base + "/frame?step=" + (run.step ?? run.event.stage ?? 0)} alt="Selected run observation" />
-      {isLive && (
-        <span className="frame-chip tl live">
-          <span className="dot" />
-          LIVE
-        </span>
-      )}
-    </div>
-  ) : (
-    placeholder
-  );
+  ) : <LiveFrame key={id} id={id} run={run} watch={watch} isLive={isLive} placeholder={placeholder}/>;
   const viewControls = !!run?.views?.length && (
     <div className="sim-views">
       <Segmented
@@ -613,6 +655,273 @@ export function Simulation({ linkedId }: { linkedId: string }) {
     </div>
   );
 
+  return {
+    canStart, cancelRun, catalog, catalogAt, retryCatalog, catalogDelayed, catalogError, catalogRevision, catalogStatus, launchAt,
+    choose, datasetLink, detail, disabledEngine, editExample, error, exampleDraft, exampleLaunchIssue,
+    examples, hasModel, id, ids, inspected, latest, launchDelayed, library, historyIssue, libraryAt, runIssue, retry, linkedId,
+    live, media, method, model, needsWorkcell, noExampleModel, notice, outcome, pausedCapture, refresh,
+    replayAt, revision, run, runLink, runNames, selectConfig, sending, server, setSelectorPage,
+    setStageRun, simulator, simulators, stageHistory, start, studio, task, unavailable, viewControls,
+  };
+}
+
+function ExampleLauncher({state}: {state: ReturnType<typeof useSimulation>}) {
+  const {
+    canStart, catalog, catalogAt, retryCatalog, catalogDelayed, catalogError, catalogRevision, catalogStatus, disabledEngine, launchAt, retry,
+    editExample, error, exampleDraft, exampleLaunchIssue, examples, hasModel, launchDelayed, live, method,
+    model, needsWorkcell, notice, pausedCapture, refresh, revision, selectConfig, sending, server,
+    simulator, simulators, start, task
+  } = state;
+  return (
+    <section className="card sim-setup" aria-labelledby="launch-title">
+      {/* Opening a saved example loads its choice into the built-in example form below for review and saving. */}
+      <WorkspaceTemplates operator={Boolean(server?.operator && !error && !launchDelayed)} catalogRevision={catalogRevision}
+        exampleLaunchIssue={exampleLaunchIssue} refresh={revision}
+        editExample={(choice,draft) => {
+          const sim = simulators.find(s => s.tasks.some(t => t.id === choice.task && t.methods.some(m => m.preset === choice.preset)));
+          if (!sim) return;
+          selectConfig(sim.id,choice.task,choice.method,choice.model ?? "");
+          editExample({...draft,choice});
+          if (examples.current) { examples.current.open = true; examples.current.scrollIntoView({block:"nearest"}); }
+        }}/>
+      <details ref={examples}><summary id="launch-title">Built-in example tasks</summary>
+      <label className="field">
+        <span>Simulator</span>
+        <span className="sim-select">
+          <Icon name="sim" />
+          <Select aria-label="Simulator" value={simulator?.id || ""} disabled={!simulators.length} onValueChange={(value) => selectConfig(value, "", "")}>
+            {!simulators.length && <option value="">{catalogStatus || "No simulators available"}</option>}
+            {simulators.map((sim) => (
+              <option key={sim.id} value={sim.id}>
+                {sim.label}
+              </option>
+            ))}
+          </Select>
+        </span>
+      </label>
+      <label className="field">
+        <span>Experimental task</span>
+        <span className="sim-select">
+          <Icon name="target" />
+          <Select
+            aria-label="Experimental task"
+            value={task?.id || ""}
+            disabled={!simulator?.tasks.length}
+            onValueChange={(value) => selectConfig(simulator!.id, value, method?.id || method?.preset || "", model)}
+          >
+            {!simulator?.tasks.length && <option value="">{catalogStatus || "No tasks available"}</option>}
+            {simulator?.tasks.map((task) => (
+              <option key={task.id} value={task.id}>
+                {task.label}
+              </option>
+            ))}
+          </Select>
+        </span>
+      </label>
+      <label className="field">
+        <span>Method</span>
+        <span className="sim-select">
+          <Icon name="agent" />
+          <Select
+            aria-label="Method"
+            disabled={!task?.methods.length}
+            value={method?.id || method?.preset || ""}
+            onValueChange={(value) => selectConfig(simulator!.id, task!.id, value, model)}
+          >
+            {!task?.methods.length && <option value="">{catalogStatus || "No methods available"}</option>}
+            {task?.methods.map((item) => (
+              <option key={item.id || item.preset} value={item.id || item.preset}>
+                {item.label}
+              </option>
+            ))}
+          </Select>
+        </span>
+      </label>
+      <label className="field">
+        <span>Model</span>
+        <span className="sim-select plain">
+          <Select
+            aria-label="Model"
+            className="mono"
+            disabled={!method?.models?.length}
+            value={model}
+            onValueChange={(value) => selectConfig(simulator!.id, task!.id, method!.id || method!.preset, value)}
+          >
+            <option value="">{catalogStatus || (method?.default_model ? "Default · " + method.default_model : method?.models?.length ? "Select a model" : "No configured model")}</option>
+            {method?.models?.map((name) => <option key={name}>{name}</option>)}
+          </Select>
+        </span>
+      </label>
+      {!method?.models?.length && <p className="task-description">{
+        method?.default_model ? "This method uses its default vision model." : catalogStatus || "No vision model is configured for this method."
+      }</p>}
+      {task?.description && <p className="task-description">{task.description}</p>}
+      <button type="button" className="btn primary lg sim-launch" disabled={!canStart} onClick={start}>
+        <Icon name={sending ? "running" : "play"} size={14} stroke={2} />
+        {sending ? "Submitting…" : "Start simulation"}
+      </button>
+      {catalogError || catalogDelayed ? (
+        <Banner tone="danger" action={<button className="btn sm sim-retry" type="button" onClick={() => retryCatalog(n => n + 1)}>Retry</button>}>
+          <strong>Simulation catalog unavailable</strong>
+          {catalogAt != null && <> Last received <Time at={catalogAt / 1000} style="seconds" />.</>}
+          <span className="banner-note">{catalogError || "Showing the previous catalog. Waiting for a fresh copy."}</span>
+        </Banner>
+      ) : notice === "Run submitted" ? (
+        <Banner tone="accent" icon="running">
+          <strong>Run submitted</strong>
+          <span className="banner-note">One simulation runs at a time. Start is available again when this run finishes.</span>
+        </Banner>
+      ) : notice ? (
+        <Banner tone="danger">
+          <strong>Launch failed</strong>
+          <span className="banner-note">{notice}</span>
+        </Banner>
+      ) : error || launchDelayed ? (
+        <Banner tone="danger" action={<button className="btn sm" type="button" onClick={retry}>Retry</button>}>
+          <strong>Launch service unavailable</strong>
+          {launchAt != null && <> Last received <Time at={launchAt / 1000} style="seconds" />.</>}
+          <span className="banner-note">{error || "Waiting for current GPU availability."}</span>
+        </Banner>
+      ) : server && !server.operator ? (
+        <Banner tone="neutral" icon="lock">
+          <strong>Read-only workspace</strong>
+          <span className="banner-note">{editorCan("start a simulation")}</span>
+        </Banner>
+      ) : disabledEngine ? (
+        <Banner tone="warn">MuJoCo is disabled on this Simulation Computer. Choose a different simulator.</Banner>
+      ) : method && !hasModel ? (
+        <Banner tone="neutral">
+          <strong>{method.models?.length ? "Choose a vision model" : "This method needs a vision model"}</strong>
+          <span className="banner-note">{method.models?.length ? "Select a model for this run." : <>
+            Every built-in example, including {method.label}, uses a vision model to find the cube in the camera image.
+            None is configured on the Simulation Computer. Ask a site administrator to set one in the agentic policy profile
+            (policy.local.json) and restart the research service.
+            For numerical training, find eligible recorded runs in <a href={recordHref("data")}>Datasets</a> → Create dataset.
+            {site.research_components?.studio !== false && <> The <a href={studioHref()}>scene editor</a> records demonstrations
+              for scene policy training and runs its own Open-jaw control without a vision model.</>}
+          </>}</span>
+        </Banner>
+      ) : server && needsWorkcell ? (
+        <Banner tone="neutral" icon="lock">
+          <strong>Workcell workspace required</strong>
+          <span className="banner-note">Select the Workcell workspace to record camera observations.</span>
+        </Banner>
+      ) : pausedCapture ? (
+        <Banner tone="neutral" icon="lock">
+          <strong>Workcell capture paused</strong>
+          <span className="banner-note">Include the Onboard Computer and camera in Device participation to record a workcell simulation.</span>
+        </Banner>
+      ) : server && live ? (
+        <Banner tone="neutral" icon="running">
+          <strong>A simulation is running</strong>
+          <span className="banner-note">One simulation runs at a time on the Simulation Computer. Start is available again when it finishes.</span>
+        </Banner>
+      ) : server && !server.gpu.ready ? (
+        <Banner tone="warn">
+          <strong>GPU not ready</strong>
+          <span className="banner-note">{gpuReason(server.gpu.message)} Built-in examples start when it is free.</span>
+        </Banner>
+      ) : null}
+      {server?.operator && catalog && task && method && <SaveExample key={exampleDraft?.revision ?? "new"}
+        choice={{preset:method.preset, task:task.id, method:method.id || method.preset, model:model || null, seed:exampleDraft?.choice.seed}}
+        catalogRevision={catalogRevision} draft={exampleDraft} saved={() => refresh(n=>n+1)}/>}
+    </details>
+    </section>
+  );
+}
+
+function RunMonitor({state}: {state: ReturnType<typeof useSimulation>}) {
+  const {
+    cancelRun, choose, datasetLink, id, ids, inspected, latest, library, historyIssue, libraryAt, media, noExampleModel,
+    retry, run, runIssue, runLink, runNames, setSelectorPage, studio, viewControls
+  } = state;
+  return (
+    <div className="sim-main">
+      <section className="card sim-monitor" aria-label="Run monitor">
+        <div className="sim-monitor-head">
+          <h2 className="h2">Run monitor</h2>
+          {(id || !library) && <span className="sim-select sm mono">
+            <Select aria-label="Selected run" value={id} disabled={!id} onValueChange={choose}>
+              {!id && <option value="">Select a run</option>}
+              {[...new Set([id, ...ids])].filter(Boolean).map((v) => (
+                <option key={v} value={v}>
+                  {runNames.get(v) || v}
+                </option>
+              ))}
+            </Select>
+          </span>}
+          <span className="spacer" />
+          {run?.state === "cancelled" && <StatusBadge status="cancelled" />}
+          {cancelRun}
+          {runLink}
+          {latest && latest !== id && (
+            <button className="btn" onClick={() => choose(latest)}>
+              Show latest run
+            </button>
+          )}
+        </div>
+        {library && library.total > site.ui.history_page_size && (
+          <nav className="sim-monitor-head" aria-label="Run selector pages">
+            <button className="btn sm" disabled={library.page === 0} onClick={() => setSelectorPage(library.page - 1)}>Newer runs</button>
+            <span className="label">Page {library.page + 1} of {Math.ceil(library.total / site.ui.history_page_size)}</span>
+            <button className="btn sm" disabled={(library.page + 1) * site.ui.history_page_size >= library.total}
+              onClick={() => setSelectorPage(library.page + 1)}>Older runs</button>
+          </nav>
+        )}
+        {historyIssue && (library || id) && <ReadWarning source="Run history" lastRead={libraryAt} retry={retry} />}
+        {!id && <ListState label="Loading runs…" pending={!library} total={library?.total ?? 0} shown={ids.length}
+          error={!library ? historyIssue : undefined} retry={retry}
+          empty={{ icon:"video", title:"No simulation runs yet",
+            action:library?.operator && studio && <a className="btn sm" href={demonstrationHref()}>Set up a demonstration</a>,
+            children:!library?.operator ? editorCan("start a run") + " Its output will appear here."
+              : noExampleModel ? <>Built-in examples need a vision model. None is configured.
+                {studio && " You can record robot demonstrations in the scene editor without one."}</>
+              : "Choose a built-in example to see its output here. Recordings from the Scene editor appear in Scene recordings.",
+          }} />}
+        {runIssue}
+        {inspected && (
+          <p className="label inspected-context">
+            <span>{inspected.title}</span>
+            {" · "}
+            <span>{[inspected.simulatorLabel, inspected.method, inspected.model, inspected.source].filter(Boolean).join(" · ")}</span>
+          </p>
+        )}
+        {viewControls}
+        <PolicyDiagnostics run={run} />
+        {id && media}
+      </section>
+
+      <div className="sim-lower">
+        {(id || !library) && <section className="card facts-card" aria-labelledby="telemetry-title">
+          <div className="card-title">
+            <h2 className="h2" id="telemetry-title">
+              Run telemetry
+            </h2>
+            {datasetLink}
+          </div>
+          <Facts run={run} />
+          {run?.error && <Banner tone="danger">{run.error}</Banner>}
+          {run && (
+            <details key={run.id} className="run-details">
+              <summary>Run files</summary>
+              <RunFiles run={run} />
+            </details>
+          )}
+          {run && <StudioNote key={run.id + "-studio"} run={run} />}
+        </section>}
+        <HostSummary />
+      </div>
+    </div>
+  );
+}
+
+export function Simulation(props: Parameters<typeof useSimulation>[0]) {
+  const state = useSimulation(props);
+  const {
+    cancelRun, datasetLink, detail, error, examples, id, inspected, launchDelayed, linkedId, live,
+    media, outcome, replayAt, run, runIssue, runLink, server, setStageRun, stageHistory, studio,
+    unavailable, viewControls
+  } = state;
   if (detail) {
     const subline = inspected && [inspected.simulatorLabel, inspected.method, inspected.model, inspected.source, run?.name || id].filter(Boolean).join(" · ");
     const tone = outcomeTone(outcome);
@@ -633,9 +942,10 @@ export function Simulation({ linkedId }: { linkedId: string }) {
                 </span>
               )}
             </div>
-            <span className="mono label">{subline || linkedId}</span>
+            <span className="mono label run-subline">{subline || linkedId}</span>
           </div>
           <div className="page-tools">
+            {cancelRun}
             {datasetLink}
             {runLink}
             <a className="btn primary" href={simulationUrl(null)} target="_top"><Icon name="plus" size={14} />New run</a>
@@ -657,6 +967,7 @@ export function Simulation({ linkedId }: { linkedId: string }) {
         ) : (
           <>
             {viewControls}
+            {runIssue}
             <PolicyDiagnostics run={run} />
             {run?.error && <Banner tone="danger">{run.error}</Banner>}
             <section className="card sim-playback" aria-label="Run monitor">
@@ -700,247 +1011,22 @@ export function Simulation({ linkedId }: { linkedId: string }) {
   );
   return (
     <div className="page simulation">
-      <header className="page-header">
-        <div className="page-title">
-          <h1>Simulation</h1>
-        </div>
-        <div className="page-tools">
-          <span role="status">{badge}</span>
-          <a className="btn" href={onlineLibraryHref()} target="_top"><Icon name="world" size={14}/>Online library</a>
-        </div>
-      </header>
+      <PageHeader title="Simulation">
+        <span role="status">{badge}</span>
+        <Menu label="More" trigger="More">
+          <a href={onlineLibraryHref()} target="_top"><Icon name="world" size={14}/>Online library</a>
+          {studio && <a href={recordHref("runs", {scope:"scene"})}>Scene recordings</a>}
+          {server?.operator && <button onClick={() => {
+            if (!examples.current) return;
+            examples.current.open = true;
+            requestAnimationFrame(() => examples.current?.querySelector("summary")?.focus());
+          }}>View example tasks</button>}
+        </Menu>
+      </PageHeader>
       <div className="sim-layout">
-        <section className="card sim-setup" aria-labelledby="launch-title">
-          {/* Opening a saved example loads its choice into the built-in example form below for review and saving. */}
-          <WorkspaceTemplates operator={Boolean(server?.operator && !error && !launchDelayed)} catalogRevision={catalogRevision}
-            exampleLaunchIssue={exampleLaunchIssue} refresh={revision}
-            editExample={(choice,draft) => {
-              const sim = simulators.find(s => s.tasks.some(t => t.id === choice.task && t.methods.some(m => m.preset === choice.preset)));
-              if (!sim) return;
-              selectConfig(sim.id,choice.task,choice.method,choice.model ?? "");
-              editExample({...draft,choice});
-              if (examples.current) { examples.current.open = true; examples.current.scrollIntoView({block:"nearest"}); }
-            }}/>
-          <details ref={examples}><summary id="launch-title">Built-in example tasks</summary>
-          <label className="field">
-            <span>Simulator</span>
-            <span className="sim-select">
-              <Icon name="sim" />
-              <Select aria-label="Simulator" value={simulator?.id || ""} disabled={!simulators.length} onValueChange={(value) => selectConfig(value, "", "")}>
-                {!simulators.length && <option value="">{catalogStatus || "No simulators available"}</option>}
-                {simulators.map((sim) => (
-                  <option key={sim.id} value={sim.id}>
-                    {sim.label}
-                  </option>
-                ))}
-              </Select>
-            </span>
-          </label>
-          <label className="field">
-            <span>Experimental task</span>
-            <span className="sim-select">
-              <Icon name="target" />
-              <Select
-                aria-label="Experimental task"
-                value={task?.id || ""}
-                disabled={!simulator?.tasks.length}
-                onValueChange={(value) => selectConfig(simulator!.id, value, method?.id || method?.preset || "", model)}
-              >
-                {!simulator?.tasks.length && <option value="">{catalogStatus || "No tasks available"}</option>}
-                {simulator?.tasks.map((task) => (
-                  <option key={task.id} value={task.id}>
-                    {task.label}
-                  </option>
-                ))}
-              </Select>
-            </span>
-          </label>
-          <label className="field">
-            <span>Method</span>
-            <span className="sim-select">
-              <Icon name="agent" />
-              <Select
-                aria-label="Method"
-                disabled={!task?.methods.length}
-                value={method?.id || method?.preset || ""}
-                onValueChange={(value) => selectConfig(simulator!.id, task!.id, value, model)}
-              >
-                {!task?.methods.length && <option value="">{catalogStatus || "No methods available"}</option>}
-                {task?.methods.map((item) => (
-                  <option key={item.id || item.preset} value={item.id || item.preset}>
-                    {item.label}
-                  </option>
-                ))}
-              </Select>
-            </span>
-          </label>
-          <label className="field">
-            <span>Model</span>
-            <span className="sim-select plain">
-              <Select
-                aria-label="Model"
-                className="mono"
-                disabled={!method?.models?.length}
-                value={model}
-                onValueChange={(value) => selectConfig(simulator!.id, task!.id, method!.id || method!.preset, value)}
-              >
-                <option value="">{catalogStatus || (method?.default_model ? "Default · " + method.default_model : method?.models?.length ? "Select a model" : "No configured model")}</option>
-                {method?.models?.map((name) => <option key={name}>{name}</option>)}
-              </Select>
-            </span>
-          </label>
-          {task?.description && <p className="task-description">{task.description}</p>}
-          <button type="button" className="btn primary lg" disabled={!canStart} onClick={start}>
-            <Icon name={sending ? "running" : "play"} size={14} stroke={2} />
-            {sending ? "Submitting…" : "Start simulation"}
-          </button>
-          {catalogError || catalogDelayed ? (
-            <Banner tone="danger">
-              <strong>Simulation catalog unavailable</strong>
-              <span className="banner-note">{catalogError || "Showing the previous catalog. Waiting for a fresh copy."}</span>
-            </Banner>
-          ) : notice === "Run submitted" ? (
-            <Banner tone="accent" icon="running">
-              <strong>Run submitted</strong>
-              <span className="banner-note">One simulation runs at a time. Start is available again when this run finishes.</span>
-            </Banner>
-          ) : notice ? (
-            <Banner tone="danger">
-              <strong>Launch failed</strong>
-              <span className="banner-note">{notice}</span>
-            </Banner>
-          ) : error || launchDelayed ? (
-            <Banner tone="danger">
-              <strong>Launch service unavailable</strong>
-              <span className="banner-note">{error || "Waiting for current GPU availability."}</span>
-            </Banner>
-          ) : server && !server.operator ? (
-            <Banner tone="neutral" icon="lock">
-              <strong>Read-only workspace</strong>
-              <span className="banner-note">Ask a workspace editor or administrator to start a simulation.</span>
-            </Banner>
-          ) : disabledEngine ? (
-            <Banner tone="warn">MuJoCo is disabled on this Simulation Computer. Choose a different simulator.</Banner>
-          ) : method && !hasModel ? (
-            <Banner tone="neutral">
-              <strong>{method.models?.length ? "Choose a vision model" : "This method needs a vision model"}</strong>
-              <span className="banner-note">{method.models?.length ? "Select a model for this run." : <>
-                Every built-in example, including {method.label}, uses a vision model to find the cube in the camera image.
-                None is configured on the Simulation Computer. Ask a site administrator to set one in the agentic policy profile
-                (policy.local.json) and restart the research service.
-                For numerical training, find eligible recorded runs in <a href={recordHref("data")}>Datasets</a> → Create dataset.
-                {site.research_components?.studio !== false && <> The <a href={studioHref()}>scene editor</a> records demonstrations
-                  for scene policy training and runs its own Open-jaw control without a vision model.</>}
-              </>}</span>
-            </Banner>
-          ) : server && needsWorkcell ? (
-            <Banner tone="neutral" icon="lock">
-              <strong>Workcell workspace required</strong>
-              <span className="banner-note">Select the Workcell workspace to record camera observations.</span>
-            </Banner>
-          ) : pausedCapture ? (
-            <Banner tone="neutral" icon="lock">
-              <strong>Workcell capture paused</strong>
-              <span className="banner-note">Include the Onboard Computer and camera in Device participation to record a workcell simulation.</span>
-            </Banner>
-          ) : server && live ? (
-            <Banner tone="neutral" icon="running">
-              <strong>A simulation is running</strong>
-              <span className="banner-note">One simulation runs at a time on the Simulation Computer. Start is available again when it finishes.</span>
-            </Banner>
-          ) : server && !server.gpu.ready ? (
-            <Banner tone="warn">
-              <strong>GPU not ready</strong>
-              <span className="banner-note">{gpuReason(server.gpu.message)} Built-in examples start when it is free.</span>
-            </Banner>
-          ) : null}
-          {server?.operator && catalog && task && method && <SaveExample key={exampleDraft?.revision ?? "new"}
-            choice={{preset:method.preset, task:task.id, method:method.id || method.preset, model:model || null, seed:exampleDraft?.choice.seed}}
-            catalogRevision={catalogRevision} draft={exampleDraft} saved={() => refresh(n=>n+1)}/>}
-        </details>
-        </section>
+        <ExampleLauncher state={state} />
 
-        <div className="sim-main">
-          <section className="card sim-monitor" aria-label="Run monitor">
-            <div className="sim-monitor-head">
-              <h2 className="h2">Run monitor</h2>
-              {(id || !library) && <span className="sim-select sm mono">
-                <Select aria-label="Selected run" value={id} disabled={!id} onValueChange={choose}>
-                  {!id && <option value="">Select a run</option>}
-                  {[...new Set([id, ...ids])].filter(Boolean).map((v) => (
-                    <option key={v} value={v}>
-                      {runNames.get(v) || v}
-                    </option>
-                  ))}
-                </Select>
-              </span>}
-              <span className="spacer" />
-              {runLink}
-              {latest && latest !== id && (
-                <button className="btn" onClick={() => choose(latest)}>
-                  Show latest run
-                </button>
-              )}
-            </div>
-            {library && library.total > site.ui.history_page_size && (
-              <nav className="sim-monitor-head" aria-label="Run selector pages">
-                <button className="btn sm" disabled={library.page === 0} onClick={() => setSelectorPage(library.page - 1)}>Newer runs</button>
-                <span className="label">Page {library.page + 1} of {Math.ceil(library.total / site.ui.history_page_size)}</span>
-                <button className="btn sm" disabled={(library.page + 1) * site.ui.history_page_size >= library.total}
-                  onClick={() => setSelectorPage(library.page + 1)}>Older runs</button>
-              </nav>
-            )}
-            {libraryError && library && <Banner tone="warn">Run history unavailable. {libraryError}</Banner>}
-            {!id && !library && <PanelPending label="Loading runs…" error={libraryError} retry={() => refresh(v => v + 1)} />}
-            {!id && library?.total === 0 && <EmptyState icon="video" title="No simulation runs yet"
-              action={<div className="empty-actions">
-                {library.operator && studio && <a className="btn sm" href={demonstrationHref()}>Set up a demonstration</a>}
-                {library.operator && <button className="btn sm" onClick={() => {
-                  if (examples.current) {
-                    examples.current.open = true;
-                    examples.current.querySelector("summary")?.focus();
-                  }
-                }}>View example tasks</button>}
-                {studio && <a className="btn sm" href={recordHref("runs", {scope:"scene"})}>Scene recordings</a>}
-              </div>}>
-              {!library.operator ? "A workspace editor can start a run. Its output will appear here."
-                : noExampleModel ? <>Built-in examples need a vision model. None is configured.
-                  {studio && " You can record robot demonstrations in the scene editor without one."}</>
-                : "Choose a built-in example to see its output here. Recordings from the Scene editor appear in Scene recordings."}
-            </EmptyState>}
-            {inspected && (
-              <p className="label inspected-context">
-                <span>{inspected.title}</span>
-                {" · "}
-                <span>{[inspected.simulatorLabel, inspected.method, inspected.model, inspected.source].filter(Boolean).join(" · ")}</span>
-              </p>
-            )}
-            {viewControls}
-            <PolicyDiagnostics run={run} />
-            {id && media}
-          </section>
-
-          <div className="sim-lower">
-            {(id || !library) && <section className="card facts-card" aria-labelledby="telemetry-title">
-              <div className="card-title">
-                <h2 className="h2" id="telemetry-title">
-                  Run telemetry
-                </h2>
-                {datasetLink}
-              </div>
-              <Facts run={run} />
-              {run?.error && <Banner tone="danger">{run.error}</Banner>}
-              {run && (
-                <details key={run.id} className="run-details">
-                  <summary>Run files</summary>
-                  <RunFiles run={run} />
-                </details>
-              )}
-              {run && <StudioNote key={run.id + "-studio"} run={run} />}
-            </section>}
-            <RtxTelemetry />
-          </div>
-        </div>
+        <RunMonitor state={state} />
       </div>
     </div>
   );

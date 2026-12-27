@@ -14,7 +14,9 @@ from contextlib import nullcontext
 import hashlib
 from io import BytesIO
 import json
+import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -375,6 +377,296 @@ class HubImportTest(unittest.TestCase):
         self.assertFalse(detail["files"])
         self.assertEqual(list((self.store.base / "staging").iterdir()), [])
 
+    def _interrupt_last_file(self):
+        failed = self.submit()
+
+        def interrupt():
+            if self.source.calls[-1].endswith("weights.safetensors"):
+                raise OSError("interrupted")
+
+        self.source.before_bytes = interrupt
+        self.worker.run_one()
+        self.assertEqual(self.state(failed), "failed")
+        self.source.before_bytes = lambda: None
+        self.worker.recover()
+        return failed
+
+    def test_publishing_detaches_resume_links_before_a_reader_can_verify(self):
+        self._interrupt_last_file()
+        retried = self.submit()
+        published = []
+        publish = self.worker.publish
+
+        def observe(db, identity, cache, total):
+            snapshot = self.store.base / "snapshots" / "lab" / cache
+            published.extend(file.stat().st_nlink for file in snapshot.iterdir())
+            publish(db, identity, cache, total)
+
+        with patch.object(self.worker, "publish", observe):
+            self.worker.run_one()
+        self.assertEqual(self.state(retried), "ready")
+        self.assertEqual(published, [1, 1])
+
+    def test_publication_rollback_restores_verified_files_across_recovery(self):
+        failed = self.submit()
+        with patch.object(self.worker, "publish", side_effect=sqlite3.OperationalError("commit failed")):
+            self.worker.run_one()
+        self.assertEqual(self.state(failed), "failed")
+        self.assertEqual(len(list((self.store.base / "staging").glob("*/*"))), 2)
+        self.worker.recover()
+        self.source.calls.clear()
+        retry = self.submit()
+        self.worker.run_one()
+        self.assertEqual(self.state(retry), "ready")
+        self.assertFalse([url for url in self.source.calls if "/resolve/" in url])
+        snapshot = Path(self.store.detail("lab", retry)["import"]["local_path"])
+        self.assertTrue(all(file.stat().st_nlink == 1 for file in snapshot.iterdir()))
+
+    def test_rolled_back_repair_keeps_single_link_files_and_restores_all_references(self):
+        originals = []
+        for _ in range(2):
+            originals.append(self.submit())
+            self.worker.run_one()
+        snapshot = Path(self.store.detail("lab", originals[0])["import"]["local_path"])
+        weights = snapshot / "weights.safetensors"
+        weights.chmod(0o600)
+        weights.write_bytes(b"?" * len(self.source.lfs))
+        failed = self.submit(revision=SHA)
+        with patch.object(self.worker, "publish", side_effect=sqlite3.OperationalError("rollback")):
+            self.worker.run_one()
+        self.assertEqual([self.state(i) for i in (*originals, failed)], ["failed"] * 3)
+        self.worker.recover()
+        retained = list((self.store.base / "staging").glob("*/*"))
+        self.assertEqual([file.stat().st_nlink for file in retained], [1, 1])
+        self.source.calls.clear()
+        retry = self.submit(revision=SHA)
+        self.worker.run_one()
+        self.assertFalse([url for url in self.source.calls if "/resolve/" in url])
+        self.assertEqual([self.state(i) for i in (*originals, retry)], ["ready"] * 3)
+        self.assertEqual(weights.read_bytes(), self.source.lfs)
+        self.assertTrue(all(file.stat().st_nlink == 1 for file in snapshot.iterdir()))
+
+    def test_repair_recovery_uses_the_pinned_plan_when_the_old_manifest_is_incomplete(self):
+        original = self.submit()
+        self.worker.run_one()
+        with self.store.db(True) as db:
+            db.execute("DELETE FROM snapshot_files WHERE path='adapter.json'")
+        repair = self.submit(revision=SHA)
+        with patch.object(self.worker, "publish", side_effect=SystemExit()), self.assertRaises(SystemExit):
+            self.worker.run_one()
+        self.worker.recover()
+        self.source.calls.clear()
+        self.worker.run_one()
+        self.assertEqual([self.state(i) for i in (original, repair)], ["ready", "ready"])
+        self.assertFalse([url for url in self.source.calls if "/resolve/" in url])
+        self.assertEqual(len(self.store.detail("lab", original)["files"]), 2)
+
+    def test_quarantined_snapshot_cannot_replace_partial_repair_downloads(self):
+        original = self.submit()
+        self.worker.run_one()
+        adapter = Path(self.store.detail("lab", original)["import"]["local_path"]) / "adapter.json"
+        adapter.chmod(0o600)
+        adapter.write_bytes(b"?" * len(PAYLOAD))
+        self._interrupt_last_file()
+        self.assertEqual(self.state(original), "failed")
+        self.source.calls.clear()
+        repair = self.submit(revision=SHA)
+        self.worker.run_one()
+        self.assertEqual([url.split("/")[-1] for url in self.source.calls if "/resolve/" in url],
+                         ["weights.safetensors"])
+        self.assertEqual([self.state(i) for i in (original, repair)], ["ready", "ready"])
+        self.assertEqual(adapter.read_bytes(), PAYLOAD)
+
+    def test_sqlite_commit_failure_keeps_the_staged_quota_and_supports_a_live_retry(self):
+        failed = self.submit()
+        publish = self.worker.publish
+
+        def deny_commit(db, identity, cache, total):
+            publish(db, identity, cache, total)
+            db.set_authorizer(lambda action, name, *_: sqlite3.SQLITE_DENY
+                              if action == sqlite3.SQLITE_TRANSACTION and name == "COMMIT" else sqlite3.SQLITE_OK)
+
+        with patch.object(self.worker, "publish", deny_commit):
+            self.worker.run_one()
+        self.assertEqual(self.state(failed), "failed")
+        self.assertEqual(self.store.detail("lab", failed)["files"], [])
+        self.store.limits["workspace_storage_bytes"] = len(PAYLOAD) + len(self.source.lfs)
+        self.source.calls.clear()
+        other = self.submit(repository="lab/other")
+        self.worker.run_one()
+        self.assertEqual(self.state(other), "failed")
+        self.assertIn("quota", self.store.detail("lab", other)["import"]["error"])
+        retry = self.submit()
+        self.worker.run_one()
+        self.assertEqual(self.state(retry), "ready")
+        self.assertFalse([url for url in self.source.calls if "/resolve/" in url])
+
+    def test_restart_verifies_orphan_files_after_interrupted_publication(self):
+        identity = self.submit()
+        with patch.object(self.worker, "publish", side_effect=SystemExit()), self.assertRaises(SystemExit):
+            self.worker.run_one()
+        self.assertEqual(self.state(identity), "downloading")
+        snapshot, = (self.store.base / "snapshots/lab").iterdir()
+        file = snapshot / "adapter.json"
+        file.chmod(0o600)
+        file.write_bytes(b"?" * len(PAYLOAD))
+        self.worker.recover()
+        self.assertFalse(snapshot.exists())
+        self.source.calls.clear()
+        self.worker.run_one()
+        self.assertEqual(self.state(identity), "ready")
+        self.assertEqual([url.split("/")[-1] for url in self.source.calls if "/resolve/" in url], ["adapter.json"])
+
+    def test_orphan_restoration_can_itself_be_interrupted(self):
+        identity = self.submit()
+        with patch.object(self.worker, "publish", side_effect=SystemExit()), self.assertRaises(SystemExit):
+            self.worker.run_one()
+        link = os.link
+
+        def link_then_stop(*args, **kwargs):
+            link(*args, **kwargs)
+            raise OSError("interrupted recovery")
+
+        with patch("dozo.hub.worker.os.link", link_then_stop), self.assertRaises(OSError):
+            self.worker.recover()
+        self.worker.recover()
+        self.source.calls.clear()
+        self.worker.run_one()
+        self.assertEqual(self.state(identity), "ready")
+        self.assertFalse([url for url in self.source.calls if "/resolve/" in url])
+        snapshot = Path(self.store.detail("lab", identity)["import"]["local_path"])
+        self.assertTrue(all(file.stat().st_nlink == 1 for file in snapshot.iterdir()))
+
+    def test_recovery_discards_staged_links_to_an_already_published_retry(self):
+        failed = self._interrupt_last_file()
+        ready = self.submit()
+        self.worker.run_one()
+        snapshot = Path(self.store.detail("lab", ready)["import"]["local_path"])
+        # A previous release could commit a ready snapshot and die before cleaning its links.
+        with self.store.db() as db:
+            resume = self.store.staging(self.store.row(db, "lab", failed))
+        resume.mkdir()
+        for file in snapshot.iterdir():
+            (resume / hashlib.sha256(file.name.encode()).hexdigest()).hardlink_to(file)
+        self.worker.recover()
+        self.assertFalse(resume.exists())
+        self.assertTrue(all(file.stat().st_nlink == 1 for file in snapshot.iterdir()))
+        self.store.limits["workspace_storage_bytes"] = 2 * (len(PAYLOAD) + len(self.source.lfs))
+        second = self.submit(repository="lab/other")
+        self.worker.run_one()
+        self.assertEqual(self.state(second), "ready")
+        self.assertEqual(self.state(ready), "ready")
+
+    def test_retained_files_share_the_workspace_quota_once(self):
+        first = self._interrupt_last_file()
+        second = self._interrupt_last_file()
+        total = len(PAYLOAD) + len(self.source.lfs)
+        self.store.limits["workspace_storage_bytes"] = total + len(PAYLOAD) - 1
+        blocked = self.submit(repository="lab/other")
+        before = len(self.source.calls)
+        self.worker.run_one()
+        self.assertEqual(self.state(blocked), "failed")
+        self.assertIn("workspace storage quota", self.store.detail("lab", blocked)["import"]["error"])
+        self.assertEqual(len(self.source.calls), before + 1)  # Only metadata, no file downloads.
+
+        other = self.store.submit("other", "owner", BUNDLE)["id"]
+        self.worker.run_one()
+        self.assertEqual(self.store.detail("other", other)["import"]["state"], "ready")
+        self.store.limits["workspace_storage_bytes"] += 1
+        allowed = self.submit(repository="lab/other")
+        self.worker.run_one()
+        self.assertEqual(self.state(allowed), "ready")
+        self.store.delete("lab", first)
+        self.assertEqual(len(list((self.store.base / "staging").glob("*/*"))), 1)
+        self.store.delete("lab", second)
+        self.assertEqual(list((self.store.base / "staging").iterdir()), [])
+        self.store.limits["workspace_storage_bytes"] = total * 2
+        fresh = self.submit()
+        self.worker.run_one()
+        self.assertEqual(self.state(fresh), "ready")
+
+    def test_quota_scan_failure_does_not_reveal_storage_paths(self):
+        with patch.object(self.store, "retained_bytes", side_effect=PermissionError(13, "Denied", "/private/path")):
+            identity = self.submit()
+            self.worker.run_one()
+        self.assertEqual(self.state(identity), "failed")
+        error = self.store.detail("lab", identity)["import"]["error"]
+        self.assertNotIn("/private/path", error)
+        self.assertIn("PermissionError", error)
+        self.assertEqual(len(self.source.calls), 1)
+
+    def test_resume_requires_only_missing_bytes_plus_the_disk_reserve(self):
+        self._interrupt_last_file()
+        self.store.limits["workspace_storage_bytes"] = len(PAYLOAD) + len(self.source.lfs)
+        needed = len(self.source.lfs) + self.store.limits["min_free_disk_bytes"]
+        with patch("dozo.hub.worker.shutil.disk_usage") as disk:
+            disk.return_value.free = needed - 1
+            blocked = self.submit()
+            self.worker.run_one()
+            self.assertIn("disk space", self.store.detail("lab", blocked)["import"]["error"])
+            disk.return_value.free = needed
+            resumed = self.submit()
+            self.worker.run_one()
+        self.assertEqual(self.state(resumed), "ready")
+        self.assertEqual(sum(url.endswith("adapter.json") for url in self.source.calls), 1)
+
+    def test_damaged_retained_file_does_not_reduce_the_disk_reserve(self):
+        self._interrupt_last_file()
+        cached, = (self.store.base / "staging").glob("*/*")
+        cached.chmod(0o600)
+        cached.write_bytes(b"?" * len(PAYLOAD))
+        with patch("dozo.hub.worker.shutil.disk_usage") as disk:
+            disk.return_value.free = len(self.source.lfs) + self.store.limits["min_free_disk_bytes"]
+            identity = self.submit()
+            before = len(self.source.calls)
+            self.worker.run_one()
+        self.assertIn("disk space", self.store.detail("lab", identity)["import"]["error"])
+        self.assertFalse(cached.exists())
+        self.assertEqual(len(self.source.calls), before + 1)
+
+    def test_interrupted_import_keeps_finished_files(self):
+        self._interrupt_last_file()
+        retried = self.submit()
+        self.worker.run_one()
+        self.assertEqual(self.state(retried), "ready")
+        self.assertEqual(sum(url.endswith("adapter.json") for url in self.source.calls), 1)
+        self.assertFalse(list((self.store.base / "staging").iterdir()))
+
+    def test_resumed_files_are_verified_again(self):
+        self._interrupt_last_file()
+        cached, = (self.store.base / "staging").glob("*/*")
+        cached.chmod(0o600)
+        cached.write_bytes(b"?" * len(PAYLOAD))
+        retried = self.submit()
+        self.worker.run_one()
+        self.assertEqual(self.state(retried), "ready")
+        self.assertEqual(sum(url.endswith("adapter.json") for url in self.source.calls), 2)
+
+    def test_deleting_failed_import_discards_resume_files(self):
+        self.store.delete("lab", self._interrupt_last_file())
+        self.assertFalse(list((self.store.base / "staging").iterdir()))
+
+    def test_an_unusual_file_name_stops_only_an_import_that_would_take_it(self):
+        """A name DOZO cannot store is skipped with the other unselected files; the refusal names a wanted one."""
+
+        def plan(extra, files=()):
+            """Plan the fixture repository with one more file called ``extra``."""
+            metadata = json.load(self.source.open("/api/", 1))
+            metadata["siblings"].append({**metadata["siblings"][0], "rfilename": extra})
+            record = {**BUNDLE, "commit": None}
+            with patch.object(provider, "open_url", lambda *_: BytesIO(json.dumps(metadata).encode())):
+                return sorted(provider.plan(record, files, self.store.limits)[1])
+
+        for extra in ("logs/12:30.log", ".cache/a:b", "a\\b.py", "../x.json"):
+            with self.subTest(extra=extra):
+                self.assertEqual(plan(extra), ["adapter.json", "weights.safetensors"])
+        for extra in ("logs/12:30.json", "a\\b.json", "/etc/x.json"):
+            with self.subTest(extra=extra):
+                self.assertEqual(plan(extra, ["adapter.json"]), ["adapter.json"])
+                with self.assertRaises(ValueError) as refused:
+                    plan(extra)
+                self.assertIn(repr(extra), str(refused.exception))
+
     def test_cancel_in_flight_and_recover_interrupted_pinned_revision(self):
         """Cancelling mid-download cleans staging; an interrupted download resumes at its recorded commit."""
         identity = self.submit()
@@ -559,6 +851,29 @@ class HubImportHttpTest(unittest.TestCase):
         original = self.completed_import()
         path = "/" + original["id"] + "/file?path=adapter.json"
         self.check_concurrent_import(lambda: self.call(path, token=self.token), lambda: self.auth.sign_out(self.token))
+
+    def test_removing_the_files_of_a_deleted_import_releases_accounts(self):
+        """Other accounts can sign in while a large snapshot is removed. A stop in between loses nothing."""
+        original = self.completed_import()
+        folder = Path(original["local_path"])
+        remove, seen = imports.shutil.rmtree, []
+
+        def slow_removal(path, **options):
+            with self.auth.transaction(write=False) as db:
+                audited = db.execute("SELECT 1 FROM audit WHERE actor='alex' AND action='hub_delete'").fetchone()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                login = pool.submit(self.auth.sign_in, "alex", "test fixture password")
+                seen.append((Path(path).name, bool(audited), folder.exists(), bool(login.result(timeout=5)["token"])))
+            remove(path, **options)
+
+        with patch.object(imports.shutil, "rmtree", slow_removal):
+            status = self.call("/" + original["id"] + "/delete", "POST", token=self.token, data={}, headers=EDITOR_HEADERS)[0]
+        self.assertEqual(status, 200)
+        [(name, *facts)] = seen
+        self.assertTrue(name.startswith("removed-"))
+        self.assertEqual(facts, [True, False, True])
+        self.assertEqual(list(self.store.base.glob("removed-*")), [])
+        self.assertEqual(self.store.list("demo"), [])
 
     def test_pinned_verification_releases_accounts_and_rechecks_editor_before_writing(self):
         """A pinned resubmission whose editor role is withdrawn during verification records and audits nothing."""

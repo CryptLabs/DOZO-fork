@@ -1,14 +1,14 @@
 // The reads Home's widgets share. Home reads each endpoint once, and only the endpoints of the widgets on its layout.
-import { usePoll } from "../data";
+import { isActive, usePoll } from "../data";
 import { site } from "../site";
 import { statePath, type JobsPart, type MachinesPart } from "../compute/computeApi";
 import { versionsPath, type Dataset } from "../research/api";
 import { checkpointPath, type Catalog } from "../research/eval/checkpointData";
-import { route as notificationsPath, type Listing } from "../notifications/api";
+import { route as notificationsPath, useNotificationSummary, type Listing } from "../notifications/api";
 import { isTrainingRecording, type SceneRun } from "../studio/sceneApi";
 import type { Count, LoopInput } from "./loop";
 
-export type Read<T> = { data?: T | null; error?: string; unavailable?: boolean; delayed?: boolean };
+export type Read<T> = { data?: T | null; error?: string; unavailable?: boolean; delayed?: boolean; lastRead?: number | null };
 /** One row of `/api/runs/library?view=history`. */
 export type RunRow = { id: string; name?: string; task?: string; simulator?: string; method?: string; state: string; outcome: string | null; updated_at: number };
 export type RunPage = { operator: boolean; records: RunRow[]; page: number; total: number; counts: { runs: number; trash: number } };
@@ -26,16 +26,22 @@ export function useHomeReads(needs: ReadonlySet<keyof Reads>): Reads {
   const poll = site.ui.library_poll_ms;
   const studio = studioInstalled();
   const url = (key: keyof Reads, path: string, installed = true) => installed && needs.has(key) ? path : null;
+  const interval = Math.max(2000, site.ui.monitor_poll_ms);
+  const jobs = usePoll<JobsPart>(url("jobs", statePath + "?part=jobs"), interval, 0, true, {
+    active: value => value.jobs.some(job => isActive(job.state)),
+  });
+  const busy = jobs.data?.jobs.some(job => isActive(job.state));
+  const catalog = busy ? poll : Math.max(poll, site.ui.catalog_poll_ms);
+  // The shared bell observes new arrivals even while the widget is idle.
+  const {latest} = useNotificationSummary();
   return {
     runs: usePoll<RunPage>(url("runs", "/api/runs/library?view=history&limit=8", studio), poll),
     sceneRuns: usePoll<SceneRuns>(url("sceneRuns", "/api/scenes/runs", studio), poll),
-    versions: usePoll<Versions>(url("versions", versionsPath), poll),
-    checkpoints: usePoll<Catalog>(url("checkpoints", checkpointPath), poll),
-    // The cadence of the Compute page. The machines and the queues are separate reads, so the GPU and
-    // Machines widgets do not wait for every queue to be read.
-    jobs: usePoll<JobsPart>(url("jobs", statePath + "?part=jobs"), Math.max(2000, site.ui.monitor_poll_ms)),
-    machines: usePoll<MachinesPart>(url("machines", statePath + "?part=machines"), Math.max(2000, site.ui.monitor_poll_ms)),
-    notifications: usePoll<Listing>(url("notifications", notificationsPath + "?limit=10"), poll),
+    versions: usePoll<Versions>(url("versions", versionsPath), catalog),
+    checkpoints: usePoll<Catalog>(url("checkpoints", checkpointPath), catalog),
+    jobs,
+    machines: usePoll<MachinesPart>(url("machines", statePath + "?part=machines"), busy ? interval : site.ui.catalog_poll_ms),
+    notifications: usePoll<Listing>(url("notifications", notificationsPath + "?limit=10"), catalog, latest),
   };
 }
 

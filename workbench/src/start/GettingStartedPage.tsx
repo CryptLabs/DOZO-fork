@@ -20,17 +20,17 @@ const badges: Record<ItemState, [string, string, "success" | "warn" | "neutral"]
 // first page's navigation group, so it follows a renamed group (Workcell becomes Monitoring without an Onboard
 // Computer). A card whose pages are all hidden is left out.
 const areas: [group: string, text: string, pages: RouteId[]][] = [
-  ["Simulation", "Launch a simulated task, build a scene with a robot and record demonstrations, then review each run.", ["simulation", "editor", "runs"]],
-  ["Data", "Turn finished runs into versioned datasets with a fixed split, and label or augment them.", ["data"]],
-  ["Training", "Train a policy or a dynamics model, follow its curves and keep its checkpoints.", ["training", "trainingRuns", "foundation"]],
+  ["Simulation", "Build a scene, run a simulation or transfer a policy to a new layout.", ["simulation", "editor", "transfer", "runs"]],
+  ["Data & training", "Prepare datasets, train a model and follow its learning curves.", ["data", "training", "trainingRuns", "foundation"]],
   ["Evaluation", "Benchmark checkpoints, compare them on one suite and find published results.", ["benchmarks", "checkpoints", "compare", "arena"]],
+  ["Research", "Run a study or follow a line of recursive self-improvement.", ["studies", "rsi"]],
   ["Workcell", "Watch the cameras, arm and computers of the physical workcell.", ["spatial", "monitoring", "depth", "hardware"]],
-  ["Loops", "Run several stages as one experiment: world transfer, studies and recursive self-improvement.", ["transfer", "studies", "rsi"]],
-  ["Platform", "The research assistant, integrations, every job of this workspace and the machines that run them.", ["assistant", "integrations", "jobs", "compute"]],
+  ["Platform", "Manage compute resources and integrations or work with the assistant.", ["compute", "integrations", "assistant"]],
 ];
 
 // Common tasks, each with links to the pages that carry it out. Like the areas, a path with no visible page is hidden.
 const paths: [title: string, text: string, pages: RouteId[]][] = [
+  ["Check running work", "Search for a job by name and follow its progress on a machine.", ["jobs"]],
   ["Evaluate a checkpoint", "Choose a checkpoint and a benchmark suite, run it and read the score with its episodes.", ["benchmarks", "checkpoints"]],
   ["Compare models", "Put fine-tuned policies side by side on the same suite, or compare published scores.", ["compare", "arena"]],
   ["Build a dataset", "Select finished runs from one data channel and save a dataset version with its split.", ["data"]],
@@ -87,6 +87,7 @@ export default function GettingStartedPage() {
  *  The workcell item links to the handbook guide; every other item links to the page where the step is done. */
 function SetupChecklist() {
   const items = useSetupItems();
+  if (items.every(item => item.state === "done")) return null;
   return <section aria-labelledby="start-setup">
     <h2 id="start-setup">Finish the basic setup</h2>
     <ol className="setup-list" aria-label="Setup checklist">

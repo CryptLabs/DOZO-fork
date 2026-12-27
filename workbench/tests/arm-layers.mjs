@@ -44,7 +44,7 @@ try {
   let bases = [], armALive = true, armBLive = false, armBSeen = false, world = identity;
   let armASample = sample, armAge = 0.1, delayed = false, cloudStatus = "Unavailable";
   let cameraOnline = false, monitorFailure = true, monitorDenied = false, packets = 0;
-  let publishGeometry = false, partialGeometry;
+  let publishGeometry = false, partialGeometry, refitError = null;
   let cloudStamp = 1, cloudCount = 16, cloudFailure = false, cloudReads = 0;
   await page.route(research + "/api/cloud.ply", route => {
     cloudReads++;
@@ -81,7 +81,7 @@ try {
     return route.fulfill({json:{
       updated_unix_s:Date.now()/1000 - (delayed ? 60 : 0), camera:{online:cameraOnline,frames:++packets}, metrics:null,
       arms:{arm_A:{online:armALive,age_s:armAge,sample:armASample}, arm_B:{online:armBLive,age_s:armBSeen ? 0.1 : null,sample:armBSeen ? sample : null}},
-      scene:partialGeometry ?? (publishGeometry ? {points:cloudCount,cloud_stamp:cloudStamp,registered_arms:bases,cloud_status:cloudStatus,T_world_color_optical:world,
+      scene:partialGeometry ?? (publishGeometry ? {points:cloudCount,cloud_stamp:cloudStamp,registered_arms:bases,cloud_status:cloudStatus,T_world_color_optical:world,refit_error:refitError,
         robot_extrinsics:{arms:Object.fromEntries(bases.map(id=>[id,{status:"calibrated",T_color_optical_urdf_root:identity}]))}} : undefined),
     }});
   });
@@ -379,6 +379,16 @@ try {
   }
   await page.getByText("Requested", {exact:true}).waitFor();
   assert.equal(requests, 1);
+  // The Onboard Computer found no table and closed the request.
+  refitError = {message:"Table plane not found", at:Date.now()/1000};
+  const refitFailed = page.getByText("Refit failed: Table plane not found. Previous fit kept", {exact:true});
+  await refitFailed.waitFor();
+  // The reason is still there after a reload and goes away once a table was fitted.
+  await page.reload();
+  await page.getByTitle("Scene layers and table fit").click();
+  await refitFailed.waitFor();
+  refitError = null;
+  await refitFailed.waitFor({state:"hidden"});
   monitorFailure = true;
   await page.setViewportSize({width:390,height:844});
   await page.goto(research+"/workbench/#spatial");
@@ -437,13 +447,18 @@ try {
   assert.equal(cloudReads, previousReads, "Reopening during an outage reuses the scoped last cloud without another transfer");
   await nav("Run history");
   await canvas.waitFor({state:"detached"});
-  monitorDenied = true;
-  await page.waitForResponse(r => r.url() === research + "/api/monitor" && r.status() === 403);
+  // Run history has no live monitor subscriber. The shared status read must clear
+  // the cached scene on denial, even if the next monitor request only gets a 503.
+  const summary = research + "/api/telemetry?seconds=*";
+  await page.route(summary, route => route.fulfill({status:403, json:{error:"Workspace access revoked"}}));
+  const denied = page.waitForResponse(r => r.url().startsWith(research + "/api/telemetry?seconds=") && r.status() === 403);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await denied;
   await nav("Spatial");
   await marker("Depth camera", "Monitor unavailable", "Position unknown");
   await poseIds("");
   assert.equal(await page.getByText(/Last point cloud/).count(), 0, "Denial outside Spatial discards retained geometry");
-  monitorDenied = false;
+  await page.unroute(summary);
   await page.reload();
   await canvas.waitFor();
   assert.equal(await eye(),adjusted);

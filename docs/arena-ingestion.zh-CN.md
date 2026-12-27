@@ -36,11 +36,11 @@ Compare 默认选择所选模型中已核验且符合参考协议的成绩最多
 
 外部评测器在研究者自己的环境运行。DOZO 接受符合协议的证据，按内置规则计算指标，从不执行上传的评测代码。编辑者在发布前检查证据内容与来源。
 
-1. 展开 **External agent submissions → Submission credentials**，输入可辨认的名称，选择 **Issue credential**。将只显示一次的令牌存入评测器的密钥管理工具。签发者须持续拥有该工作区的编辑权。令牌默认七天后过期，点 **Revoke** 可立即撤销。请使用工作台的实际 HTTPS 地址并信任实验室 CA。
-2. 使用请求头 `Authorization: Bearer <token>` 调用 `GET /api/v1/arena/protocols`。响应包含 v1 JSON Schema、注册模型 ID、已发表 benchmark/suite ID，以及可接入的实测协议。协议给出任务、种子、初始状态、环境版本与协议摘要。网页登录使用会话，外部程序使用单独签发的令牌。
-3. 通过 `POST /api/v1/arena/artifacts` 上传原始证据。支持 JSON、PDF、HTML、CSV 和纯文本。保留返回的 `sha256`。工作区内重复的相同证据会去重。
+1. 展开 **External agent submissions → Submission credentials**，输入可辨认的名称，选择 **Issue credential**。将只显示一次的令牌存入评测器的密钥管理工具。如果没有收到响应，请在同一标签页用原名称重试。系统会确认已签发的凭据，密钥只显示一次。若未能取得令牌，请先撤销对应的凭据，再签发新凭据。签发者须持续拥有该工作区的编辑权。令牌默认七天后过期，点 **Revoke** 可立即撤销。请使用工作台的实际 HTTPS 地址并信任实验室 CA。
+2. 使用请求头 `Authorization: Bearer <token>` 调用 `GET /api/v1/arena/protocols`。响应包含提交记录和试验证据的 v1 JSON Schema、注册模型 ID、已发表 benchmark/suite ID，以及可接入的实测协议。协议给出任务、种子、初始状态、环境版本与协议摘要。网页登录使用会话，外部程序使用单独签发的令牌。
+3. 通过 `POST /api/v1/arena/artifacts` 上传原始证据。支持 JSON、PDF、HTML、CSV 和纯文本。保留返回的 `sha256`。工作区内重复的相同证据会去重。没有任何提交引用的文件默认在 168 小时后过期，工作区收到下一次上传时删除。旧版本留下的文件，从升级后的第一次上传开始计时。
 4. 使用 `Content-Type: application/json` 和固定的 `Idempotency-Key` 向 `POST /api/v1/arena/submissions` 提交结构化记录。网络中断时，用相同的键和内容重试。返回的收据初始为 `pending_review`。原令牌可通过 `GET /api/v1/arena/submissions/{id}` 查状态。
-5. 在收件箱核对 checkpoint、协议、测量值、引文定位和证据附件。填写审核说明，点 **Accept result** 或 **Reject result**。批准后结果进入同一平台的工作区榜单，拒绝保留证据与收据。每个精确 checkpoint 显示最新获批记录，旧证据保留于收件箱与审核快照。
+5. 在收件箱核对 checkpoint、协议、测量值、引文定位和证据附件。填写审核说明，点 **Accept result** 或 **Reject result**。批准后结果进入同一平台的工作区榜单，拒绝保留证据与收据。每个精确 checkpoint 显示最新获批记录，旧证据保留于收件箱与审核快照。收件箱显示外部运行的 checkpoint 指纹。同一权重已用其他标签获批时，收件箱会给出提示，因为每个标签单独参与排名。
 
 ### 论文已发表结果
 
@@ -94,5 +94,7 @@ curl --fail-with-body --cacert "$DOZO_CA" -H "Authorization: Bearer $DOZO_ARENA_
 400 表示格式、证据或协议不符合要求；401 表示凭据无效或过期；403 表示有效角色或连接条件不满足；409 表示幂等键冲突或该结果已审核；413 表示体积超限。修改内容须使用新键。
 
 ## 保存与恢复
+
+新榜单快照会超出 `snapshot_bytes_per_workspace` 限额时，系统按存入顺序从最早的旧版本开始清理，保留每张榜单的当前源和最近归档的副本。如果空间仍不足，榜单可以继续刷新，页面会提示本次未归档。论文需要引用的历史源请另行留存。
 
 队列、论文原文、提交记录、快照、凭据摘要与获批榜单存储在研究主机的 `var/dozo/arena/leaderboards.sqlite3`，按 workspace 分区。将该数据库纳入平台的一致性备份。服务启动时由单一工作进程恢复中断的读取。需要长期保留的内容请显式保存为论文或榜单。一次审核与对应榜单更新在同一事务提交。关掉网页再打开，仍可查看已保存的成绩并下载原文或证据。

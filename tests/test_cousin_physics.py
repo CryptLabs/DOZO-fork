@@ -33,6 +33,54 @@ class CousinPhysicsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same trajectory"):
             fit_sliding(dict(self.observations, trajectories=[self.observations["trajectories"][0], duplicate]), self.settings)
 
+    def test_slide_rejects_duplicates_with_reversed_axis_or_signed_zero(self):
+        fit = self.observations["trajectories"][0]
+        copies = {
+            "reversed axis": dict(position_m=[-x for x in fit["position_m"]]),
+            "negative time origin": dict(time_s=[-0.0, *fit["time_s"][1:]]),
+        }
+        for case, fields in copies.items():
+            duplicate = dict(fit, id="duplicate", split="holdout", **fields)
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, "same trajectory"):
+                fit_sliding(dict(self.observations, trajectories=[fit, duplicate]), self.settings)
+
+    def test_drops_and_pendulum_trials_reject_duplicates_with_signed_zero(self):
+        from dozo.scenes.pendulum_calibration import fit_pendulum
+        from dozo.scenes.physics_calibration import fit_bounce
+        config = json.loads((ROOT / "configs/simulation/worlds.json").read_text())
+        drops = json.loads((SAMPLE / "contact-tracks.json").read_text())["bounce"]
+        swings = json.loads((SAMPLE / "pendulum-tracks.json").read_text())
+        for case, data, fit in (
+            ("drop", drops, lambda data: fit_bounce(data, config["bounce_fit"], ROOT)),
+            ("pendulum", swings, lambda data: fit_pendulum(data, config["pendulum_fit"])),
+        ):
+            first = data["trajectories"][0]
+            duplicate = dict(first, id="duplicate", split="holdout", time_s=[-0.0, *first["time_s"][1:]])
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, "repeated"):
+                fit(dict(data, trajectories=[*data["trajectories"], duplicate]))
+
+    def test_pendulum_rejects_a_copy_with_the_opposite_sensor_axis(self):
+        from dozo.scenes.pendulum_calibration import fit_pendulum
+        settings = json.loads((ROOT / "configs/simulation/worlds.json").read_text())["pendulum_fit"]
+        data = json.loads((SAMPLE / "pendulum-tracks.json").read_text())
+        fits, holdout = data["trajectories"][:-1], data["trajectories"][-1]
+        flipped = {"angle_rad": [-angle for angle in fits[0]["angle_rad"]]}
+        with self.assertRaisesRegex(ValueError, "repeated"):
+            fit_pendulum(dict(data, trajectories=[*fits, dict(fits[0], id="copy", split="holdout", **flipped)]), settings)
+        # An independent trial may use the opposite axis.
+        baseline = fit_pendulum(data, settings)
+        reversed_axis = dict(holdout, angle_rad=[-angle for angle in holdout["angle_rad"]])
+        result = fit_pendulum(dict(data, trajectories=[*fits, reversed_axis]), settings)
+        self.assertEqual(result["accepted"], baseline["accepted"])
+
+    def test_independent_slide_can_use_the_opposite_axis(self):
+        baseline = fit_sliding(self.observations, self.settings)
+        holdout = self.observations["trajectories"][-1]
+        holdout["position_m"] = [-x for x in holdout["position_m"]]
+        reversed_axis = fit_sliding(self.observations, self.settings)
+        self.assertTrue(reversed_axis["accepted"])
+        self.assertAlmostEqual(reversed_axis["holdout_rmse_m"], baseline["holdout_rmse_m"])
+
     def test_real_pendulum_fits_independent_measured_cycles(self):
         from dozo.scenes.pendulum_calibration import fit_pendulum
         data = json.loads((SAMPLE / "pendulum-tracks.json").read_text())

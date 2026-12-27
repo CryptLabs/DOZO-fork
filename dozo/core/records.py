@@ -2,8 +2,26 @@
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from contextlib import contextmanager
 from tempfile import NamedTemporaryFile
+
+
+def relative(value):
+    if (not isinstance(value, str) or not value or len(value) > 1024 or
+            any(ord(c) < 32 or c in '\\:' for c in value) or
+            any(part in ('', '.', '..') for part in value.split('/')) or PurePosixPath(value).is_absolute()):
+        raise ValueError("Expected a relative, package-local path.")
+    return value
+
+
+@contextmanager
+def locked(path):
+    import fcntl
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a') as fp:
+        fcntl.flock(fp, fcntl.LOCK_EX)
+        yield
 
 
 def file_hash(path, algorithm="sha256", prefix=b""):

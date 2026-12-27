@@ -24,7 +24,7 @@ PROJECT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(PROJECT / "web"), str(PROJECT / "tests"), str(PROJECT / "web/tests"), str(PROJECT)]
 import fixture_study_coin_flip as coin
 from dozo.core.research_components import RECEIPT
-from dozo.robot_learning.evaluation import study_registry, study_runs
+from dozo.robot_learning.evaluation import study_records, study_registry, study_runs
 from dozo.robot_learning.rsi import profile
 from preview_server import Handler
 from rsi_api import start_driver, stop_driver
@@ -85,10 +85,10 @@ def settle(server, root):
     """Stop the driver and the dispatcher, cancel every live run and wait for its supervisor to let go."""
     stop_driver(server)
     stop_dispatcher(server)
-    for row in study_runs.runs(root, "local"):
-        if row["state"] in study_runs.ACTIVE or row["state"] == study_runs.WAITING:
+    for row in study_records.runs(root, "local"):
+        if row["state"] in study_records.ACTIVE or row["state"] == study_records.WAITING:
             study_runs.cancel(root, "local", row["id"])
-        worker = study_runs.run_folder(root, row["id"]) / "worker.lock"
+        worker = study_records.run_folder(root, row["id"]) / "worker.lock"
         if worker.is_file():
             with worker.open() as lock:
                 fcntl.flock(lock, fcntl.LOCK_SH)
@@ -155,7 +155,7 @@ def main():
         stack.enter_context(patch.object(sys, "path", [str(recipes), *sys.path]))
         stack.enter_context(patch.object(study_registry, "SOURCE", registry))
         stack.enter_context(patch.object(profile, "SOURCE", rsi_profile))
-        stack.enter_context(patch.dict(os.environ, {study_runs.INTERPRETER_ENV: sys.executable, "PYTHONPATH": path}))
+        stack.enter_context(patch.dict(os.environ, {study_records.INTERPRETER_ENV: sys.executable, "PYTHONPATH": path}))
         on = installation(stack, base, build, "on", rsi=True)
         off = installation(stack, base, build, "off", rsi=False)
         # With the component off, no driver thread runs.

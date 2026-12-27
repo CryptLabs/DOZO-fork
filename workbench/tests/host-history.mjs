@@ -34,6 +34,7 @@ try {
   await history.getByRole("button",{name:"Close"}).click();
   await page.goto(hosts.research+"/workbench/#simulation");
   const rtx=page.locator('[data-chart="rtx-utilization"]');
+  await page.getByRole("button", {name:"Show trends"}).click();
   await rtx.waitFor();
   await page.waitForFunction(() => Number(document.querySelector('[data-chart="rtx-utilization"]')?.dataset.sampleCount)>=4);
   // A hidden tab pauses chart and sidebar archive reads; showing it again resumes from the last cursor (after=).
@@ -108,7 +109,7 @@ try {
       arm_B: stamp(workcellMode === "partial" ? "offline" : "online"),
     };
     if (workcellMode === "expired") devices.arm_B.last_seen -= 15;
-    const samples = [{time:observed, arms:{arm_A:{voltage_v:workcellMode === "usb" ? null : 12.01},
+    const samples = [{time:observed, rates:{capture:workcellMode === "silent" ? 0 : 30}, arms:{arm_A:{voltage_v:workcellMode === "usb" ? null : 12.01},
       arm_B:{voltage_v:workcellMode === "usb" ? 0 : workcellMode === "brownout" ? 5 : 12.02}}}];
     return route.fulfill({json:{now, stale_s:2, interval_s:1, samples, devices}});
   });
@@ -141,6 +142,17 @@ try {
   workcellMode = "expired";
   await armB.getByText("No signal",{exact:true}).waitFor();
   await devices.getByRole("button",{name:"Close hardware status"}).click();
+  workcellMode = "silent";
+  await page.goto(hosts.research + "/workbench/#depth");
+  await page.locator(".depth-page").getByText("Connected · no data", {exact:true}).waitFor();
+  await connections.click();
+  await devices.locator(".device-row").filter({hasText:"Depth camera"}).getByText("Connected · no data").waitFor();
+  assert.ok(await devices.getByRole("button", {name:"Close hardware status"}).evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Escape");
+  await devices.waitFor({state:"hidden"});
+  assert.ok(await connections.evaluate(el => el === document.activeElement));
+  await page.goto(hosts.research + "/workbench/?view=status#hardware");
+  await page.locator(".lab-row").filter({hasText:"Depth camera"}).getByText("Connected · no data").waitFor();
   // Old observations make both summaries Stale, and a reading without device states makes the peripherals Unknown.
   workcellMode = "stale";
   await summary("Onboard Computer", "Stale").waitFor();
@@ -167,11 +179,11 @@ try {
     return route.fulfill({response, json:snapshot});
   });
   await panel.goto(hosts.research + "/workbench/?panel=instruments");
-  await panel.getByRole("tab", {name:"Trends"}).click();
+  await panel.getByRole("button", {name:"Trends"}).click();
   await panel.waitForFunction(() => Number(document.querySelector("[data-chart]")?.dataset.sampleCount) > 0);
   const count = await panel.locator("[data-chart]").getAttribute("data-sample-count");
   assert.ok(newest > 0);
-  await panel.getByRole("tab", {name:"Arms"}).click();
+  await panel.getByRole("button", {name:"Arms"}).click();
   blocked = new Promise(done => { release = done; });
   await panel.evaluate(() => {
     window.resumedCounts = [];
@@ -184,7 +196,7 @@ try {
     }).observe(document.body, {childList:true,subtree:true,attributes:true,attributeFilter:["data-sample-count"],attributeOldValue:true});
   });
   const read = panel.waitForRequest(request => request.url().startsWith(archiveUrl) && !request.url().includes("seconds="));
-  await panel.getByRole("tab", {name:"Trends"}).click();
+  await panel.getByRole("button", {name:"Trends"}).click();
   await read;
   assert.equal(await panel.locator("[data-chart]").getAttribute("data-sample-count"), count);
   assert.ok(!(await panel.evaluate(() => window.resumedCounts)).includes("0"), "Reopening must not paint an empty window");

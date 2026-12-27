@@ -9,7 +9,7 @@
 // Exercise capture import and immutable variants using the actual disposable gateway.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { choose, reportGpu } from "./controls.mjs";
+import { choices, choose, reportGpu } from "./controls.mjs";
 import { signInFixture } from "./gateway-login.mjs";
 
 const { research: origin } = JSON.parse(process.argv[2]);
@@ -105,12 +105,20 @@ try {
   await directory({action:"delete_workspace", id:otherSpace});
   await page.goto(origin + "/workbench/?studio=scene#simulation");
   await openTransfer();
+  // The example is reconstructed by the real service. The result names the verdict of the surface and of the cuboid.
+  await transfer.getByText("Reconstruct from camera observations", { exact: true }).click();
+  await button("Reconstruct simulator example").click();
+  const checks = transfer.getByRole("list", { name: "Withheld view checks" });
+  await checks.waitFor();
+  assert.equal((await checks.innerText()).trim(), "yellow · Visual surface passed · Physics cuboid passed");
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await transfer.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "The beginner entry must fit a narrow screen.");
   // The example layout loads and saves as a scene; its simulated capture creates an experiment whose capture step
   // reports a simulated surface match.
-  await button("Load example layout").click();
+  await page.getByText("Open this page on a wider screen to edit.").waitFor();
+  assert.equal(await button("Load example layout").count(), 0);
   await page.setViewportSize({ width: 1300, height: 860 });
+  await button("Load example layout").click();
   await page.getByText(/Example layout loaded/).waitFor().catch(async error => {
     const detail = await transfer.locator('[role="alert"], .banner, .error').allTextContents();
     throw new Error("Example layout did not load. " + detail.join(" "), {cause:error});
@@ -316,6 +324,56 @@ try {
   // open-jaw control run with its pinned plan and trace, and event endpoints that check the family revision.
   const path = "/api/scenes/worlds/" + family;
   const detail = await (await context.request.get(origin + path)).json();
+  // The matrix report is read while its panel is open: often while a cell runs, rarely once every cell is scored. A read
+  // that fails keeps the rows, says that they are old and stops the cell actions until a read succeeds.
+  {
+    const matrixId = "matrix-" + "e".repeat(64), reads = [];
+    const row = (index, more) => ({ index, world_id: "reference", scene_id: reference, engine: "mujoco", checkpoint_id: "vla-" + "4".repeat(32),
+      checkpoint_digest: "a".repeat(64), reset_seed: index + 1, run_id: null, run_state: "planned", success: null, ...more });
+    let rows = [row(0, { run_id: "scene-run-" + "3".repeat(32), run_state: "running" }), row(1)], outage = true;
+    const matrix = await context.newPage();
+    matrix.on("pageerror", (error) => errors.push(error.message));
+    await matrix.route("**" + path, (r) => r.fulfill({ json: { ...detail, events: [...detail.events,
+      { event: "matrix", receipt: { matrix_id: matrixId, cells: rows } }] } }));
+    await matrix.route("**" + path + "/matrix/" + matrixId, (r) => {
+      reads.push(Date.now());
+      return outage ? r.fulfill({ status: 500, json: { error: "Matrix fixture outage" } }) : r.fulfill({ json: {
+        matrix: { station_budget: false }, rows, planned: 2, attempted: 1, interrupted: 0, scored: 0, successes: 0 } });
+    });
+    await matrix.route((address) => address.pathname === "/api/training/checkpoints", (r) => outage
+      ? r.fulfill({ status: 500, json: { error: "Checkpoint fixture outage" } }) : r.continue());
+    await matrix.goto(page.url());
+    const opener = matrix.getByRole("button", { name: "World transfer", exact: true });
+    await opener.and(matrix.locator(":enabled")).waitFor();
+    await opener.press("Enter");
+    await matrix.getByRole("button", { name: "Evaluation & handover", exact: true }).click();
+    const panel = matrix.locator("details").filter({ hasText: "Paired native evaluations" });
+    await panel.waitFor();
+    await matrix.waitForTimeout(1500);
+    assert.equal(reads.length, 0, "A closed panel reads no report");
+    await panel.locator("summary").click();
+    await panel.getByText("Matrix fixture outage").waitFor();
+    await panel.getByText(/The checkpoint list is unavailable\./).waitFor();
+    outage = false;
+    await panel.getByRole("button", { name: "Retry", exact: true }).first().click();
+    const start = panel.getByRole("button", { name: "Start cell", exact: true });
+    await start.and(matrix.locator(":enabled")).waitFor();
+    await panel.getByText(/The checkpoint list is unavailable\./).waitFor({ state: "detached" });
+    outage = true;
+    await panel.getByText(/Showing the last verified matrix report\. Matrix fixture outage/).waitFor();
+    await panel.getByText(/1 attempted/).waitFor();
+    assert.ok(await start.isDisabled());
+    outage = false;
+    rows = [row(0, { run_id: "scene-run-" + "3".repeat(32), run_state: "completed", success: true }),
+      row(1, { run_id: "scene-run-" + "5".repeat(32), run_state: "completed", success: false })];
+    await panel.getByRole("button", { name: "Retry", exact: true }).click();
+    await panel.getByText(/passed/).waitFor();
+    await matrix.waitForTimeout(500);
+    const settled = reads.length;
+    await matrix.waitForTimeout(3000);
+    assert.equal(reads.length, settled, "Scored cells are not read at the pace of a run");
+    await matrix.close();
+  }
   const base = {
     engine: "isaac",
     task_id: "roarm.grasp-yellow-cube-hold.v1",
@@ -472,6 +530,9 @@ try {
   await button("Add recording").click();
   await choose(transfer.getByRole("combobox", { name: "World split" }), "validation");
   await button("Add recording").click();
+  await transfer.getByRole("button", { name:"Worlds", exact:true }).click();
+  await transfer.getByRole("button", { name:"Training", exact:true }).click();
+  assert.equal(await transfer.getByRole("region", { name:"Multi-world training" }).getByRole("button", {name:"Remove"}).count(), 2);
   await button("Train OpenVLA on selected worlds").click();
   await transfer.getByRole("link", { name: /Open training run/ }).waitFor();
   trainingJobs.push({
@@ -497,6 +558,41 @@ try {
   await button("Evaluation & handover").click();
   await button("Record simulation evaluation").click();
   await transfer.getByText("Evaluation recorded.", { exact: true }).waitFor();
+  // A study that reuses a validated procedure can name a study on the same recording as its control. A study on
+  // another recording or with another test scene, or one that reused a procedure itself, is not offered. The choice
+  // reaches the launch request.
+  const studyPath = "/api/scenes/worlds/studies", studyRequests = [];
+  const studyRecording = { ...runs[0], engine: "mujoco", id: "scene-run-" + "8".repeat(32) };
+  const [carded, plain, elsewhere, reused, tested] = ["7", "8", "9", "6", "5"].map((digit) => "study-" + digit.repeat(64));
+  await page.route("**/api/scenes/runs", (r) => r.fulfill({ json: { runs: [...runs, studyRecording] } }));
+  await page.route("**" + studyPath, (r) => r.fulfill({ json: { jobs: [], studies: [
+    { id: carded, title: "Validated procedure", source_run: runs[1].id },
+    { id: plain, title: "Plain study", source_run: studyRecording.id },
+    { id: elsewhere, title: "Study on another recording", source_run: runs[0].id },
+    { id: reused, title: "Study with a procedure", source_run: studyRecording.id, prior_card: true },
+    { id: tested, title: "Study with a test scene", source_run: studyRecording.id, transfer_scene_id: runs[0].scene_id },
+  ] } }));
+  await page.route("**" + studyPath + "/" + carded, (r) => r.fulfill({ json: {
+    id: carded, trials: [], scores: {}, models: {}, manifest: "a".repeat(64) + ".json", card: { status: "verified" },
+  } }));
+  await page.route("**" + studyPath + "/transfer-inputs", (r) => r.fulfill({ json: { scenes: [], calibrations: [] } }));
+  await page.route("**" + studyPath + "/jobs", (r) => {
+    studyRequests.push(r.request().postDataJSON());
+    return r.fulfill({ status: 202, json: {} });
+  });
+  await transfer.getByText("Policy improvement studies", { exact: true }).click();
+  await transfer.getByText("Run a new policy study", { exact: true }).click();
+  await choose(transfer.getByRole("combobox", { name: "Reference demonstration" }), studyRecording.id);
+  assert.equal(await transfer.getByRole("combobox", { name: "Matched control study" }).count(), 0);
+  await transfer.getByRole("checkbox", { name: /validated procedure/ }).check();
+  const controlStudy = transfer.getByRole("combobox", { name: "Matched control study" });
+  assert.deepEqual((await choices(controlStudy)).map((row) => row.label), ["None. Draw new layouts", "Plain study"]);
+  await choose(controlStudy, plain);
+  await Promise.all([page.waitForResponse("**" + studyPath + "/jobs"), button("Start policy study").click()]);
+  assert.deepEqual(studyRequests, [{ run_id: studyRecording.id, skill_study: carded, control_study: plain }]);
+  await page.unroute("**/api/scenes/runs");
+  await page.route("**/api/scenes/runs", (r) => r.fulfill({ json: { runs } }));
+  await transfer.getByText("Policy improvement studies", { exact: true }).click();
   await choose(transfer.getByRole("combobox", { name: "Physical arm" }), "fixture-arm");
   await transfer.getByText(/Station receiver · Unknown/).waitFor();
   const capabilities = transfer.getByLabel("Commissioning capability report");
@@ -550,6 +646,10 @@ try {
     "The transfer page must fit the mobile viewport.",
   );
   await transfer.getByRole("button", { name: "Back to scene editor", exact: true }).click();
+  await page.route("**/api/scenes/runs?scene_id=*", (r) => {
+    const scene = new URL(r.request().url()).searchParams.get("scene_id");
+    return r.fulfill({ json: { runs: runs.filter(run => run.scene_id === scene) } });
+  });
   // The open-jaw run's grasp score: each threshold beside its measurement, and a keyboard-readable lift plot.
   const outcomePage = new URL(page.url());
   outcomePage.searchParams.set("sceneRun", openJaw.id);
@@ -591,6 +691,7 @@ try {
   await demonstrations.getByText("88.5 mm", { exact: true }).waitFor();
   assert.equal(await demonstrations.getByRole("link", { name: "Open episode measurements (JSON)" }).getAttribute("href"), demo.demonstrations);
   assert.equal(await page.getByRole("button", {name: "Fine-tune OpenVLA", exact: true}).count(), 0);
+  await page.setViewportSize({width: 1300, height:860});
   await button("Open world training").click();
   await transfer.getByRole("region", { name: "Multi-world training" }).waitFor();
   await page.reload();
@@ -626,7 +727,7 @@ try {
     assert.deepEqual(r.request().postDataJSON(), {
       annotation: "cube_top_face_center", expected_revision: detail.revision,
     });
-    return r.fulfill({json: {ok: true, family: child, scene: {id: child.scene_id}}});
+    return r.fulfill({json: {ok: true, family: child, scene: {id: child.scene_id}, superseded_by: "c".repeat(24)}});
   });
   await openTransfer();
   await button("Capture").click();
@@ -635,9 +736,16 @@ try {
   await transfer.getByRole("checkbox", {name: /the center of the cube’s top face/}).check();
   await placeMeasured().click();
   await page.waitForURL(url => url.searchParams.get("worldExperiment") === child.id && url.searchParams.get("world") === "reference");
+  await transfer.getByText("c".repeat(24), {exact: true}).waitFor();
   await button("Capture").click();
   await transfer.getByText("Measured top-face center", {exact: true}).waitFor();
   assert.equal(await placeMeasured().count(), 0);
+  // Once the experiment cannot be opened any more, the notice about its calibration goes with the other results.
+  await page.unroute("**/api/scenes/worlds/" + child.id);
+  await page.route("**/api/scenes/worlds/" + child.id, (r) => r.fulfill({status: 404, json: {error: "Unknown world family."}}));
+  // An open experiment is read again after a write to the scene library.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("dozo:catalog-write", {detail: "/api/scenes/worlds"})));
+  await transfer.getByText("c".repeat(24), {exact: true}).waitFor({state: "hidden"});
   // Reviewed physical episodes: the two chosen human demonstrations reach the fine-tune request as its train and
   // validation sources, each with its episode digest.
   const physicalEpisodes = ["1","2","3"].map((code, i) => ({

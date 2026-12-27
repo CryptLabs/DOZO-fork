@@ -11,10 +11,13 @@ a study phase placed on this machine runs as `python -m <registered recipe modul
 SHA-256 the gateway names, with parent files checked against their pinned digests. Every file the recipe writes
 is uploaded with its digest. Start with --no-jobs to report measurements only.
 Process reports carry a short label (a module or script name), never full command lines or environments.
+Each recipe runs under a small guard process, this same file with --guard, which stops the recipe at its time limit
+or when the agent is gone.
 The gateway imports `sample` and `hardware` to measure its own host.
 """
 import argparse
 import base64
+from contextlib import nullcontext
 import fcntl
 import csv
 import json
@@ -22,6 +25,7 @@ import os
 import platform
 import re
 import hashlib
+import http.client
 import shutil
 import signal
 import socket
@@ -36,14 +40,16 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "0.3.3"
+VERSION = "0.3.5"
 KEY_FILE = Path.home() / ".config/dozo-agent/key.json"
 WORK_DIR = Path.home() / ".cache/dozo-agent"
 MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*")
 RUN_ID = re.compile(r"study-run-[0-9a-f]{32}")
 HARDWARE_S = 600  # Addresses change with DHCP and VPNs, so the hardware is reported again this often.
+SELF = os.path.abspath(__file__)
 CODE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*")
+_cards = threading.Lock()  # One runner takes a card, or the sampler checks the locks, at a time.
 
 
 def _run(args, timeout=3):
@@ -189,11 +195,14 @@ def disk_paths(configured, root):
 
 
 class Sampler:
-    """Measures this machine. CPU use is the difference between two readings, so keep one Sampler."""
+    """Measures this machine. CPU use is the difference between two readings, so keep one Sampler.
 
-    def __init__(self, disks=("/",)):
+    With the agent's work folder it also says which cards a study run holds, before the run allocates memory."""
+
+    def __init__(self, disks=("/",), work=None):
         self.previous = _cpu_times()
         self.disks = disks
+        self.work = work
 
     def sample(self):
         now = _cpu_times()
@@ -211,6 +220,8 @@ class Sampler:
                 gpus.append({"index": _num(r[0], int), "util": _num(r[2], int), "memory_used": (_num(r[3], int) or 0) * 2**20,
                              "memory_total": (_num(r[4], int) or 0) * 2**20, "temperature": _num(r[5]), "power": _num(r[6]),
                              "power_limit": _num(r[7])})
+                if self.work is not None:
+                    gpus[-1]["held"] = _card_held(self.work, r[1])
             for r in _smi("--query-compute-apps=gpu_uuid,pid,used_memory,process_name") or []:
                 pid = _num(r[1], int)
                 if pid is None:
@@ -290,12 +301,48 @@ def _code(server, key, ca, work, code, folder):
     return folder
 
 
-def _free_gpu():
-    """The GPU with the most free memory, as CUDA_VISIBLE_DEVICES expects it."""
-    rows = _smi("--query-gpu=index,memory.used,memory.total")
-    if rows:
-        return str(max(rows, key=lambda r: (_num(r[2], int) or 0) - (_num(r[1], int) or 0))[0])
-    return "0" if Path("/etc/nv_tegra_release").exists() else None
+def _lock_card(path):
+    """The locked file of one card, or None while a run holds it. The caller holds _cards."""
+    lock = path.open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except BlockingIOError:
+        lock.close()
+        return None
+
+
+def _card_held(work, card):
+    path = work / "gpus" / f"{card}.lock"
+    with _cards:
+        if not path.exists():
+            return False
+        lock = _lock_card(path)
+        if lock:
+            lock.close()
+        return lock is None
+
+
+def _take_card(work, need_gb=None):
+    """Reserve the card with the most free memory that no study run holds.
+
+    Returns the value for CUDA_VISIBLE_DEVICES and the lock file, or None while no card is free for a study that
+    needs `need_gb`. The recipe inherits the lock, so the card stays reserved until its last process ends."""
+    if Path("/etc/nv_tegra_release").exists():
+        return "0", None  # A Jetson has one GPU, which it shares with other work.
+    rows = _smi("--query-gpu=uuid,memory.used,memory.total")
+    if not rows:
+        raise ValueError("This study needs a GPU and none is visible.")
+    free = sorted(((_num(r[2], int) or 0) - (_num(r[1], int) or 0), r[0]) for r in rows)
+    (work / "gpus").mkdir(parents=True, exist_ok=True)
+    with _cards:
+        for mib, card in reversed(free):
+            if mib < (need_gb or 0) * 1024:
+                break
+            lock = _lock_card(work / "gpus" / f"{card}.lock")
+            if lock:
+                return card, lock
+    return None
 
 
 def _digest_file(stream):
@@ -448,6 +495,130 @@ def _admission_space(work, limit):
     return held < limit and shutil.disk_usage(work).free >= min(limit, 1 << 30)
 
 
+class OutOfTime(ValueError):
+    """The time limit of a run passed before its recipe started."""
+
+
+def _stop_group(child):
+    """End the recipe's process group and wait until it is gone.
+
+    SIGTERM, up to 10 s for the leader to exit, then SIGKILL for what is left. The leader may have ended before.
+    Its helpers can outlive it and would go on using a card that the next run takes."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(child.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass  # Nothing is left in the group. macOS reports a group of exited processes as a permission error.
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(child.pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        time.sleep(0.05)
+
+
+def _process_info(pid):
+    """Linux start time in clock ticks since boot, parent and process group. No PID-only fallback."""
+    if not sys.platform.startswith("linux") or type(pid) is not int or pid <= 1:
+        return None
+    try:
+        # The comm field in /proc/PID/stat may itself contain spaces and parentheses.
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if fields[0] not in ("Z", "X"):
+            return int(fields[19]), int(fields[1]), int(fields[2])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _orphaned_recipe(record):
+    """Verify the original group leader is still running after losing its guard and agent."""
+    pid = record.get("pid")
+    if ("exit_code" in record or type(pid) is not int or pid <= 1 or type(record.get("start_ticks")) is not int
+            or type(record.get("agent_pid")) is not int or type(record.get("guard_pid")) is not int):
+        return False
+    if _process_info(record["agent_pid"]) or _process_info(record["guard_pid"]):
+        return False
+    live = _process_info(pid)
+    return bool(live and live[0] == record["start_ticks"] and live[1] != record["guard_pid"] and live[2] == pid)
+
+
+def guard(agent, stop_at, base, locks, command):
+    """Run one recipe and record how it ended in exit.json, also when the agent that asked for it is gone.
+
+    The recipe has its own process group. The guard stops the group when the recipe ends, at `stop_at` on the
+    monotonic clock of this machine, on SIGTERM and when its parent is no longer the process `agent`. A restarted
+    agent reads the record once the inherited locks are free."""
+    asked, stopped, own = [], None, os.getpid()
+    signal.signal(signal.SIGTERM, lambda *_: asked.append(True))
+    if os.getppid() != agent:
+        return
+    if time.monotonic() >= stop_at:
+        _save_state(base / "exit.json", {"exit_code": None, "stopped": "timeout"})
+        return
+
+    def name_recipe():
+        """Record the PID in the recipe's own process, before its program starts, and start only under a living guard.
+
+        The agent stops the recipe by this record when the guard is killed."""
+        record = {"pid": os.getpid()}
+        info = _process_info(record["pid"])
+        if info:
+            record.update(start_ticks=info[0], guard_pid=own, agent_pid=agent)
+        _save_state(base / "exit.json", record)
+        if os.getppid() != own:
+            os._exit(1)
+
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=locks, preexec_fn=name_recipe)
+    try:
+        while child.poll() is None and stopped is None:
+            if asked or os.getppid() != agent:
+                stopped = "agent"
+            elif time.monotonic() >= stop_at:
+                stopped = "timeout"
+            else:
+                time.sleep(0.1)
+    finally:
+        _stop_group(child)
+    if child.returncode and stopped is None and (asked or os.getppid() != agent):
+        stopped = "agent"  # A service manager signals the agent, the guard and the recipe together.
+    _save_state(base / "exit.json", {"exit_code": child.returncode, "stopped": stopped})
+
+
+def _exit_record(base):
+    try:
+        record = json.loads((base / "exit.json").read_bytes())
+        return record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _outcome(record):
+    """The exit code and stop reason a guard recorded."""
+    if "exit_code" not in record:
+        raise ValueError("Agent stopped before recording the recipe exit status.")
+    if record["stopped"] == "agent":
+        raise ValueError("The compute agent stopped during the run, so the recipe was stopped too.")
+    return record["exit_code"], record["stopped"]
+
+
+def _refusal(error):
+    """Retain just the gateway's short diagnostic, never a proxy page or the submitted body."""
+    message = f"Gateway returned HTTP {error.code}."
+    try:
+        detail = json.loads(error.read(4096)).get("error")
+        if isinstance(detail, str) and detail.strip():
+            message += " " + detail.strip()
+    except (OSError, ValueError, AttributeError, RecursionError, http.client.HTTPException):
+        pass
+    return message[:300]
+
+
 class Runner(threading.Thread):
     """Runs one study phase placed on this machine and reports it until the gateway has closed it."""
 
@@ -460,16 +631,48 @@ class Runner(threading.Thread):
     def _call(self, action, body):
         return _post(self.server, f"/api/compute/agent/jobs/{self.id}/{action}", body, self.key, self.ca)
 
+    def _recover_recipe(self, lock, owner):
+        """A killed guard and agent can leave their recipe holding worker.lock indefinitely."""
+        record = _exit_record(self.base)
+        if "exit_code" in record or "pid" not in record or not self.journal.is_file():
+            return False
+        state = json.loads(self.journal.read_bytes())
+        if (state.get("server") != self.server or state.get("owner") != owner or state.get("phase") != "executing"
+                or state.get("blocked") or state.get("refusal")):
+            return False
+        time.sleep(5)  # Allow the original guard to stop its recipe and record the outcome first.
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            pass
+        if _exit_record(self.base) != record or not _orphaned_recipe(record):
+            print(f"{self.id}: cannot verify an abandoned recipe group; left it running.", file=sys.stderr)
+            return False
+        try:
+            os.killpg(record["pid"], signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                time.sleep(.05)
+        return False
+
     def run(self):
         self.base.mkdir(parents=True, exist_ok=True)
         self.journal = self.base / "delivery.json"
         try:
+            owner = hashlib.sha256(self.key.encode()).hexdigest()
             with (self.base / "worker.lock").open("a") as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    return
-                owner = hashlib.sha256(self.key.encode()).hexdigest()
+                    if not self._recover_recipe(lock, owner):
+                        return
                 if self.journal.exists():
                     state = json.loads(self.journal.read_bytes())
                     if state["server"] != self.server or state["owner"] != owner or state.get("blocked"):
@@ -478,24 +681,25 @@ class Runner(threading.Thread):
                     state = {"run_id": self.id, "server": self.server, "owner": owner,
                              "claim": uuid.uuid4().hex, "phase": "claim", "log_offset": 0}
                     _save_state(self.journal, state)
-                if state["phase"] == "executing":
-                    # The previous supervisor never recorded an exit status. Preserve any output;
-                    # the lock was inherited by the recipe and becomes available only after it exits.
-                    self._queue_delivery(state, None, None, "Agent stopped before recording the recipe exit status.")
-                if state["phase"] == "claim":
-                    spec = self._call("start", {"claim": state["claim"]})
-                    if spec.get("delivery") != "outbox-v1":
-                        raise ValueError("Update the gateway to receive durable study results.")
-                    state["log_limit"] = spec["max_log_bytes"]
-                    if "log_tail_reserve" in spec:
-                        state["log_tail_reserve"] = spec["log_tail_reserve"]
+                if not state.get("refusal"):
+                    # A refused claim may belong to a different agent. Never finish it.
+                    spec = self._call("start", {"claim": state["claim"], "gpu_timing": True}) if state["phase"] == "claim" else None
                     try:
-                        rc, stopped = self._execute(spec, state, lock)
-                    except (FileNotFoundError, PermissionError, ValueError, subprocess.SubprocessError) as error:
-                        self._queue_delivery(state, None, None, str(error)[:300])
-                    else:
-                        self._queue_delivery(state, rc, stopped, None)
-                self.result = self._deliver(state)
+                        self._resume(state, lock, spec)
+                    except urllib.error.HTTPError as error:
+                        if error.code not in (400, 409):
+                            raise
+                        with error:
+                            state["refusal"] = _refusal(error)
+                        _save_state(self.journal, state)
+                if state.get("refusal"):
+                    # A lost reply retries only this idempotent notice. Keep every local artifact.
+                    ack = self._call("finish", {"problem": state["refusal"]})
+                    if ack.get("state") not in ("failed", "completed", "cancelled"):
+                        raise ValueError("Gateway did not acknowledge the failure notice.")
+                    state["blocked"] = state["refusal"]
+                    _save_state(self.journal, state)
+                    return
                 if self.result is not None and not state.get("blocked"):
                     # Atomic rename makes even a half-removed directory discoverable after a crash.
                     delivered = self.base.with_name(".delivered-" + self.id)
@@ -508,6 +712,30 @@ class Runner(threading.Thread):
             print(f"{self.id}: gateway returned HTTP {error.code}; local files retained.", file=sys.stderr)
         except (OSError, ValueError, KeyError) as error:
             print(f"{self.id}: {error}; local files retained.", file=sys.stderr)
+
+    def _resume(self, state, lock, spec):
+        if state["phase"] == "executing":
+            # The previous agent is gone. The guard and the recipe inherited the lock, so both have
+            # ended. Preserve any output, with the exit status the guard recorded.
+            try:
+                rc, stopped = _outcome(_exit_record(self.base))
+            except ValueError as error:
+                self._queue_delivery(state, None, None, str(error))
+            else:
+                self._queue_delivery(state, rc, stopped, None)
+        if spec is not None:
+            if spec.get("delivery") != "outbox-v1":
+                raise ValueError("Update the gateway to receive durable study results.")
+            state["log_limit"] = spec["max_log_bytes"]
+            if "log_tail_reserve" in spec:
+                state["log_tail_reserve"] = spec["log_tail_reserve"]
+            try:
+                rc, stopped = self._execute(spec, state, lock)
+            except (FileNotFoundError, PermissionError, ValueError, subprocess.SubprocessError) as error:
+                self._queue_delivery(state, None, "timeout" if isinstance(error, OutOfTime) else None, str(error)[:300])
+            else:
+                self._queue_delivery(state, rc, stopped, None)
+        self.result = self._deliver(state)
 
     def _execute(self, spec, state, lock):
         # The gateway sends the remaining budget, not its wall-clock deadline: machine clocks may disagree.
@@ -535,9 +763,57 @@ class Runner(threading.Thread):
             parents[phase] = str(folder)
         (out / "request.json").write_text(json.dumps({"study_id": spec["study_id"], "phase": spec["phase"], "params": spec["params"],
                                                       "parents": parents, "seed_note": spec["seed_note"]}))
-        gpu = _free_gpu() if spec["needs_gpu"] else ""
-        if gpu is None:
-            raise ValueError("This study needs a GPU and none is visible.")
+        taken = self._wait_for_card(spec, state, stop_at) if spec["needs_gpu"] else ("", None)
+        if taken is None:
+            return None, "cancelled"
+        gpu, card = taken
+        acquired = time.monotonic()
+        try:
+            with card or nullcontext():
+                if acquired >= stop_at:
+                    raise OutOfTime("The time limit of this run passed before its recipe started.")
+                if spec.get("gpu_timing"):
+                    # The gateway knows the deadline. Report remaining seconds to avoid clock skew.
+                    state["gpu_lease"] = {"remaining_s": stop_at - acquired}
+                return self._run_recipe(spec, state, code, gpu, [f.fileno() for f in (lock, card) if f], stop_at)
+        finally:
+            if "gpu_lease" in state:
+                state["gpu_lease"] = {**state["gpu_lease"], "held_s": time.monotonic() - acquired}
+                _save_state(self.journal, state)
+
+    def _wait_for_card(self, spec, state, stop_at):
+        """Take a card, or wait until one is free. Returns None when the gateway cancels the run meanwhile."""
+        need, progress = spec.get("gpu_memory_gb"), self.base / "out/progress.json"
+        taken = _take_card(self.work, need)
+        if taken is None:
+            progress.write_text(json.dumps({"stage": "Waiting for a free GPU", "done": 0, "total": 1}))
+            while taken is None:
+                reply = self._poll(state)
+                if reply.get("stop") and reply.get("reason") == "cancelled":
+                    return None
+                if reply.get("stop") or time.monotonic() >= stop_at:
+                    raise OutOfTime("No GPU became free before the time limit of this run.")
+                time.sleep(self.interval)
+                try:
+                    taken = _take_card(self.work, need)
+                except ValueError:
+                    continue  # nvidia-smi listed the cards before and may fail for a moment.
+            progress.write_text("{}")  # Clears the stage on the page until the recipe reports its own.
+        return taken
+
+    def _poll(self, state):
+        """Report, and read whether the run must stop. A lost connection is no reason to stop."""
+        try:
+            return self._report(state)
+        except urllib.error.HTTPError as error:
+            if error.code in (400, 401, 403, 404, 409):
+                raise
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def _run_recipe(self, spec, state, code, gpu, locks, stop_at):
+        out = self.base / "out"
         env = {**os.environ, "PYTHONPATH": str(code), "PYTHONUNBUFFERED": "1", "CUDA_VISIBLE_DEVICES": gpu}
         log, stopped = self.base / "log.txt", None
         state["phase"] = "executing"
@@ -545,28 +821,38 @@ class Runner(threading.Thread):
         with os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "wb") as stream:
             # The lock follows stdout and stderr into helpers, even across an agent restart.
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            child = subprocess.Popen([self.python, "-m", spec["module"], "--phase", spec["phase"], "--out", str(out),
-                                      "--request", str(out / "request.json")], cwd=code, env=env, stdin=subprocess.DEVNULL,
-                                     stdout=stream, stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(lock.fileno(),))
+            recipe = [self.python, "-m", spec["module"], "--phase", spec["phase"], "--out", str(out), "--request", str(out / "request.json")]
+            process = subprocess.Popen([sys.executable, "-I", SELF, "--guard", str(os.getpid()), str(stop_at),
+                                        str(self.base), ",".join(map(str, locks)), *recipe], cwd=code, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=stream, stderr=subprocess.STDOUT, start_new_session=True, pass_fds=locks)
             try:
-                while child.poll() is None:
-                    try:
-                        reply = self._report(state)
-                    except urllib.error.HTTPError as error:
-                        if error.code in (400, 401, 403, 404, 409):
-                            raise
-                        reply = {}
-                    except (OSError, ValueError):
-                        reply = {}
-                    if reply.get("stop") or time.monotonic() >= stop_at:
+                while process.poll() is None:
+                    reply = self._poll(state)
+                    if reply.get("stop"):
                         stopped = "cancelled" if reply.get("reason") == "cancelled" else "timeout"
-                        self._stop_child(child)
+                        self._stop_guard(process)
                     else:
                         time.sleep(self.interval)
             finally:
-                if child.poll() is None:
-                    self._stop_child(child)
-        return child.returncode, stopped
+                self._stop_guard(process)
+        record = _exit_record(self.base)
+        return (record.get("exit_code"), stopped) if stopped else _outcome(record)
+
+    def _stop_guard(self, process):
+        """End the guard, which stops its recipe first. A guard that was killed leaves the recipe to the agent."""
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=25)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        record = _exit_record(self.base)
+        if "exit_code" not in record and "pid" in record:
+            try:
+                os.killpg(record["pid"], signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
 
     def _log_path(self, state):
         return self.base / ("delivery.log" if "log_snapshot_bytes" in state else "log.txt")
@@ -579,9 +865,19 @@ class Runner(threading.Thread):
             with log.open("rb") as stream:
                 block = _log_block(stream, state, offset, state.get("log_snapshot_bytes", state.get("log_bytes")))
         body = {"log_offset": offset, "log_b64": base64.b64encode(block).decode("ascii")}
+        if "gpu_lease" in state:
+            body["gpu_lease"] = state["gpu_lease"]
         try:
-            body["progress"] = json.loads((self.base / "out/progress.json").read_text())
-        except (OSError, ValueError):
+            # Match the gateway's read_progress contract. Recipe-specific metrics can be large or non-finite.
+            progress = json.loads((self.base / "out/progress.json").read_bytes())
+            if isinstance(progress, dict):
+                stage, done, total = (progress.get(k) for k in ("stage", "done", "total"))
+                if (isinstance(stage, str) and len(stage) <= 200 and type(done) is int
+                        and type(total) is int and 0 <= done <= total):
+                    body["progress"] = {"stage": stage, "done": done, "total": total}
+                else:
+                    body["progress"] = {}  # Clear the waiting-for-GPU stage.
+        except (OSError, ValueError, RecursionError):
             pass
         reply = self._call("report", body)
         if reply.get("log_offset") != offset + len(block):
@@ -676,22 +972,10 @@ class Runner(threading.Thread):
             print(f"{self.id}: {state['blocked']}", file=sys.stderr)
         return ack
 
-    @staticmethod
-    def _stop_child(child):
-        for sig, wait in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
-            try:
-                os.killpg(child.pid, sig)
-                child.wait(timeout=wait)
-                return
-            except ProcessLookupError:
-                return
-            except subprocess.TimeoutExpired:
-                continue
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Report this machine to a DOZO research gateway.")
-    parser.add_argument("--server", required=True, help="Gateway origin, e.g. https://lab.example or http://127.0.0.1:9101 through a tunnel")
+    parser.add_argument("--server", required=True, help="Gateway origin, e.g. https://lab.example or https://127.0.0.1:9101 through a tunnel")
     parser.add_argument("--join", help="One-time join code from Compute → Add a machine")
     parser.add_argument("--key-file", type=Path, default=KEY_FILE)
     parser.add_argument("--ca", help="CA certificate for a gateway with a lab certificate")
@@ -719,7 +1003,9 @@ def main(argv=None):
         saved = json.loads(args.key_file.read_text())
     except (OSError, ValueError):
         sys.exit("No saved key. Run once with --join <code> from Compute → Add a machine.")
-    sampler, interval, hardware_at, runners = Sampler(tuple(args.disk or ["/"])), 2.0, 0.0, {}
+    # Runs on a Jetson share its GPU, so there are no held cards to report.
+    held_cards = None if Path("/etc/nv_tegra_release").exists() else args.work
+    sampler, interval, hardware_at, runners = Sampler(tuple(args.disk or ["/"]), held_cards), 2.0, 0.0, {}
     while True:
         body = {"sample": sampler.sample()}
         if time.time() - hardware_at >= HARDWARE_S:
@@ -733,7 +1019,10 @@ def main(argv=None):
                 args.work.mkdir(parents=True, exist_ok=True)
                 runners = {identity: runner for identity, runner in runners.items() if runner.is_alive()}
                 assignments.extend(_pending(args.work, args.server, saved["key"]))
-                if _admission_space(args.work, args.outbox_bytes):
+                recovering = any(_orphaned_recipe(_exit_record(args.work / "runs" / run)) for run in assignments)
+                if recovering:
+                    print("Recovering an abandoned recipe before accepting new assignments.", file=sys.stderr)
+                elif _admission_space(args.work, args.outbox_bytes):
                     assignments.extend(reply.get("jobs", []))
                 elif reply.get("jobs"):
                     print("Local result storage is full; pausing new assignments until delivery or cleanup.", file=sys.stderr)
@@ -753,4 +1042,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--guard"]:
+        guard(int(sys.argv[2]), float(sys.argv[3]), Path(sys.argv[4]), tuple(map(int, sys.argv[5].split(","))), sys.argv[6:])
+    else:
+        main()

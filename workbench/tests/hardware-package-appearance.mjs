@@ -1,5 +1,6 @@
 // Compare actual browser rendering using the same geometry and texture at two opacities.
 import assert from "node:assert/strict";
+import { modelPixels } from "./model-pixels.mjs";
 import { zipSync, strToU8 } from "three/addons/libs/fflate.module.js";
 
 export async function verifyHardwarePackageAppearance(page, context, origin) {
@@ -23,10 +24,8 @@ export async function verifyHardwarePackageAppearance(page, context, origin) {
     const canvas = page.locator(".hwv-canvas canvas");
     await canvas.waitFor();
     await page.waitForFunction(() => !document.querySelector(".hwv-status"));
-    await settle();
     return canvas;
   }
-  const settle = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8//8/AwMDEwMDAwMDAwAkBgMB/DXemwAAAABJRU5ErkJggg==", "base64");
   const colors = new Map();
   for (const [id, alpha] of [["lens-clear", 0.2], ["lens-opaque", 1]]) {
@@ -37,12 +36,11 @@ export async function verifyHardwarePackageAppearance(page, context, origin) {
     const image = page.waitForResponse(response => response.url().includes(model.id + "/files/maps/lens.png") && response.ok());
     const canvas = await open(id);
     await image;
-    colors.set(id, await canvas.screenshot());
+    colors.set(id, await modelPixels(canvas));
     await page.getByRole("button", {name:"Link frames", exact:true}).click();
-    await settle();
+    assert.ok(!(await modelPixels(canvas)).equals(colors.get(id)), "Link frames changes the rendered model");
     await page.getByRole("button", {name:"Shaded", exact:true}).click();
-    await settle();
-    assert.ok((await canvas.screenshot()).equals(colors.get(id)), "Shaded restores the publisher's opacity");
+    assert.ok((await modelPixels(canvas)).equals(colors.get(id)), "Shaded restores the publisher's opacity");
   }
   assert.ok(!colors.get("lens-clear").equals(colors.get("lens-opaque")), "Transparent and opaque packages render differently");
 

@@ -3,6 +3,8 @@
 // versioned per workspace under `/api/scenes/templates` (web/scene_api.py): the list maps each name to its latest
 // revision, and `/api/scenes/templates/<revision>` reads one. Simulation.tsx renders `WorkspaceTemplates` above
 // the example form and `SaveExample` below it, and launches examples through `launchExample`.
+import { writeJson } from "../write";
+import { editorCan } from "../ui/copy";
 import { useLayoutEffect, useRef, useState } from "react";
 import { navigateInApp } from "../appNavigation";
 import { usePoll } from "../data";
@@ -29,12 +31,10 @@ type ExampleDraft = {name:string; revision:string};
  *   timeout error after `site.ui.action_timeout_ms`.
  */
 export async function launchExample(catalog: string, body: object) {
-  const response = await fetch("/api/launch", {method:"POST", headers:{"Content-Type":"application/json",
-    "X-Workcell-Action":"launch","X-Dozo-Sim-Config":catalog}, body:JSON.stringify(body),
-    signal:AbortSignal.timeout(site.ui.action_timeout_ms)});
-  const job = await response.json();
-  if (!response.ok) throw Error(job.error || "Launch failed");
-  return job as {id:string};
+  return writeJson<{id:string}>("/api/launch", {
+    action:"launch", headers:{"X-Dozo-Sim-Config":catalog}, body,
+    timeoutMessage:"The server did not answer. Check Run history before starting again.",
+  });
 }
 
 /**
@@ -98,7 +98,7 @@ export function WorkspaceTemplates({operator, catalogRevision, refresh, editExam
       // Cancel abandoned preparation. An already submitted run still needs its acknowledgement.
       const settings = await sceneRequest<Catalog>(sceneApi + "/catalog", undefined, undefined, ctrl.signal);
       if (!current()) return;
-      if (!settings.operator) throw Error("A workspace editor or administrator can start this task.");
+      if (!settings.operator) throw Error(editorCan("start this task"));
       const job = await sceneRequest<SceneRun>(sceneApi + "/runs", settings.revision, {template_revision: revision});
       if (!current()) return;
       // Guard against a template revision that resolved to another scene than the one shown.
@@ -112,7 +112,7 @@ export function WorkspaceTemplates({operator, catalogRevision, refresh, editExam
     }
   }
   return <section aria-label="Workspace tasks">
-    <h2 className="h2">Workspace tasks</h2>
+    <h2 className="h2">Start a run</h2>
     <a className="btn" href={studioHref()}>Compose a task in the scene editor</a>
     {!catalog.data && <PanelPending label="Loading saved tasks…" error={catalog.error} retry={() => retry(n => n + 1)} />}
     {(!catalog.data || rows.length > 0) && <label className="field"><span>Saved task template</span>

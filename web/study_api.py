@@ -10,7 +10,7 @@ GET  /api/studies/sweeps[?study=]               sweeps with their runs
 GET  /api/studies/sweeps/<sweep>
 POST /api/studies/runs                          start or queue a phase
 POST /api/studies/runs/<run>/cancel             (no body)
-POST /api/studies/runs/<run>/notes              {"note", "tags", optional "base_revision"}
+POST /api/studies/runs/<run>/notes              {"note", "tags", "base_revision"}
      A run RSI owns is read here but cancelled through its line: 400 for cancel and notes.
 POST /api/studies/sweeps                        admit a sweep
 POST /api/studies/sweeps/<sweep>/<action>       pause · resume · cancel · stop (no body)
@@ -27,14 +27,14 @@ import time
 from urllib.parse import parse_qs, urlsplit
 import zipfile
 
-import access_gateway
+import session
 from access_capabilities import effective_access
-from research_api import read_body
-from workbench_http import send_file
-from workspace_scope import ownership_write
+from json_request import request_body
+from workbench_http import send_file, SYSTEM_FAILURES, fault_reply
+from session import ownership_write
 from dozo.core.research_config import ConfigChanged, research_config
 from dozo.data.integrity import IntegrityError, verified_copy
-from dozo.robot_learning.evaluation import study_registry, study_runs
+from dozo.robot_learning.evaluation import study_records, study_registry
 
 BASE = "/api/studies"
 RUN = re.compile(re.escape(BASE) + r"/runs/(study-run-[0-9a-f]{32})(?:/(cancel|notes)|/files/(.+)|/(archive\.zip))?\Z")
@@ -50,7 +50,7 @@ def _session(handler):
         return scope.workspace, scope.user, scope.editor
     # A loopback browser fixture has no accounts. Its records live in one local workspace.
     if getattr(handler.server, "allow_unauthenticated_fixture", False) and getattr(handler.server, "accounts", None) is None:
-        return "local", "operator", access_gateway.research_can_edit(handler)
+        return "local", "operator", session.research_can_edit(handler)
     return None
 
 
@@ -59,7 +59,7 @@ def authorize_download(handler):
     scope = getattr(handler, "resource_scope", None)
     if scope is None:
         return _session(handler) is not None  # Only the local browser fixture has no accounts.
-    current = access_gateway.principal(handler)
+    current = session.principal(handler)
     if (current and current["user"] == scope.user and current.get("workspace") == scope.workspace
             and effective_access(current)["workspace_view"]):
         return True
@@ -78,12 +78,13 @@ def _placer(server):
 
 def start_dispatcher(server):
     """The research gateway owns one dispatcher across listener rebinds."""
+    from dozo.robot_learning.evaluation import study_runs
     from site_config import site
     with _lock:
         if getattr(server, "study_dispatcher", None):
             return
         root = server.launch_root
-        live = study_runs.directory(root).parent / "live-runs-v1"
+        live = study_records.directory(root).parent / "live-runs-v1"
         placer = _placer(server)
         stop = server.study_dispatch_stop = threading.Event()
         wake = server.study_dispatch_wake = threading.Event()
@@ -134,19 +135,16 @@ def _queue_reply(handler, status, value):
 
 def _machines(handler, workspace, studies):
     """Registered machines a run of this workspace could go to, with each study's availability on each machine."""
-    try:
-        import compute_api
-        snapshot = compute_api.placement_snapshot(handler.server)
-        machines = compute_api.placement_candidates(snapshot, workspace, False)
-        groups = {(False, None): {m["id"]: m for m in machines}}
-        per_study = {}
-        for study in studies:
-            requirement = (study["needs_gpu"], study.get("gpu_memory_gb"))
-            if requirement not in groups:
-                groups[requirement] = {m["id"]: m for m in compute_api.placement_candidates(snapshot, workspace, *requirement)}
-            per_study[study["id"]] = groups[requirement]
-    except Exception:  # Compute is optional: without it every run stays on this host.
-        return []
+    import compute_api
+    snapshot = compute_api.placement_snapshot(handler.server)
+    machines = compute_api.placement_candidates(snapshot, workspace, False)
+    groups = {(False, None): {m["id"]: m for m in machines}}
+    per_study = {}
+    for study in studies:
+        requirement = (study["needs_gpu"], study.get("gpu_memory_gb"))
+        if requirement not in groups:
+            groups[requirement] = {m["id"]: m for m in compute_api.placement_candidates(snapshot, workspace, *requirement)}
+        per_study[study["id"]] = groups[requirement]
     return [{**{k: m[k] for k in ("id", "name", "kind", "gpus", "active", "max_jobs", "load", "availability", "gpu_memory")},
              "studies": {sid: {k: rows[m["id"]][k] for k in ("available", "auto", "reason")} for sid, rows in per_study.items()}}
             for m in machines]
@@ -163,7 +161,7 @@ def _registry(root, workspace):
 
 def _unowned(root, workspace, identity, refusal):
     """Refuse a write on a run RSI owns; reads stay open to the workspace."""
-    _, job = study_runs.get(root, workspace, identity)  # KeyError for another workspace's run
+    _, job = study_records.get(root, workspace, identity)  # KeyError for another workspace's run
     if (job.get("owner") or {}).get("kind") == "rsi":
         raise ValueError(refusal)
 
@@ -187,7 +185,8 @@ def _archive(handler, folder, job):
         return send_file(handler, Path(f"{job['id']}.zip"), mime="application/zip", verified_stream=os.fdopen(os.dup(out.fileno()), "rb"))
 
 
-def serve_studies(handler, path, writing=False):
+def serve_studies(handler, path, actor=None):
+    writing = handler.command not in ("GET", "HEAD")
     session = _session(handler)
     if session is None:
         return handler.json_reply(403, {"error": "Select an authenticated research workspace."})
@@ -198,6 +197,7 @@ def serve_studies(handler, path, writing=False):
         run, sweep = RUN.fullmatch(path), SWEEP.fullmatch(path)
         query = parse_qs(urlsplit(handler.path).query, max_num_fields=4)
         if writing:
+            from dozo.robot_learning.evaluation import study_runs
             if handler.command != "POST" or not editor or not handler.operator_request("study"):
                 return handler.json_reply(403, {"error": "Study runs require workspace editor access and a same-origin request."})
             sent = handler.headers.get(REVISION_HEADER)
@@ -205,12 +205,12 @@ def serve_studies(handler, path, writing=False):
                 return handler.json_reply(409 if sent else 428, {"error": "Reload the study catalog and review the current settings."})
             place = _placer(handler.server)(workspace)
             if path in (BASE + "/runs", BASE + "/sweeps"):
-                body = read_body(handler, limits["max_request_bytes"])
+                body = request_body(handler, limits["max_request_bytes"])
                 admit = study_runs.launch if path == BASE + "/runs" else study_runs.create_sweep
                 return _queue_reply(handler, 202, admit(root, workspace, user, body, place,
                                     request_revision=revision, ownership=ownership_write(handler)))
             if path == BASE + "/registry":
-                body = read_body(handler, limits["max_request_bytes"])
+                body = request_body(handler, limits["max_request_bytes"])
                 action = body.get("action") if isinstance(body, dict) else None
                 if action == "check" and set(body) == {"action", "module"}:
                     return handler.json_reply(200, study_runs.check_module(root, body["module"]))
@@ -218,47 +218,65 @@ def serve_studies(handler, path, writing=False):
                     with ownership_write(handler):
                         n = study_registry.save_study(root, workspace, user, body["study"], body["base_revision"])
                 elif action == "archive" and set(body) == {"action", "id", "archived", "base_revision"}:
-                    study_registry.archive_study(root, workspace, body["id"], body["archived"], body["base_revision"])
+                    with ownership_write(handler):
+                        study_registry.archive_study(root, workspace, body["id"], body["archived"], body["base_revision"])
                     n = body["base_revision"]
                 else:
                     raise ValueError("Send action save with a study and its base revision, archive with an ID, or check with a module.")
                 return handler.json_reply(200, {"revision": n, "registry": _registry(root, workspace),
                                                 "catalog_revision": study_registry.catalog(root, workspace)[2]})
             if sweep and sweep[2]:
-                if handler.headers.get("Content-Length", "0") != "0" and read_body(handler, 64) != {}:
+                if handler.headers.get("Content-Length", "0") != "0" and request_body(handler, 64) != {}:
                     raise ValueError("This action takes no request body.")
-                return _queue_reply(handler, 200, study_runs.control_sweep(root, workspace, sweep[1], sweep[2]))
+                return _queue_reply(handler, 200, study_runs.control_sweep(root, workspace, sweep[1], sweep[2],
+                                                                       ownership=ownership_write(handler)))
             if run and run[2] == "notes":
                 _unowned(root, workspace, run[1], "This run is managed by RSI.")
-                return handler.json_reply(200, study_runs.save_notes(root, workspace, run[1], user, read_body(handler, 32768)))
+                body = request_body(handler, 32768)
+                with ownership_write(handler):
+                    notes = study_records.save_notes(root, workspace, run[1], user, body)
+                return handler.json_reply(200, notes)
             if run and run[2] == "cancel":
                 if handler.headers.get("Content-Length", "0") != "0":
                     raise ValueError("This action takes no request body.")
                 _unowned(root, workspace, run[1], "Cancel the RSI line instead.")
-                return _queue_reply(handler, 200, study_runs.cancel(root, workspace, run[1]))
+                with study_runs.cancellation(root, workspace) as stop, ownership_write(handler):
+                    job = stop(run[1])
+                return _queue_reply(handler, 200, job)
             return handler.json_reply(404, {"error": "Unknown study operation."})
         if path == BASE + "/catalog":
-            python = study_runs.interpreter(root)
+            python = study_records.interpreter(root)
+            try:
+                placement = {"machines": _machines(handler, workspace, studies.values())}
+            except Exception:
+                # Compute is optional. The catalog and local study runs remain available.
+                logging.getLogger(__name__).exception("Cannot read Compute placement for studies")
+                placement = {"machines": [], "compute_error": "Compute is unavailable. Only local runs are available."}
             return handler.json_reply(200, {"revision": revision, "studies": list(studies.values()), "limits": limits,
                                             "can_edit": editor, "workspace": workspace,
                                             "interpreter": {"path": str(python), "available": python.is_file()},
-                                            "machines": _machines(handler, workspace, studies.values())})
+                                            **placement})
         if path == BASE + "/registry":
             return handler.json_reply(200, _registry(root, workspace))
         if path == BASE + "/runs":
-            return handler.json_reply(200, {"runs": study_runs.runs(root, workspace, query.get("study", [None])[0])})
+            rows = study_records.runs(root, workspace, query.get("study", [None])[0])
+            # The full admission snapshot and artifact digests remain available on the run detail.
+            for row in rows:
+                for field in ("artifact_sha256", "study_entry", "limits"):
+                    row.pop(field, None)
+            return handler.json_reply(200, {"runs": rows})
         if path == BASE + "/sweeps":
-            return handler.json_reply(200, {"sweeps": study_runs.sweeps(root, workspace, query.get("study", [None])[0])})
+            return handler.json_reply(200, {"sweeps": study_records.sweeps(root, workspace, query.get("study", [None])[0])})
         if sweep and not sweep[2]:
-            return handler.json_reply(200, study_runs.sweep_detail(root, workspace, sweep[1]))
+            return handler.json_reply(200, study_records.sweep_detail(root, workspace, sweep[1]))
         if not run or run[2]:
             return handler.json_reply(404, {"error": "Unknown study resource."})
         if run[4]:
-            folder, job = study_runs.get(root, workspace, run[1])
+            folder, job = study_records.get(root, workspace, run[1])
             return _archive(handler, folder, job)
         if not run[3]:
-            return handler.json_reply(200, study_runs.detail(root, workspace, run[1]))
-        folder, job = study_runs.get(root, workspace, run[1])
+            return handler.json_reply(200, study_records.detail(root, workspace, run[1]))
+        folder, job = study_records.get(root, workspace, run[1])
         name = run[3]
         if name == "log.txt":
             # The log is not pinned: it can receive output until the process group has gone.
@@ -280,7 +298,5 @@ def serve_studies(handler, path, writing=False):
         return handler.json_reply(409, {"error": str(exc)})
     except (ValueError, TypeError) as exc:
         return handler.json_reply(400, {"error": str(exc)})
-    except PermissionError:
-        return handler.json_reply(403, {"error": "Active workspace editor access is required."})
-    except OSError as exc:
-        return handler.json_reply(503, {"error": "Study runs are unavailable: " + str(exc)})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "Study runs are unavailable. See the service log.")

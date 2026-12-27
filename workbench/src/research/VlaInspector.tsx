@@ -1,3 +1,5 @@
+import { cancelVla } from "./cancel";
+import { copyText } from "../write";
 import { Select } from "../ui/Select";
 // Selected run in Manage runs. Source: design/prototype/Job.dc.html and Feedback.dc.html.
 // VlaInspector shows one GPU run (`vla-…`: OpenVLA fine-tune, task benchmark or foundation-model training) from
@@ -23,7 +25,7 @@ import { resource } from "./api";
 import { studioHref } from "../studio/sceneApi";
 import { useResearchSettings } from "./ResearchSettings";
 import { TrainingMetrics } from "./TrainingMetrics";
-import { numberLabel, fractionLabel } from "./format";
+import { numberLabel } from "./format";
 import { ActionEvaluationPanel, TaskBenchmarkPanel, benchmarkScoreLabel, benchmarkScoreText, trialOutcome } from "./VlaEvaluation";
 import { clockLabel } from "./trainingMetricSeries";
 import { stageLabels, suitesForRun, vlaRunsPath, type VlaDetail, type VlaIndex } from "./vlaApi";
@@ -57,12 +59,7 @@ export function DetailRows({
               type="button"
               className="btn icon-btn tl-copy"
               aria-label={"Copy " + key}
-              onClick={() =>
-                navigator.clipboard
-                  .writeText(copy)
-                  .then(() => toast({ tone: "success", title: "Copied", body: key }))
-                  .catch(() => toast({ tone: "warn", title: "Copy unavailable", body: copy }))
-              }
+              onClick={() => void copyText(copy, key, toast)}
             >
               <Icon name="copy" size={13} />
             </button>
@@ -103,11 +100,11 @@ export function Lineage({ items }: { items: LineageItem[] }) {
         {items.map((item, i) => {
           const body = (
             <>
-              <span className="label">
+              <span className="label tl-lineage-kind">
                 <Icon name={item.icon} size={13} /> {item.kind}
               </span>
               <span className="tl-lineage-name">{item.name}</span>
-              {item.meta && <span className="mono label">{item.meta}</span>}
+              {item.meta && <span className="mono label tl-lineage-meta">{item.meta}</span>}
             </>
           );
           return (
@@ -178,7 +175,7 @@ export function LogCard({
           ))}
         </pre>
       ) : (
-        <p className="tl-empty">No log lines recorded yet.</p>
+        <p className="empty-note">No log lines recorded yet.</p>
       )}
     </section>
   );
@@ -346,21 +343,7 @@ export function VlaInspector({
     setCancelling(true);
     setCancelError("");
     try {
-      const response = await fetch(resource(vlaRunsPath, id) + "/cancel", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Workcell-Action": "train",
-          "X-Dozo-Config": config.revision,
-          "X-Dozo-VLA-Config": index.revision,
-        },
-        body: "{}",
-      });
-      if (!response.ok)
-        throw Error(
-          (await response.json().catch(() => ({}))).error ||
-            "Cancel request failed (HTTP " + response.status + ")",
-        );
+      await cancelVla(id, config.revision, index.revision);
       setConfirmCancel(false);
       toast({ tone: "neutral", title: "Cancellation requested", body: run.label + " · " + shortId(id) });
       refresh((v) => v + 1);
@@ -681,7 +664,7 @@ export function VlaInspector({
           suiteSelector={
             training && compatibleSuites.length ? (
               <Select
-                className="input tl-select"
+                className="input compact tl-select"
                 aria-label="Suite"
                 value={suite}
                 onValueChange={setSuite}

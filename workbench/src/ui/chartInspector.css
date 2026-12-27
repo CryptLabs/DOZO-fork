@@ -16,7 +16,7 @@
 }
 .chart-inspector-reading {
   position: fixed;
-  z-index: 100;
+  z-index: var(--z-popover);
   pointer-events: none;
   width: max-content;
   max-width: min(24rem, 100vw - 16px);
@@ -28,6 +28,6 @@
   color: var(--text);
   white-space: pre-line;
   overflow-wrap: anywhere;
-  font: 12px/17px var(--mono);
+  font: var(--fs-12)/17px var(--mono);
 }
 .chart-inspector-reading strong { color: var(--accent); font-weight: 500; }

@@ -4,6 +4,7 @@
 // An operator opens a run in Simulation, starts a dataset from a run with a dataset recording, and moves runs to
 // Trash or restores them (POST /api/runs/RUN/trash|restore). Viewers see the same rows read-only. Also exports
 // the simulation catalog types and the run-description helper the Simulation page shares.
+import { writeJson } from "../../write";
 import { LoadingTableRow } from "../../ui/LoadingState";
 import { Select } from "../../ui/Select";
 import { site } from "../../site";
@@ -11,7 +12,7 @@ import { usePoll } from "../../data";
 import { useEffect, useRef, useState } from "react";
 import { humanize, outcomeTone } from "../format";
 import { recordHref } from "../api";
-import { Dialog, EmptyState, Icon, Segmented, StatusBadge, Time, useToast } from "../../ui";
+import { Dialog, EmptyState, Icon, PageHeader, PageTabs, StatusBadge, Time, useToast } from "../../ui";
 
 /** A task of the simulation catalog, with the launch methods (presets) and models it offers. */
 export type SimTask = {
@@ -90,13 +91,13 @@ const pageSize = site.ui.history_page_size;
  * One history page. `page` is the zero-based page the server served (clamped to the last page), `total` the rows
  * matching every filter, and `counts` the runs in each location before the search and simulator filters.
  */
-type HistoryPage = RunLibrary & {page:number; total:number; counts:{runs:number; trash:number}};
+type HistoryPage = RunLibrary & {page:number; total:number; states:string[]; counts:{runs:number; trash:number}};
 
 /**
  * The table's filters, kept by the page so Archive analysis can follow the simulator filter: the search text,
  * a simulator ID ("" for all), Runs or Trash, and the zero-based page.
  */
-export type HistoryFilters = { query: string; simFilter: string; trash: "runs" | "trash"; page: number };
+export type HistoryFilters = { query: string; state: string; simFilter: string; trash: "runs" | "trash"; page: number };
 
 /**
  * The Run history table with its filters, paging and Trash actions.
@@ -111,32 +112,42 @@ export type HistoryFilters = { query: string; simFilter: string; trash: "runs" |
  *   scroll after the table has its height.
  */
 export function RunHistory({
-  revision, simulators, catalog, selection, onChange, refresh, onReady,
+  revision, simulators, catalog, selection, onChange, refresh, analysisOpen, onAnalysis,
 }: {
   revision: number; simulators: Simulator[]; catalog: ReturnType<typeof indexCatalog>;
   selection: HistoryFilters; onChange: (next: HistoryFilters) => void; refresh: () => void;
-  onReady?: () => void;
+  analysisOpen:boolean; onAnalysis:(open:boolean) => void;
 }) {
   const toast = useToast();
-  const { trash, query, simFilter, page } = selection;
+  const { trash, query, simFilter, page, state } = selection;
   const filter = (changes: Partial<HistoryFilters>) => onChange({ ...selection, page: 0, ...changes });
   // `target` is the run awaiting the Move to Trash confirmation ("" when none). `busy` allows one write at a time.
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
-  // Every filter is part of the URL, so a filter change is a new read and the previous page is not shown under it.
-  const filters = new URLSearchParams({view:"history", location:trash, page:String(page), limit:String(pageSize)});
-  if (simFilter) filters.set("simulator", simFilter);
-  if (query.trim()) filters.set("q", query.trim());
-  const {data:library, error} = usePoll<HistoryPage>("/api/runs/library?" + filters, site.ui.library_poll_ms, revision);
-  // A direct section link must land below the loaded table, without scrolling again on filter changes.
-  const notified = useRef(false);
+  // Commit search text and the page reset together. Keep results while replacing only the search,
+  // never after a failed read, identity change or a move between Runs and Trash.
+  const [applied, apply] = useState({query, page});
+  if (applied.query === query && applied.page !== page) apply({query, page});
   useEffect(() => {
-    if (!onReady) notified.current = false;
-    else if (!notified.current && (library || error)) {
-      notified.current = true;
-      onReady();
-    }
-  }, [onReady, library, error]);
+    if (query === applied.query) return;
+    const timer = window.setTimeout(() => apply({query, page}), 250);
+    return () => clearTimeout(timer);
+  }, [query, page, applied.query]);
+  const searching = query !== applied.query;
+  const filters = new URLSearchParams({view:"history", location:trash, page:String(searching ? applied.page : page), limit:String(pageSize)});
+  if (simFilter) filters.set("simulator", simFilter);
+  if (state) filters.set("state", state);
+  const scope = trash + "/" + simFilter + "/" + state + "/" + revision;
+  if (applied.query.trim()) filters.set("q", applied.query.trim());
+  const {data, error} = usePoll<HistoryPage>(analysisOpen ? null : "/api/runs/library?" + filters, site.ui.library_poll_ms, revision);
+  const prior = useRef<{scope:string; data:HistoryPage; query:string} | null>(null);
+  useEffect(() => {
+    if (error || analysisOpen || prior.current?.scope !== scope) prior.current = null;
+    if (data && !error && !analysisOpen) prior.current = {scope, data, query:applied.query};
+  }, [error, data, scope, analysisOpen, applied.query]);
+  const previous = prior.current;
+  const library = data ?? (!error && !analysisOpen && previous?.scope === scope && previous.query !== applied.query
+    ? previous.data : null);
   const records = library?.records ?? [];
   const counts = library?.counts ?? {runs:0, trash:0};
   const total = library?.total ?? 0;
@@ -162,15 +173,7 @@ export function RunHistory({
     if (busy) return;
     setBusy(true);
     try {
-      const res = await fetch("/api/runs/" + encodeURIComponent(id) + "/" + action, {
-        method: "POST",
-        headers: { "X-Workcell-Action": action },
-        signal: AbortSignal.timeout(site.ui.action_timeout_ms),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.error || "Record update failed (HTTP " + res.status + ")");
-      }
+      await writeJson("/api/runs/" + encodeURIComponent(id) + "/" + action, {action});
       toast({
         tone: "success",
         title: action === "trash" ? "Moved to Trash" : "Restored to Runs",
@@ -192,9 +195,7 @@ export function RunHistory({
 
   return (
     <>
-      <header className="page-header">
-        <h1>Run history</h1>
-        <span className="spacer" />
+      <PageHeader title="Run history">
         <a className="btn" href={recordHref("runs", {scope:"scene"})} target="_top">
           <Icon name="layers" size={14}/> Scene recordings
         </a>
@@ -202,9 +203,21 @@ export function RunHistory({
           <Icon name="play" size={13} stroke={2} />
           New run
         </a>
-      </header>
+      </PageHeader>
+      <PageTabs<"runs" | "analysis" | "trash">
+        label="Record location" value={analysisOpen ? "analysis" : trash}
+        onChange={value => {
+          onAnalysis(value === "analysis");
+          if (value !== "analysis" && value !== trash) filter({trash:value});
+        }}
+        options={[
+          ["runs", <>Runs{library && <span className="label num">{counts.runs}</span>}</>],
+          ["analysis", "Analysis"],
+          ["trash", <>Trash{library && <span className="label num">{counts.trash}</span>}</>],
+        ]}
+      />
       <div className="page-tools" style={{ marginLeft: 0 }} role="search" aria-label="Filter runs">
-        <label className="search history-search">
+        {!analysisOpen && <label className="search history-search">
           <Icon name="search" />
           <input
             aria-label="Search runs"
@@ -213,7 +226,14 @@ export function RunHistory({
             placeholder="Search runs, tasks, sources…" maxLength={256}
             onChange={(e) => filter({ query: e.target.value })}
           />
-        </label>
+        </label>}
+        {!analysisOpen && <span className="sim-select sm">
+          <Select aria-label="Filter by status" value={state} onValueChange={value => filter({state:value})}>
+            <option value="">All statuses</option>
+            {[...new Set([state, ...library?.states ?? []])].filter(Boolean).map(status =>
+              <option key={status} value={status}>{humanize(status)}</option>)}
+          </Select>
+        </span>}
         <span className="sim-select sm">
           <Select
             aria-label="Filter by simulator"
@@ -228,18 +248,9 @@ export function RunHistory({
             ))}
           </Select>
         </span>
-        <Segmented
-          label="Record location"
-          value={trash}
-          onChange={(value) => filter({ trash: value })}
-          options={[
-            ["runs", <>Runs<span className="label num">{library ? counts.runs : "–"}</span></>],
-            ["trash", <><Icon name="trash" size={13} />Trash<span className="label num">{library ? counts.trash : "–"}</span></>],
-          ]}
-        />
       </div>
 
-      <section className="history-card" aria-label={trash === "trash" ? "Trash" : "Runs"}>
+      {!analysisOpen && <section aria-busy={searching || (!data && !error)} className="history-card" aria-label={trash === "trash" ? "Trash" : "Runs"}>
         {error && !library ? (
           <EmptyState icon="fail" tone="danger" title="Run history unavailable">
             {error}
@@ -252,7 +263,7 @@ export function RunHistory({
               action={
                 <button
                   className="btn"
-                  onClick={() => filter({ query: "", simFilter: "" })}
+                  onClick={() => filter({ query: "", simFilter: "", state: "" })}
                 >
                   Clear filters
                 </button>
@@ -390,16 +401,16 @@ export function RunHistory({
               <span className="mono label">
                 {start + 1}–{Math.min(start + pageSize, total)} of {total} {total === 1 ? "run" : "runs"}
               </span>
-              <button className="btn" disabled={!index} onClick={() => filter({ page: index - 1 })}>
+              <button className="btn" disabled={!index || searching || !data} onClick={() => filter({ page: index - 1 })}>
                 Previous
               </button>
-              <button className="btn" disabled={index >= pages - 1} onClick={() => filter({ page: index + 1 })}>
+              <button className="btn" disabled={index >= pages - 1 || searching || !data} onClick={() => filter({ page: index + 1 })}>
                 Next
               </button>
             </footer>}
           </>
         )}
-      </section>
+      </section>}
 
       {/* The confirmation rechecks the row from the latest page: a viewer or a run that became busy cannot be trashed. */}
       <Dialog

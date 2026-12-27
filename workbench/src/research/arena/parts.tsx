@@ -3,7 +3,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import { ChartMark } from "../ChartReading";
 import { Icon, Mark } from "../../ui";
 import type { Computers, Family, Model, SourceState } from "./arenaApi";
-import { budgetLabel, fitLabel, fitRow, gapTone, scoreColor, type Fit } from "./arenaModel";
+import { budgetLabel, fitLabel, fitRow, scoreColor, type Fit } from "./arenaModel";
 import "./arena.css";
 
 /** The family's mark: a monogram in its colors. Ours uses the DOZO mark. */
@@ -104,11 +104,6 @@ export function RankBadge({ rank, tied, deviation, partial, medal, official, tot
       {tied ? "=" : "#"}{rank}{total ? "/" + total : ""}{deviation && "≠"}
     </span>
   </span>;
-}
-
-export function Gap({ gap }: { gap: number | null }) {
-  if (gap == null) return <span className="ar-gap" />;
-  return <span className={"ar-gap " + gapTone(gap)}><i />{(gap >= 0 ? "+" : "−") + Math.abs(gap).toFixed(1)}</span>;
 }
 
 export function Prov({ value, kind, source, evidence_url, source_revision }: Model["params"]) {

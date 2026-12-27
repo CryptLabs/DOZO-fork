@@ -182,7 +182,7 @@ try {
   await launcher.click();
   await win.getByRole("button", { name: "Choose a model", exact: true }).waitFor();
   assert.match(await win.locator(".ra-model-notice").innerText(), /Turned off for this workspace/);
-  assert.ok(await win.locator(".ra-window-empty p").evaluate(el =>
+  assert.ok(await win.locator(".empty-note p").evaluate(el =>
     el.getBoundingClientRect().top >= el.closest(".ra-scroll").getBoundingClientRect().top),
     "the first instruction is visible when a new short window opens");
   await page.setViewportSize({ width: 1440, height: 960 });
@@ -377,7 +377,15 @@ try {
   });
   const posted = page.waitForRequest(r => new URL(r.url()).pathname === "/api/ra/settings" && r.method() === "POST");
   await page.keyboard.press("Enter");
-  assert.deepEqual(Object.keys((await posted).postDataJSON().changes), ["account"]);
+  const choice = await posted.catch(async error => {
+    // This step failed twice in full runs and never in thousands of repetitions. The next failure says what was open.
+    const state = await page.evaluate(() => ({ focus: document.activeElement?.outerHTML.slice(0, 160),
+      menu: document.querySelector(".ra-model-menu")?.innerText.slice(0, 200) ?? null,
+      button: document.querySelector("button.ra-model")?.outerHTML.slice(0, 300) ?? null,
+      alerts: [...document.querySelectorAll('[role="alert"]')].map(el => el.innerText) }));
+    throw new Error("The model choice was not sent. " + JSON.stringify({ ...state, redundantReads }), { cause: error });
+  });
+  assert.deepEqual(Object.keys(choice.postDataJSON().changes), ["account"]);
   assert.ok(await modelButton.evaluate(el => el === document.activeElement));
   // A static gauge: a solid track with the share printed beside it, nothing that reads as loading.
   assert.equal(await contextButton.locator(".ra-context-share").innerText(), "0%");
@@ -706,6 +714,7 @@ try {
   await message.fill("Draft kept through a reload");
   await page.reload();
   assert.equal(await message.inputValue(), "Draft kept through a reload");
+  await idle(page);
   // A refused message comes back ahead of what was typed while it was sent.
   let refuse;
   const refusal = new Promise(resolve => { refuse = resolve; });
@@ -725,6 +734,7 @@ try {
   await message.fill("");
   await page.reload();
   assert.equal(await message.inputValue(), "", "an emptied draft stays empty");
+  await idle(page);
   let create;
   const creating = new Promise(resolve => { create = resolve; });
   const holdCreate = async route => { if (route.request().method() === "POST") await creating; await route.continue(); };
@@ -795,6 +805,13 @@ try {
   assert.equal(await firstSuite(), "Spatial", "numbers sort highest first");
   await sortBy.click();
   assert.equal(await firstSuite(), "Long", "a second click reverses the order");
+  const bySeed = transcript.locator(".ra-md .ra-table th button", { hasText: "Seed" });
+  await bySeed.click();
+  assert.equal(await firstSuite(), "Long", "neighboring integers beyond 2^53 are not equal");
+  await bySeed.click();
+  assert.equal(await firstSuite(), "Spatial");
+  await sortBy.click();
+  await sortBy.click();
   const css = (locator, property) => locator.evaluate((el, p) => getComputedStyle(el)[p], property);
   const token = name => page.evaluate(n => { const probe = document.body.appendChild(document.createElement("i"));
     probe.style.color = "var(" + n + ")"; const value = getComputedStyle(probe).color; probe.remove(); return value; }, name);
@@ -869,6 +886,20 @@ try {
   await main.locator(".ra-head .ra-mark.st-approval").waitFor();
   assert.match(await approval.innerText(), /Refresh arena results\?/);
   assert.equal(await firstSuite(), "Long", "new events preserve the operator's sort on a previous reply");
+  // A long address without spaces wraps inside the card, so the member sees all of it.
+  assert.ok(await approval.locator("p").first().evaluate(el => {
+    const text = el.textContent;
+    el.textContent = "https://pages.example.org/read?q=" + "a".repeat(1500);
+    const inside = el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= el.closest(".ra-approval").getBoundingClientRect().right;
+    el.textContent = text;
+    return inside;
+  }), "a long address stays inside the approval card");
+  // A stop request that the server refuses is reported, and the turn goes on.
+  await page.route("**/api/ra/sessions/*/stop", route => route.fulfill({ status: 409, json: { error: "The session or current workspace changed." } }), { times: 1 });
+  await main.getByRole("button", { name: "Stop", exact: true }).click();
+  const unstopped = page.getByRole("alert").filter({ hasText: "The stop request was not confirmed. The turn may still be running." });
+  await unstopped.getByText("The session or current workspace changed.").waitFor();
+  assert.equal(await approval.count(), 1);
   await approval.getByRole("button", { name: "Deny" }).click();
   assert.ok(await message.evaluate(el => el === document.activeElement), "focus returns to the message after an answer");
   await transcript.getByText("The refresh was not started.").waitFor();
@@ -879,6 +910,8 @@ try {
   assert.match(await refused.locator(":scope > summary").innerText(), /Refresh arena results · 1 step/);
   await page.waitForFunction(() => document.querySelectorAll("main .ra-usage").length === 2);   // one line per finished turn
   assert.equal(await transcript.locator(".ra-tool.muted").count(), 1, "the denied tool never ran");
+  // Usage may arrive one poll before the running turn releases the composer.
+  await main.getByRole("button", {name:"Send", exact:true, disabled:false}).waitFor();
   assert.equal(await main.locator(".ra-send-why").count(), 0, "the reason leaves when the turn ends");
   assert.equal(await message.inputValue(), "Hold this");
   await message.fill("");
@@ -1128,6 +1161,23 @@ try {
   await switchDuringSubmission(false);
   await switchDuringSubmission(true);
 
+  // When the first message fails, another attempt in this pane must reuse the empty conversation.
+  await rail.getByRole("button", { name: "New conversation" }).click();
+  const rejectedTurns = [];
+  await page.route("**/api/ra/sessions/*/turns", route => {
+    rejectedTurns.push(route.request().url());
+    return route.fulfill({status:503, json:{error:"Rejected turn " + rejectedTurns.length}});
+  }, {times:2});
+  await message.fill("Retry the first turn");
+  for (let n = 1; n <= 2; n++) {
+    await message.press("Enter");
+    await page.getByText("Rejected turn " + n, {exact:true}).waitFor();
+    assert.equal(await message.inputValue(), "Retry the first turn");
+  }
+  assert.equal(rejectedTurns[0], rejectedTurns[1]);
+  // Switch panes so the next case starts from a fresh conversation.
+  await rail.locator(".ra-session").last().click();
+
   // A session change invalidates the second write even if the account and workspace names still match.
   await rail.getByRole("button", { name: "New conversation" }).click();
   const halt = route => route.request().method() === "POST" ? undefined : route.continue();
@@ -1238,18 +1288,29 @@ try {
   const readSwitch = win.getByRole("switch", { name: "Read this page" });
   async function checkKnob(button) {
     const checked = await button.getAttribute("aria-checked") === "true";
-    const track = await button.boundingBox(), knob = await button.locator("i, span").first().boundingBox();
-    const gap = checked ? track.x + track.width - knob.x - knob.width : knob.x - track.x;
-    assert.ok(gap >= 0 && gap <= 3, "switch knob reaches the " + (checked ? "right" : "left") + " edge: " + gap);
+    const {alignedRight, gap, width} = await button.locator("span").evaluate(track => {
+      const style = getComputedStyle(track);
+      const knob = getComputedStyle(track, "::after");
+      // Chromium versions serialize the same end alignment as flex-end or flow-end.
+      const alignedRight = /^(?:(?:flex|flow)-)?end$/.test(style.justifyContent);
+      return {alignedRight, width: parseFloat(knob.width),
+        gap: parseFloat(alignedRight ? style.paddingRight : style.paddingLeft)};
+    });
+    assert.ok(width > 0 && gap >= 0 && gap <= 3);
+    assert.equal(alignedRight, checked, "The switch knob follows its checked state");
   }
   await checkKnob(readSwitch);
   await readSwitch.click();
   await win.getByText("Page reading is off", { exact: true }).waitFor();
-  await readSwitch.locator("i").evaluate(e => Promise.all(e.getAnimations().map(a => a.finished)));
   await checkKnob(readSwitch);
   await readSwitch.click();
   await win.getByRole("button", { name: "What is sent" }).click();
-  assert.match(await win.locator(".ra-sent").innerText(), /Benchmark matrix · \d+ rows/);
+  // The line gives the size of the whole table, whether or not the font of this host puts its last rows too far below
+  // the window to be sent. A group title of one cell is no row.
+  const sentLine = (await win.locator(".ra-sent").innerText()).match(/Benchmark matrix · (?:(\d+) of )?(\d+) rows/);
+  const matrixRows = await main.getByRole("table", { name: "Benchmark matrix" }).locator("tbody tr:has(> :nth-child(2))").count();
+  assert.equal(Number(sentLine?.[2]), matrixRows, "the line gives the size of the table");
+  assert.ok(sentLine[1] === undefined || Number(sentLine[1]) < matrixRows);
   // A delayed page can show a loading row, an empty state and then real records.
   const sample = await main.evaluateHandle(root => {
     const table = document.createElement("table");
@@ -1261,6 +1322,9 @@ try {
   await win.locator(".ra-sent").getByText("Trial runs · 0 rows × 2 columns").waitFor();
   await sample.evaluate(table => { table.tBodies[0].innerHTML = "<tr><td>Example</td><td>12</td></tr>"; });
   await win.locator(".ra-sent").getByText("Trial runs · 1 row × 2 columns").waitFor();
+  // At most 40 rows of a table are sent, and then the line says so.
+  await sample.evaluate(table => { table.tBodies[0].innerHTML = "<tr><td>Example</td><td>12</td></tr>".repeat(45); });
+  await win.locator(".ra-sent").getByText("Trial runs · 40 of 45 rows × 2 columns").waitFor();
   await sample.evaluate(table => table.remove());
   await sample.dispose();
   await win.getByLabel("Message").fill("What does this page show?");
@@ -1289,7 +1353,6 @@ try {
   await main.getByRole("heading", { name: "Providers" }).waitFor();
   const settingsSwitch = main.getByRole("switch", { name: "Show the launcher", exact: true });
   await settingsSwitch.click();
-  await settingsSwitch.locator("i").evaluate(e => Promise.all(e.getAnimations().map(a => a.finished)));
   await checkKnob(settingsSwitch);
   await settingsSwitch.click();
   const armBot = main.getByRole("radio",{name:"Arm bot"});
@@ -1535,6 +1598,97 @@ try {
   assert.ok(!JSON.stringify(configured).includes("flock-fixture-key"), "FLock credentials are write-only");
 
   assert.deepEqual(configured.workspace.values.enabled_models.flock, ["lab-flash", "lab-pro"]);
+  // A change typed while a save is on its way stays in the draft. The next save sends it with the new revision, and
+  // leaving the page before that asks first.
+  const instructions = main.getByLabel("Workspace instructions"), settingsRoute = url => url.pathname === "/api/ra/settings";
+  const settingsSave = Promise.withResolvers();
+  await page.route(settingsRoute, async route => {
+    if (route.request().method() === "POST") await settingsSave.promise;
+    await route.continue();
+  });
+  await instructions.fill("Cite the run ID.");
+  await Promise.all([page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/api/ra/settings")), saveSettings.click()]);
+  await instructions.fill("Cite the run ID and the seed.");
+  await main.locator(".ra-rail").getByRole("link", { name: "Back to conversations", exact: true }).click();
+  await decideDraft(page, "Discard your unsaved assistant settings?", "Escape");
+  settingsSave.resolve();
+  await main.getByText("Settings saved.").waitFor();
+  assert.equal(await instructions.inputValue(), "Cite the run ID and the seed.");
+  await page.unroute(settingsRoute);
+  await Promise.all([page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/api/ra/settings") && r.ok()), saveSettings.click()]);
+  await page.getByRole("region", { name: "Unsaved settings" }).waitFor({ state: "detached" });
+  assert.equal((await (await page.request.get(origin + "/api/ra/settings")).json()).workspace.values.instructions, "Cite the run ID and the seed.");
+  // A save of the personal values alone does not vouch for the workspace ones. Workspace values typed meanwhile keep the
+  // revision they started from, so a change made elsewhere is refused instead of overwritten.
+  const personalSave = Promise.withResolvers();
+  await page.route(settingsRoute, async route => {
+    if (route.request().method() === "POST") await personalSave.promise;
+    await route.continue();
+  });
+  const tables = main.getByRole("switch", { name: "Visible tables" });
+  await tables.click();
+  await Promise.all([page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/api/ra/settings")), saveSettings.click()]);
+  await instructions.fill("Cite the seed.");
+  const before = (await (await page.request.get(origin + "/api/ra/settings")).json()).workspace;
+  await raWrite("settings", { changes: { workspace: { revision: before.revision, values: { ...before.values, instructions: "Written elsewhere." } } } });
+  personalSave.resolve();
+  await main.getByText("Settings saved.").waitFor();
+  await page.unroute(settingsRoute);
+  await Promise.all([page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/api/ra/settings") && r.status() === 409), saveSettings.click()]);
+  assert.equal(await instructions.inputValue(), "Cite the seed.");
+  await page.getByRole("region", { name: "Unsaved settings" }).getByRole("button", { name: "Discard" }).click();
+  assert.equal(await instructions.inputValue(), "Written elsewhere.");
+  await tables.click();
+  await saveSettings.click();
+  await main.getByText("Settings saved.").waitFor();
+  // The reply of a save is read after it, so it can hold a later save from another window. A draft that was typed during
+  // the save has not seen that one and is refused. A draft that stayed as it was sent takes the reply.
+  const unsaved = page.getByRole("region", { name: "Unsaved settings" });
+  const saving = () => Promise.all([page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/api/ra/settings")), saveSettings.click()]);
+  for (const typed of [true, false]) {
+    const reply = Promise.withResolvers();
+    await page.route(settingsRoute, async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fetch();
+      const { revision, values } = (await settingsNow()).workspace;
+      await raWrite("settings", { changes: { workspace: { revision, values: { ...values, instructions: "Written in between." } } } });
+      await reply.promise;
+      await route.fulfill({ json: await settingsNow() });
+    });
+    await instructions.fill("Cite the dataset.");
+    await saving();
+    if (typed) await instructions.fill("Cite the dataset and the seed.");
+    reply.resolve();
+    await main.getByText("Settings saved.").waitFor();
+    await page.unroute(settingsRoute);
+    if (typed) {
+      await Promise.all([page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/api/ra/settings") && r.status() === 409), saveSettings.click()]);
+      assert.equal(await instructions.inputValue(), "Cite the dataset and the seed.");
+      await unsaved.getByRole("button", { name: "Discard" }).click();
+    } else await unsaved.waitFor({ state: "detached" });
+    assert.equal(await instructions.inputValue(), "Written in between.");
+  }
+  // A reply that says the member is no longer an editor resets the workspace values that were typed meanwhile.
+  const demoted = Promise.withResolvers();
+  await page.route(settingsRoute, async route => {
+    if (route.request().method() !== "POST") return route.continue();
+    const response = await route.fetch(), json = await response.json();
+    await demoted.promise;
+    await route.fulfill({ response, json: { ...json, editor: false } });
+  });
+  await tables.click();
+  await saving();
+  await instructions.fill("Typed by a former editor.");
+  demoted.resolve();
+  await main.getByText("Settings saved.").waitFor();
+  await unsaved.waitFor({ state: "detached" });
+  assert.equal(await instructions.inputValue(), "Written in between.");
+  await page.unroute(settingsRoute);
+  await page.reload();
+  await tables.click();
+  await saveSettings.click();
+  await main.getByText("Settings saved.").waitFor();
+
   const local = main.getByRole("switch", { name: "Use Local" });
   assert.equal(await local.getAttribute("aria-checked"), "true");
   await choose(windowProvider, { label: "Local · OpenAI-compatible" });
@@ -1603,6 +1757,24 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem("dozo.ra.rail")), '"collapsed"');
   await page.evaluate(() => localStorage.removeItem("dozo.ra.rail"));
 
+  {
+    // A pin or a removal that the server refuses says why, and the conversation stays.
+    const refused = "Stop the conversation before removing it.";
+    const conversationWrite = url => /^\/api\/ra\/sessions\/[^/]+(\/|$)/.test(url.pathname);
+    await page.route(conversationWrite, route => route.request().method() === "GET" ? route.continue() : route.fulfill({ status: 409, json: { error: refused } }));
+    const notice = page.getByRole("alert").or(page.getByRole("status")).filter({ hasText: refused });
+    await main.getByRole("button", { name: /^(Pin|Unpin)$/ }).click();
+    await notice.waitFor();
+    await notice.getByRole("button", { name: "Dismiss" }).click();
+    await notice.waitFor({ state: "detached" });
+    await main.getByRole("button", { name: "Remove conversation", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+    await notice.waitFor();
+    await notice.getByRole("button", { name: "Dismiss" }).click();
+    assert.equal(page.url(), savedConversationUrl);
+    await page.unroute(conversationWrite);
+  }
+
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin + "/workbench/#assistant");
   await main.getByLabel("Message").waitFor();
@@ -1637,7 +1809,7 @@ try {
   await checkPopover(menu);
   await page.keyboard.press("Escape");
   await page.goto(origin + "/workbench/#arena");
-  assert.ok(await launcher.evaluate(el => !!el.closest(".phone-bar")), "The assistant stays clear of phone content");
+  assert.ok(await launcher.evaluate(el => !!el.closest(".phone-tabs")), "The assistant stays clear of phone content");
   await launcher.click();
   const phoneWindow = await win.boundingBox();
   const phoneMax = win.getByRole("button", {name: "Maximize", exact: true});

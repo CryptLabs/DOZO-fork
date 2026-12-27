@@ -33,9 +33,20 @@ try {
     .click();
   await create.click();
   await cal.getByText("Fixture RGB-D survey", { exact: true }).waitFor();
+  // A damaged record is the newest row here. The dialog opens the newest readable session and offers no way into the other.
+  await page.route("**/api/calibrations", async route => {
+    const response = await route.fetch(), body = await response.json();
+    body.sessions.unshift({ id: "d".repeat(24), title: "Session dddddddd", status: "unreadable", owner: null,
+      updated: Date.now() / 1000, revision: null, pose_count: 0 });
+    await route.fulfill({ response, json: body });
+  });
   await page.reload();
   await open();
   await cal.getByText("Fixture RGB-D survey", { exact: true }).waitFor();
+  await cal.getByRole("combobox", { name: "Calibration session" }).click();
+  assert.ok(await page.getByRole("option", { name: "Session dddddddd · unreadable" }).isDisabled());
+  await page.keyboard.press("Escape");
+  await page.unroute("**/api/calibrations");
   await cal.getByRole("button", { name: "New session" }).click();
   await cal.getByRole("combobox", { name: "Visible reference point" }).click();
   await page
@@ -43,7 +54,26 @@ try {
       name: "Marker with a measured offset to the tool center",
     })
     .click();
-  await cal.getByLabel("X offset (mm)").waitFor();
+  await cal.getByLabel("Session name").fill("Manual offset");
+  for (const axis of ["X", "Y", "Z"]) await cal.getByLabel(axis + " offset (mm)").fill("1.25");
+  const originalTimeout = await page.evaluate(() => {
+    const previous = window.dozoSite.ui.action_timeout_ms;
+    window.dozoSite.ui.action_timeout_ms = 200;
+    return previous;
+  });
+  // Hold only the create request. The timeout must leave the manual measurements editable.
+  const hang = route => route.request().method() === "POST" ? undefined : route.continue();
+  await page.route("**/api/calibrations", hang);
+  try {
+    await create.click();
+    await cal.getByText(/The server did not answer/).waitFor({timeout:3000});
+    assert.equal(await cal.getByLabel("Session name").inputValue(), "Manual offset");
+    for (const axis of ["X", "Y", "Z"]) assert.equal(await cal.getByLabel(axis + " offset (mm)").inputValue(), "1.25");
+    assert.ok(await create.isEnabled());
+  } finally {
+    await page.unroute("**/api/calibrations", hang);
+    await page.evaluate(value => { window.dozoSite.ui.action_timeout_ms = value; }, originalTimeout);
+  }
   await cal.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.keyboard.press("Escape");
 
@@ -56,7 +86,7 @@ try {
     if (path === "/api/workcell-controls") {
       assert.equal(req.method(), "GET");
       return route.fulfill({
-        json: { arm_online: false, supervisor_armed: false, requests },
+        json: { arm_online: false, supervisor_armed: false, review_command: "/srv/station/bin/dozo-review-wrist", requests },
       });
     }
     const m = path.match(
@@ -93,7 +123,7 @@ try {
   );
   await controls.getByText("On-site command", { exact: true }).click();
   await controls
-    .getByText("/opt/dozo/bin/dozo-review-wrist " + requests[0].id, {
+    .getByText("/srv/station/bin/dozo-review-wrist " + requests[0].id, {
       exact: true,
     })
     .waitFor();
@@ -179,12 +209,12 @@ try {
     scene: {registered_arms: registered, T_world_color_optical:armA ? [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]] : null},
   }}));
   await page.goto(research + "/workbench/?panel=instruments");
-  await page.getByRole("tab", {name:"Arms", exact:true}).click();
+  await page.getByRole("button", {name:"Arms", exact:true}).click();
   await page.locator(".arm-cells .tone-warn").filter({hasText:"0 / 1 calibrated"}).waitFor();
   registered = ["arm_A"];
   await page.locator(".arm-cells .tone-success").filter({hasText:"1 / 1 calibrated"}).waitFor();
   registered = ["arm_A", "arm_A", "arm_B"];
-  await page.getByRole("tab", {name:"Status", exact:true}).click();
+  await page.getByRole("group", {name:"Instruments", exact:true}).getByRole("button", {name:"Status", exact:true}).click();
   await page.locator(".health-list").getByText("1 / 1 calibrated", {exact:true}).waitFor();
   for (const configured of [true, false]) {
     armA = configured;

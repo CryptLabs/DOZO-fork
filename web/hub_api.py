@@ -18,16 +18,15 @@ or ``hub_delete``. The store is ``dozo.hub.imports.Imports`` under the launch ro
 
 from pathlib import Path
 import re
-import sqlite3
 import threading
 from urllib.parse import parse_qs, urlsplit
 
 from access_capabilities import effective_access
-from auth_routes import session_token
+from session import session_token
 from json_request import request_body
 from dozo.hub.imports import Imports, ImportConflict, validator
 from dozo.hub.worker import Worker
-from workbench_http import send_file
+from workbench_http import send_file, SYSTEM_FAILURES, fault_reply
 
 
 BASE = "/api/hub/imports"
@@ -137,6 +136,7 @@ def serve_hub(h, path, actor):
                         allow_ranges=True, verified_stream=stream,
                     )
             submission = store.prepare_submission(workspace, body)
+        detached = None
         with authority.transaction(write=not read) as db:
             access = authorize(db)
             if read:
@@ -149,7 +149,7 @@ def serve_hub(h, path, actor):
                     result = {"imports": store.list(workspace), "can_edit": access["workspace_edit"]}
                     tag = validator(workspace, result)
             elif action == "delete":
-                store.delete(workspace, identity)
+                detached = store.detach(workspace, identity)
                 result = {"deleted": True}
             elif action == "cancel":
                 result = {"import": store.cancel(workspace, identity)}
@@ -159,6 +159,8 @@ def serve_hub(h, path, actor):
                 authority._audit(
                     db, actor["user"], "hub_" + (action or "import"), identity or result["import"]["id"]
                 )
+        # A snapshot can have thousands of files. Account changes must not wait for their removal.
+        store.discard(detached)
         # A detail page has no body when If-None-Match already matches; json_reply answers 304.
         if read:
             return h.json_reply(200, result, etag=tag)
@@ -168,11 +170,9 @@ def serve_hub(h, path, actor):
         return h.json_reply(202 if not read and not identity else 200, result)
     except KeyError:
         return h.json_reply(404, {"error": "Import or file unavailable in this workspace."})
-    except PermissionError as error:
-        return h.json_reply(403, {"error": str(error)})
     except ImportConflict as error:
         return h.json_reply(409, {"error": str(error)})
     except (ValueError, TypeError, RecursionError) as error:
         return h.json_reply(400, {"error": str(error)})
-    except (OSError, sqlite3.Error):
-        return h.json_reply(503, {"error": "Hugging Face import storage is unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(h, exc, "Hugging Face import storage is unavailable.")

@@ -60,10 +60,10 @@ export function CrashPage({ error, standalone = false, onRetry }: { error?: unkn
  *  stays usable. Try again clears the error and renders the children again. Callers key it by page so navigating
  *  away clears a crash. */
 export class PageBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
-  state = { error: undefined as unknown };
+  override state = { error: undefined as unknown };
   // A thrown undefined or null still counts as a crash: `undefined` is the no-error state.
   static getDerivedStateFromError(error: unknown) { return { error: error ?? new Error("Unknown error") }; }
-  render() {
+  override render() {
     if (this.state.error !== undefined) return <CrashPage error={this.state.error} onRetry={() => this.setState({ error: undefined })} />;
     return this.props.children;
   }

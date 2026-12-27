@@ -24,7 +24,8 @@ def execute(folder, plan):
         from isaacsim.core.prims import Articulation, RigidPrim
         from pxr import Gf, Usd, UsdGeom, UsdLux, UsdPhysics
         from scipy.spatial.transform import Rotation
-        from dozo.scenes.capture import camera, record, write_json
+        from dozo.core.records import write_json
+        from dozo.scenes.capture import camera, record
         from dozo.scenes.world_camera import CameraProjection
         from dozo.scenes.action_schema import POLICY_TCP
         from roarm_scene import add_roarm, box, quat
@@ -220,7 +221,7 @@ def execute(folder, plan):
                 annotated.save(folder/'inspection.png')
                 write_json(folder/'visibility.json',dict(schema_version=1,method='RTX semantic segmentation',
                     scene_id=plan['scene']['id'],image_size_px=[width,height],episode=episode,frame=step,
-                    rgb='inspection-rgb.png',mask='instance-mask.png',objects=metadata))
+                    rgb='inspection-rgb.png',mask='instance-mask.png',objects=metadata), mode=0o644)
 
             def reset(self, active):
                 world.reset()
@@ -306,7 +307,7 @@ def execute(folder, plan):
         backend.summary = summary
         from isaacsim.core.version import get_version
         backend.version = '.'.join(map(str,get_version()[:3]))
-        write_json(folder/'progress.json',{'stage':'Starting PhysX and RTX camera','progress':0})
+        write_json(folder/'progress.json',{'stage':'Starting PhysX and RTX camera','progress':0}, mode=0o644)
         record(folder,plan,backend)
     except BaseException:
         traceback.print_exc()

@@ -25,7 +25,7 @@ def query(path):
     try:
         connection.open()
         time.sleep(5)
-        for attempt in range(3):
+        for _ in range(3):
             connection.write(QUERY)
             connection.flush()
             deadline = time.monotonic() + 2

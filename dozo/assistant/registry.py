@@ -30,6 +30,7 @@ APIS = ("anthropic-messages", "openai-responses", "google-generative-ai", "opena
 COMPLETIONS = "openai-completions"
 # "authorization" sends a Bearer credential; the others send the key as that header's value.
 KEY_HEADERS = ("authorization", "x-api-key", "x-goog-api-key", "x-litellm-api-key")
+CATALOG_FORMATS = ("anthropic", "google", "bearer")
 STATUSES = ("legacy", "preview", "deprecated")
 PLANS = ("claude-code", "codex")
 
@@ -79,8 +80,8 @@ def check(profile):
         None.
 
     Raises:
-        ValueError: A provider has an unknown ``kind``; a hosted provider lacks an https ``base_url``, a known
-        ``run_api`` or ``key_header``; a ``known`` model has unordered or unknown levels, a default outside its levels,
+        ValueError: A provider has an unknown ``kind``; a hosted provider lacks a ``base_url``, a ``models_url``, or a
+        known ``run_api``, ``catalog_format`` or ``key_header``; a ``known`` model has unordered or unknown levels, a default outside its levels,
         a plan mode on the wrong provider, a window that is not a positive integer, or an alias that is empty or names
         another model.
     """
@@ -89,6 +90,8 @@ def check(profile):
         if kind not in KINDS:
             raise ValueError(f"The assistant registry gives {provider} an unknown kind.")
         if kind == "hosted" and (not isinstance(spec.get("base_url"), str) or spec.get("run_api") not in APIS
+                                 or not isinstance(spec.get("models_url"), str)
+                                 or spec.get("catalog_format") not in CATALOG_FORMATS
                                  or spec.get("key_header") not in KEY_HEADERS):
             raise ValueError(f"The assistant registry describes how to reach {provider} wrongly.")
         if kind == "plan" and provider not in PLANS:

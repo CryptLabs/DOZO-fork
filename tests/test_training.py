@@ -1,6 +1,6 @@
 """Training queue, checkpoint publication and physics-data regression tests."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import os
 from pathlib import Path
@@ -17,7 +17,7 @@ import numpy as np
 
 from dozo.data import DatasetStore
 from dozo.data.integrity import IntegrityError, digest_json
-from dozo.training import TrainingQueue
+from dozo.training.queue import TrainingQueue
 from dozo.robot_learning.world_models.residual_linear.residual_linear_dynamics import (
     RESIDUAL_LINEAR_GRASP, RESIDUAL_LINEAR_JOINT, collect_moments, predict_residual_linear,
 )
@@ -63,6 +63,50 @@ class TrainingTests(unittest.TestCase):
             (folder/"trajectory.jsonl").write_text("".join(json.dumps(x)+"\n" for x in readings))
             sources.append((row, folder))
         return self.store.create("unit", sources)["id"]
+
+    def test_unreadable_job_does_not_hide_other_rows(self):
+        version = self.version()
+        first = self.queue.enqueue(version, epochs=1)
+        second = self.queue.enqueue(version, epochs=2)
+        with self.queue._db(write=True) as db:
+            db.execute("UPDATE jobs SET metrics='{' WHERE id=?", (second["id"],))
+        with self.assertLogs(level="WARNING"):
+            rows = {row["id"]: row["state"] for row in self.queue.jobs()}
+        self.assertEqual(rows, {first["id"]: "queued", second["id"]: "unreadable"})
+
+    def test_damaged_queued_records_fail_once_without_blocking_the_next_claim(self):
+        version = self.version()
+        broken = []
+        for column, raw in (("metrics", '{"private":"example"'), ("launch_settings", '['),
+                            ("checkpoint_card", '{}'), ("metrics", 'null'), ("metrics", '{"loss":1e999}'),
+                            ("epochs", 0), ("learning_rate", "invalid"), ("request_id", b"bad")):
+            identity = self.queue.enqueue(version, epochs=1)["id"]
+            with self.queue._db(write=True) as db:
+                previous = db.execute(f"SELECT {column} FROM jobs WHERE id=?", (identity,)).fetchone()[0]
+                db.execute(f"UPDATE jobs SET {column}=? WHERE id=?", (raw, identity))
+            broken.append((identity, column, previous))
+        healthy = self.queue.enqueue(version, epochs=1)["id"]
+        with self.assertLogs("dozo.training.queue", level="WARNING") as logs:
+            for _ in broken:
+                self.assertTrue(run_once(self.queue, "cpu"))
+            self.assertTrue(run_once(self.queue, "cpu"))
+            self.assertFalse(run_once(self.queue, "cpu"))
+            states = {row["id"]: row["state"] for row in self.queue.jobs()}
+        self.assertNotIn("private", str(logs.output))
+        self.assertEqual(states.pop(healthy), "completed")
+        self.assertEqual(set(states.values()), {"unreadable"})
+        self.assertEqual(self.queue.health()["counts"], {"failed": len(broken), "completed": 1})
+        events = {row["id"]: row for row in self.queue.terminal_events(0)}
+        for identity, column, previous in broken:
+            self.assertEqual((events[identity]["state"], events[identity]["attempt"]), ("failed", 1))
+            self.assertNotIn("private", events[identity]["detail"])
+            with self.assertRaises(IntegrityError):
+                self.queue.retry(identity)
+            with self.queue._db(write=True) as db:
+                db.execute(f"UPDATE jobs SET {column}=? WHERE id=?", (previous, identity))
+            self.queue.retry(identity)
+            self.assertTrue(run_once(self.queue, "replacement"))
+            self.assertEqual(self.queue.get(identity)["state"], "completed")
 
     def test_workspace_defaults_replay_and_one_run_override(self):
         from dozo.core.workspace_settings import WorkspaceSettings
@@ -190,6 +234,26 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual((events[0]["state"], events[0]["detail"], events[0]["attempt"]),
                          ("failed", "original failure", 1))
 
+    def test_compute_rows_name_a_start_that_is_older_than_the_event_history(self):
+        version = self.version()
+        failed, running, waiting, cancelled = (self.queue.enqueue(version, epochs=1)["id"] for _ in range(4))
+        self.queue.claim("first", identity=failed)
+        self.queue.fail("first", failed, "fixture recorder closed")
+        self.queue.claim("second", identity=running)
+        self.queue.cancel(cancelled)
+        with closing(sqlite3.connect(self.queue.path)) as db, db:
+            for statement in ("DROP TRIGGER job_submitted", "DROP TRIGGER job_state_changed", "DROP TABLE job_events", "PRAGMA user_version=6"):
+                db.execute(statement)
+        migrated = TrainingQueue(self.root)
+
+        def rows():
+            return {row["id"]: (row["meter_start"], row["start_unknown"]) for row in migrated.compute_jobs(0)}
+
+        self.assertEqual(rows(), {failed: (None, True), running: (None, True), waiting: (None, False), cancelled: (None, False)})
+        migrated.fail("second", running, "fixture recorder closed")
+        migrated.retry(failed)
+        self.assertEqual(rows(), {failed: (None, False), running: (None, True), waiting: (None, False), cancelled: (None, False)})
+
     def test_failed_attempt_survives_retry_and_restart(self):
         identity = self.queue.enqueue(self.version(), epochs=1)["id"]
         self.queue.claim("first-worker")
@@ -205,6 +269,31 @@ class TrainingTests(unittest.TestCase):
                          ("fixture recorder closed", "first-worker"))
         self.assertEqual(job["events"][-1]["worker"], "second-worker")
         self.assertIsNone(job["error"])
+
+    def test_compute_rows_start_at_the_claim_of_the_run_they_show(self):
+        version = self.version()
+        run, again, waiting = (self.queue.enqueue(version, epochs=1)["id"] for _ in range(3))
+
+        def starts():
+            return {row["id"]: row["meter_start"] for row in self.queue.compute_jobs(0)}
+
+        def claims(identity):
+            return [e["at"] for e in self.queue.detail(identity)["events"] if e["event"] == "claimed"]
+
+        self.assertEqual(starts(), {run: None, again: None, waiting: None})
+        self.queue.claim("first", identity=run)
+        self.queue.claim("second", identity=again)
+        self.assertEqual(starts(), {run: claims(run)[0], again: claims(again)[0], waiting: None})
+        self.queue.disconnect("second")
+        self.assertIsNone(starts()[again])  # It waits once more.
+        self.queue.claim("third", identity=again)
+        self.queue.fail("third", again, "fixture recorder closed")
+        self.queue.fail("first", run, "fixture recorder closed")
+        self.assertEqual(starts(), {run: claims(run)[0], again: claims(again)[1], waiting: None})
+        self.queue.retry(again)
+        self.queue.cancel(again)
+        self.queue.cancel(waiting)
+        self.assertEqual(starts(), {run: claims(run)[0], again: None, waiting: None})
 
     def test_concurrent_enqueue_claim_and_recovery(self):
         version = self.version()
@@ -412,8 +501,9 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(self.queue.checkpoint_rows(), rows)
         with closing(sqlite3.connect(self.queue.path)) as db, db:
             db.execute("UPDATE jobs SET checkpoint=json_set(checkpoint,'$.weights[0][0]',42)")
-        with self.assertRaises(IntegrityError):
-            self.queue.checkpoint_rows()
+        with self.assertLogs(level="WARNING"):
+            damaged, = self.queue.checkpoint_rows()
+        self.assertEqual((damaged["state"], damaged["files"]), ("unreadable", []))
         with self.assertRaises(IntegrityError):
             self.queue.checkpoint(job["id"])
         with self.assertRaises(IntegrityError):
@@ -645,6 +735,52 @@ class TrainingTests(unittest.TestCase):
             proc.terminate()
             proc.wait(timeout=8)
 
+    def test_slot_killed_by_a_signal_fails_only_its_own_job(self):
+        version = self.version()
+        proc = subprocess.Popen([sys.executable, "-m", "dozo.training.worker", "--workers", "2", "--root", str(self.root)])
+        try:
+            bad = self.queue.enqueue(version, epochs=500)["id"]
+            healthy = self.queue.enqueue(version, epochs=30)["id"]
+            killed, deadline = set(), time.monotonic() + 30
+            while self.queue.get(bad)["state"] != "failed" and proc.poll() is None and time.monotonic() < deadline:
+                for worker in self.queue.health()["workers"]:
+                    if worker["job_id"] == bad and worker["pid"] not in killed:
+                        killed.add(worker["pid"])
+                        os.kill(worker["pid"], signal.SIGKILL)
+                time.sleep(.01)
+            failed = self.queue.get(bad)
+            self.assertEqual((failed["state"], failed["attempts"], len(killed)), ("failed", 3, 3))
+            self.assertIn("signal 9", failed["error"])
+            later = self.queue.enqueue(version, epochs=1)["id"]
+            while self.queue.get(later)["state"] != "completed" and time.monotonic() < deadline:
+                time.sleep(.02)
+            for identity in (healthy, later):
+                job = self.queue.get(identity)
+                self.assertEqual((job["state"], job["attempts"]), ("completed", 1))
+            self.assertIsNone(proc.poll())
+            # An operator can still run the failed job again from its last epoch.
+            self.queue.retry(bad)
+            while self.queue.get(bad)["state"] != "completed" and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertEqual(self.queue.get(bad)["state"], "completed")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=8)
+
+    def test_slot_that_dies_before_claiming_backs_off_and_a_changed_configuration_still_exits(self):
+        from types import SimpleNamespace
+        from dozo.training import worker
+        self.queue.enqueue(self.version(), epochs=1)
+        for code, error in ((-signal.SIGSEGV, None), (1, "exited unexpectedly")):
+            started, ticks = [], iter(range(20))
+            spawn = lambda *a, **k: started.append(a) or SimpleNamespace(poll=lambda: code, returncode=code, terminate=lambda: None, wait=lambda timeout: code)
+            with (self.subTest(code=code), patch.object(worker, "shutdown_requested", return_value=lambda: next(ticks, None) is None),
+                  patch.object(worker, "demand_wait", lambda path: nullcontext(lambda timeout: None)),
+                  patch.object(worker.subprocess, "Popen", side_effect=spawn)):
+                with self.assertRaisesRegex(RuntimeError, error) if error else nullcontext():
+                    worker.supervise(self.queue, 1)
+            self.assertEqual(len(started), 1)
+
     def test_empty_executor_probe_is_read_only_and_busy_gpu_still_backs_off(self):
         from unittest.mock import Mock
         from dozo.training import worker
@@ -708,6 +844,34 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(tuned["parent_job_id"], job["id"])
             self.assertGreater(tuned["mean_height_by_bin"]["0"], first["mean_height_by_bin"]["0"])
             self.assertEqual(self.queue.get(child["id"])["metrics"]["validation_samples"], 40)
+
+    def test_invalid_request_messages_precede_admission(self):
+        version = self.version()
+        settings = self.queue.config.training
+        cases = (
+            (dict(request_id="bad key"), "Invalid request_id"),
+            (dict(workspace_revision="bad"), "Invalid workspace training revision."),
+            (dict(version_id=""), "Select a dataset version"),
+            (dict(epochs=True), f"epochs must be an integer from 1 to {settings.max_epochs}"),
+            (dict(learning_rate=0), f"learning_rate must be in (0, {settings.max_learning_rate}]"),
+            (dict(parent_job_id=42), "Invalid parent training job"),
+            (dict(gpu_indices=[0]), "Numerical fine-tuning requires exactly one GPU. Training from scratch uses CPU."),
+            (dict(parent_job_id="missing"), "Unknown parent training job"),
+            (dict(recipe="missing"), "This training recipe is unavailable for the registered numerical channels"),
+            (dict(recipe=RESIDUAL_LINEAR_JOINT.name), "This training recipe is incompatible with the selected data channel"),
+            (dict(recipe=RESIDUAL_LINEAR_GRASP.name, parent_job_id="missing"),
+             "Fine-tuning requires a completed compatible parent checkpoint"),
+        )
+        for invalid, message in cases:
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError) as raised:
+                    self.queue.enqueue(**{"version_id": version, **invalid})
+                self.assertEqual(str(raised.exception), message)
+        manifest = self.store.get(version)
+        with patch.object(DatasetStore, "get", return_value={**manifest, "splits": {"train": []}}):
+            with self.assertRaisesRegex(ValueError, "^Selected version has no training transitions$"):
+                self.queue.enqueue(version)
+        self.assertFalse(self.queue.jobs())
 
     def test_invalid_jobs_do_not_enter_the_queue(self):
         v=self.version()

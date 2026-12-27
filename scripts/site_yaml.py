@@ -46,5 +46,9 @@ def apply_site_yaml(path: Path, settings: dict) -> dict:
             else:
                 target[key] = value
 
+    arms = overrides.get("arms")
+    if isinstance(arms, dict) and "ports" in arms:
+        # Channels are the only optional keys of a profile. A merge could add one and never remove one.
+        settings["arms"]["ports"] = {}
     merge(settings, overrides)
     return settings

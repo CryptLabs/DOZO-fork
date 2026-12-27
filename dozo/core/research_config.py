@@ -1,6 +1,6 @@
 """Validated, immutable snapshots of the research settings shared by HTTP, workers and readers."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, fields
 from functools import lru_cache
 from hashlib import sha256
@@ -262,6 +262,42 @@ def research_config():
         raise ConfigError(f"Cannot load {CONFIG_PATH}: {exc}") from exc
 
 
+def check_overrides(path):
+    """Raise ConfigError with each saved operator override that this release's profile does not accept."""
+    base = CONFIG_PATH.read_bytes()
+
+    def problem(raw):
+        try:
+            _effective(base, raw)
+        except (KeyError, ValueError, TypeError, OverflowError) as exc:
+            return exc
+
+    try:
+        saved = Path(path).read_bytes()
+    except FileNotFoundError:
+        return
+    if (reason := problem(saved)) is None:
+        return
+    try:
+        rejected = [f"{group}.{key} = {json.dumps(value)}" for group, values in json.loads(saved).items()
+                    for key, value in values.items() if problem(json.dumps({group: {key: value}}).encode())]
+    except (ValueError, AttributeError):
+        rejected = []
+    raise ConfigError(f"{path} does not fit this release: " + (", ".join(rejected) or "check its settings") + f" ({reason})")
+
+
+def settings_revision(profile=None):
+    """The revision of the settings in effect, or None when they cannot be read. A study run records it.
+
+    With ``profile``, the bytes of a profile, it is the revision of that profile alone. A registered machine gets
+    only the profile, because the operator's saved settings stay on the gateway.
+    """
+    try:
+        return research_config().revision if profile is None else _decode(profile).revision
+    except (ConfigError, OSError, KeyError, ValueError, TypeError, OverflowError):
+        return None
+
+
 @contextmanager
 def checked_defaults(expected, *, writing=False):
     """Pin the verified site revision while updating site or workspace defaults."""
@@ -274,8 +310,10 @@ def checked_defaults(expected, *, writing=False):
         yield base, current, overlay
 
 
-def save_research_defaults(expected, changes):
-    """Compare and replace under one lock shared by all HTTP processes on the research host."""
+def save_research_defaults(expected, changes, *, ownership=nullcontext()):
+    """Compare and replace under one lock shared by all HTTP processes on the research host.
+
+    ``ownership`` rechecks the administrator inside that lock, around the write."""
     with checked_defaults(expected, writing=True) as (base, current, overlay):
         original = current.public()
         del original["revision"]
@@ -288,7 +326,8 @@ def save_research_defaults(expected, changes):
             diff = {key: candidate[group][key] for key in keys if candidate[group][key] != base[group][key]}
             if diff:
                 overrides[group] = diff
-        write_json(overlay, overrides, mode=0o644, sort_keys=True)
+        with ownership:
+            write_json(overlay, overrides, mode=0o644, sort_keys=True)
         # Freeze the revision from the exact representation that readers will load
         # (e.g. a restored integer-valued default originally written as 1.0).
         return _decode(_canonical(_merge_defaults(base, overrides)))

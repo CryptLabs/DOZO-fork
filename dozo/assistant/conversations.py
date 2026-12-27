@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import tempfile
 import threading
 import time
@@ -68,6 +69,22 @@ def _digest(value):
         collide; the meta line still stores the full account id.
     """
     return hashlib.sha256(value.encode()).hexdigest()[:24]
+
+
+def forget(root, workspace, user):
+    """Remove the retired owner's transcripts, drafts and rebuildable indexes."""
+    sessions = home(root) / "sessions"
+    spaces = [sessions / _digest(workspace)] if workspace else sessions.glob("*")
+    for space in spaces:
+        if not re.fullmatch("[a-f0-9]{24}", space.name) or space.is_symlink():
+            continue
+        folders = [space / _digest(user)] if user else space.glob("*")
+        for folder in folders:
+            if not re.fullmatch("[a-f0-9]{24}", folder.name):
+                continue
+            with _folder_lock(folder):
+                if folder.is_dir() and not folder.is_symlink():
+                    shutil.rmtree(folder)
 
 
 def _folder(root, user, workspace):
@@ -390,7 +407,8 @@ def append(root, user, workspace, sid, entries):
             seq = last.get("seq", 0)
             stored = [{**entry, "seq": seq + index, "at": entry.get("at", time.time())}
                       for index, entry in enumerate(entries, 1)]
-            stream.writelines(map(_line, stored))
+            # One write, so that a reader of the file does not find a part of these rows.
+            stream.write(b"".join(map(_line, stored)))
             stream.flush()
             os.fsync(stream.fileno())
         # Advance an existing projection only from the exact prefix just extended. An
@@ -426,7 +444,8 @@ def _advance(item, events):
     """Fold new events into a summary dict in place.
 
     Args:
-        item (dict): Summary. Updated keys are ``updated_at`` (float),
+        item (dict): Summary. Updated keys are ``updated_at`` (float, never
+            moved back),
             ``cursor`` (int), ``messages`` (int, incremented on ``type == "user"``),
             ``state`` (str, replaced on ``type == "turn"`` from ``event["state"]``),
             and ``model`` (str, set when an assistant event has a model).
@@ -437,7 +456,8 @@ def _advance(item, events):
         dict: The same ``item``.
     """
     for event in events:
-        item["updated_at"] = event["at"]
+        # A branch copies events that are older than itself. Retention goes by this time.
+        item["updated_at"] = max(item["updated_at"], event["at"])
         item["cursor"] = event.get("seq", item["cursor"])
         kind = event["type"]
         if kind == "user":

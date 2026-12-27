@@ -4,7 +4,7 @@
 // docs/integrations in the repository. The open tab is kept in ?tab= so a link or reload reopens it. main.tsx loads
 // this page lazily for the "integrations" route.
 import { routeHref } from "../routes";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { hardwareHref } from "../hardware/libraryApi";
 import {
   ExternalReadings,
@@ -28,24 +28,26 @@ type Tab = "adapters" | "hub" | "hardware" | "contracts";
  *  Registered adapters. */
 export default function IntegrationsPage() {
   const canViewHardware = useWorkcellAccess();
-  const [tab, setTab] = useState<Tab>(() => {
-      const value = new URLSearchParams(location.search).get("tab");
-      return value === "hub" ||
-        value === "contracts" ||
-        (value === "hardware" && canViewHardware)
-        ? value
-        : "adapters";
-    }),
-    // Bumped to reread the adapter list after a registration.
-    [revision, reload] = useState(0);
+  const [query, setQuery] = useState(() => new URLSearchParams(location.search));
+  useEffect(() => {
+    // Search and history can open an adapter without remounting this page or clearing filters.
+    const read = () => setQuery(new URLSearchParams(location.search));
+    window.addEventListener("popstate", read);
+    return () => window.removeEventListener("popstate", read);
+  }, []);
+  const value = query.get("tab");
+  const tab: Tab = value === "hub" || value === "contracts" || (value === "hardware" && canViewHardware)
+    ? value : "adapters";
+  const [revision, reload] = useState(0);
   const hardware = useExternalReadings(canViewHardware && tab === "hardware");
-  // Replace rather than push the history entry: switching tabs is not a navigation Back should undo.
+  // Switching tabs or closing an inspector should not create another history entry.
   function show(next: Tab) {
     const url = new URL(location.href);
     if (next === "adapters") url.searchParams.delete("tab");
     else url.searchParams.set("tab", next);
+    url.searchParams.delete("adapter");
     history.replaceState(history.state, "", url);
-    setTab(next);
+    setQuery(url.searchParams);
   }
   return (
     <section className="int-page">
@@ -64,7 +66,8 @@ export default function IntegrationsPage() {
         label="Integration view"
       />
       {tab === "adapters" && (
-        <AdapterList revision={revision} refresh={() => reload((r) => r + 1)} />
+        <AdapterList requested={query.get("adapter")} dismiss={() => show("adapters")}
+          revision={revision} refresh={() => reload((r) => r + 1)} />
       )}
       {tab === "hub" && (
         <HubImports

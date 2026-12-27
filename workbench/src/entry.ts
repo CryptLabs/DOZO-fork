@@ -1,6 +1,18 @@
 import { isWorkbenchPath, loginDestination } from "./loginDestination";
 import { routeFromLocation } from "./routes";
 
+// A new release can retire a startup chunk between requests. Only retry during
+// boot, before there can be a draft, and never reload for optional or idle imports.
+window.addEventListener("vite:preloadError", event => {
+  if (!document.getElementById("boot") || String(event.payload).includes("AssistantWindow-")) return;
+  try {
+    const key = "dozo.boot.retry";
+    if (sessionStorage.getItem(key) === import.meta.url) return;
+    sessionStorage.setItem(key, import.meta.url);
+    location.reload();
+  } catch { /* Storage is optional. Keep the normal error and manual retry. */ }
+});
+
 const original = new URL(location.href);
 const httpError = document.querySelector<HTMLMetaElement>('meta[name="dozo-http-status"]')?.content;
 const returning = original.pathname === "/login" && original.searchParams.has("next");
@@ -31,7 +43,7 @@ if (httpError) {
   }
   const siteModule = "/workbench/site.js";
   // Start the session check as soon as the profile and auth code are available.
-  Promise.all([import(/* @vite-ignore */ siteModule), import("./auth"), import("./AuthEntry")]).catch(() => {
+  Promise.all([import(/* @vite-ignore */ siteModule), import("./AuthEntry")]).catch(() => {
     const status = document.getElementById("boot-status");
     document.getElementById("boot-retry")?.removeAttribute("hidden");
     document.getElementById("boot")?.setAttribute("data-failed", "");

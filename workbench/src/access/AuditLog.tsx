@@ -120,9 +120,9 @@ export function AuditLog({ directory, revision, retry }: { directory: Directory 
           <option value="legacy">Existing lab resources</option>
           {(directory?.workspaces ?? []).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
         </Select>
-        <label className="audit-date">From <input className="input" type="date" value={filters.from} max={filters.to || undefined}
+        <label className="audit-date">From <input className="input compact" type="date" value={filters.from} max={filters.to || undefined}
           onChange={(e) => set("from")(e.target.value)} /></label>
-        <label className="audit-date">To <input className="input" type="date" value={filters.to} min={filters.from || undefined}
+        <label className="audit-date">To <input className="input compact" type="date" value={filters.to} min={filters.from || undefined}
           onChange={(e) => set("to")(e.target.value)} /></label>
         {filtered && <button type="button" className="btn" onClick={() => setFilters(none)}>Clear filters</button>}
         <span className="spacer" />

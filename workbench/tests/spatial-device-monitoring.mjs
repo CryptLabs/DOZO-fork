@@ -67,6 +67,10 @@ try {
   await page.goto(origin + "/workbench/#spatial");
   // The panel menu offers every built-in source and the registered device.
   await page.getByRole("button", { name: "Panels", exact: true }).click();
+  const findPanel = page.getByRole("searchbox", {name:"Find a panel"});
+  await findPanel.fill("Camera feed");
+  assert.equal(await page.locator("#panels").getByRole("checkbox").count(), 1);
+  await findPanel.clear();
   const panelFilter = "Panel monitoring source";
   const panelDevices = await options(panelFilter);
   for (const key of ["research", "workcell", "camera", "arm_A", "arm_B", "instance-" + id]) {
@@ -75,8 +79,7 @@ try {
   await select(panelFilter, "research");
   const menu = page.getByRole("region", { name: "Workspace panels" });
   const open = async name => {
-    const toggle = menu.getByRole("button", { name, exact: true });
-    if (await toggle.getAttribute("aria-pressed") !== "true") await toggle.click();
+    await menu.getByRole("checkbox", { name, exact: true }).check();
   };
   await open("Simulation Computer utilization");
   // Spatial opens without chart windows. Add the Onboard Computer's beside the Simulation Computer's.
@@ -110,7 +113,7 @@ try {
 
   // Instruments → Trends: each source offers only its own metrics, and each shows its fixture value.
   await page.goto(origin + "/workbench/?panel=instruments");
-  await page.getByRole("tab", { name: "Trends" }).click();
+  await page.getByRole("button", { name: "Trends" }).click();
   const deviceFilter = "Instrument monitoring source";
   await select(deviceFilter, "camera");
   const cameraMetrics = await options("Instrument metric");

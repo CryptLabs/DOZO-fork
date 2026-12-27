@@ -39,13 +39,13 @@ export function capture(page: RouteId, options: { tables: boolean; selection: bo
   const tables = options.tables ? [...main.querySelectorAll("table")].filter(t => outside(t) && visible(t)).slice(0, 3).map(t => {
     const head = [...(t.querySelector("thead tr:last-child") ?? t.querySelector("tr"))?.querySelectorAll("th, td") ?? []].map(c => clean(c.textContent, 60));
     // A single cell spanning the table is an empty, loading or error message.
-    const rows = [...t.tBodies].flatMap(body => [...body.rows])
-      .filter(row => row.cells.length && !(row.cells.length === 1 && row.cells[0].colSpan > 1) && visible(row))
-      .slice(0, 40).map(row =>
+    const all = [...t.tBodies].flatMap(body => [...body.rows])
+      .filter(row => row.cells.length && !(row.cells.length === 1 && row.cells[0].colSpan > 1));
+    const rows = all.filter(visible).slice(0, 40).map(row =>
         [...row.cells].slice(0, 14).map(c => clean(c.getAttribute("aria-label") || c.textContent, 160)));
     const caption = clean(t.getAttribute("aria-label") || t.querySelector("caption")?.textContent ||
       document.getElementById(t.getAttribute("aria-labelledby") ?? "")?.textContent || "Table", 120);
-    return { caption, columns: head.slice(0, 14), rows };
+    return { caption, columns: head.slice(0, 14), rows, ...(all.length > rows.length ? { rows_total: all.length } : {}) };
   }) : [];
   const selection = options.selection ? safeSelection(main, getSelection()) : "";
   return {
@@ -55,12 +55,15 @@ export function capture(page: RouteId, options: { tables: boolean; selection: bo
 }
 
 export const rowCount = (n: number) => n === 1 ? "1 row" : n + " rows";
+/** The rows of a captured table, with the size of the table when only a part of it is sent. */
+export const sentRows = (t: { rows: string[][]; rows_total?: number }) =>
+  t.rows_total ? `${t.rows.length} of ${rowCount(t.rows_total)}` : rowCount(t.rows.length);
 
 /** A short line per item for "What is sent". */
 export function describe(context: PageContext) {
   return [
     ...context.items,
-    ...(context.tables ?? []).map(t => `${t.caption} · ${rowCount(t.rows.length)} × ${t.columns.length} ${t.columns.length === 1 ? "column" : "columns"}`),
+    ...(context.tables ?? []).map(t => `${t.caption} · ${sentRows(t)} × ${t.columns.length} ${t.columns.length === 1 ? "column" : "columns"}`),
     ...(context.selection ? ["Selection · " + context.selection.slice(0, 80) + (context.selection.length > 80 ? "…" : "")] : []),
   ];
 }

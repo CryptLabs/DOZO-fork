@@ -58,7 +58,7 @@ export function CatalogPicker({ library, onImported, onImporting }: {
     disabled={!!busy} onClick={() => retry(n => n + 1)}>Retry</button>}>Could not read {unread.join(", ")}.</Banner>;
   if (!catalogs.length && readError) return readError;
   if (!catalogs.length) return (
-    <div className="hw-catalog-empty">
+    <div className="empty-note with-action">
       {error && <Banner tone="danger">{error}</Banner>}
       <p className="label">Link a public library to choose a model with its files, maker and type filled in.</p>
       {suggested && <button type="button" className="btn lg primary" disabled={!!busy} onClick={link}>

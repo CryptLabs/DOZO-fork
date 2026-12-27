@@ -1,6 +1,6 @@
 # DOZO project operations and engineering audit
 
-This guide covers the two-host DOZO installation, the route from a saved scene to a trained policy, and the evidence to inspect when something goes wrong. [Chinese edition](project-operations.zh-CN.md) · [Scene editor](scene-studio.en.md) · [Open the workbench](/workbench/?studio=scene#simulation)
+This guide covers the two-host DOZO installation: which component owns each record, how to trace a failed request, and how to build, publish and recover a release. [Chinese edition](project-operations.zh-CN.md) · [Scene editor](scene-studio.en.md) · [Open the workbench](/workbench/?studio=scene#simulation)
 
 ## Who owns each record
 
@@ -18,14 +18,26 @@ This guide covers the two-host DOZO installation, the route from a saved scene t
 
 In the browser Network tab, copy the response header `X-Request-ID`. The gateway generates a fresh ID for each HTTP request. Find the same `request_id` with `journalctl -u dozo-sim-viewer -o cat --since "15 minutes ago" | grep -F 'REQUEST_ID'`. A completed request records its route family, method, HTTP status, outcome and elapsed milliseconds. Use `wait_ms` for the wait until headers are parsed, `handler_ms` for processing until the response status is chosen and `duration_ms` for processing including transmission. Connection admission and TLS setup happen before request IDs exist. For numerical job failures use the job ID with `journalctl -u dozo-training`.
 
+For a 400 response, send a UTF-8 `application/json` object with unique field names and finite numbers. A repeated field returns “Duplicate JSON field.” A launch bound to a world must specify `mode`. A 403 during an RSI update can mean that editor access ended while the request was in progress. Check the active workspace and current role.
+
+If the database is busy, the gateway returns 503 with `Retry-After: 1`. Wait at least one second and check the record before repeating a write. A host file permission failure also returns 503. Use the request ID to check storage and the service account’s access. If a simulation cannot start, the response and run report direct you to the service log. A waiting study shows only the exception type. Neither exposes the host path.
+
 Gateway and training services write one JSON event per line to stderr. The host journal controls retention and rate limits. The formatter preserves exception type and up to eight module, function and line references. Keep messages free of credentials, prompts, query strings, private paths and raw exception text. The account audit trail and experiment evidence have separate retention rules. See [remote study logs](compute.en.md) for the size limit and where to find a retained original.
+
+After a listener address change, only requests admitted before the switch can finish on the old address. Reconnect to the active address. A 404 for a missing scene file also has a request ID in the service log.
+
+An interrupted hardware draft cleanup keeps both possible directory names in the draft queue so a previous gateway can finish removal after rollback. Before retirement commits, the gateway moves the current and legacy indexes out of the paths used by earlier readers. A failed transaction restores them. If the process stops during that move, an expired, unpublished draft may be unavailable until the next sweep. Leave the queue entries and the hidden `.expired-*` directories to the sweeper. Before reverting to a release that ignores retirement markers, let the current gateway finish any retirements that began on an earlier release. The database blocks new model bindings to a retired draft even after a gateway rollback. To use those bytes again, upload or import the package again.
+
+After the upgrade, account and workspace deletions queue assistant cleanup in the same database transaction, including deletions made by a rolled-back gateway. The earlier gateway does not enforce this queue. During a rollback, revoke retired keys at the provider and wait for the upgraded gateway to finish cleanup before configuring the assistant under a reused administrator ID. Records written under that ID while deletion is pending can also be removed.
+
+The upgraded gateway checks the workspace and the account that saved a key before scheduled or manual catalog refreshes, local server discovery and new turns. An editor can replace an unavailable key with a different one. If a full cleanup scan fails, the gateway still checks each owner individually. It skips a key if retirement is pending or ownership cannot be checked. A reissued administrator can still manage the site, but assistant requests return 503 until cleanup completes. If the entire queue is unavailable, assistant access and scheduled refreshes pause. Check the gateway log and restore access to the account database. Cleanup and refresh retry automatically.
 
 ## Build, test and release
 
 When reporting an issue, include the request ID, time, workspace and relevant run ID. A response status alone cannot confirm that the entire body reached the client. Check the outcome for a disconnect or timeout.
 
 
-Publish the complete research platform from the intended checkout with one command. For a terminal sudo prompt append `--sudo-interactive`. The deployer builds and seals the UI and handbook, bundles the assistant worker, installs the runtime dependencies, creates and restores a backup, compares protected state, activates the release and checks the live HTTPS entry. Read the [agent deployment guide](agent-deployment.en.md) for requirements, receipt fields and retries.
+Publish the complete research platform from the intended checkout with one command. For a terminal sudo prompt append `--sudo-interactive`. The deployer builds and seals the UI and handbook, bundles the assistant worker, installs the runtime dependencies, creates and restores a backup, compares protected state, activates the release and checks the live HTTPS entry. The training service starts after the gateway and Studio have answered. When a check fails, the previous release returns with its own databases. Read the [agent deployment guide](agent-deployment.en.md) for requirements, receipt fields and retries.
 
 ```bash
 python3 scripts/deploy_project.py simulation --deploy
@@ -50,11 +62,15 @@ python3 scripts/deploy_project.py simulation --preflight --external-gpu-root /sr
 
 With `rsi` installed, preflight lists active lines under `pending_work` and blocks deployment until admissions have stopped. On the research host, run the command printed after `run`. It sets `PYTHONPATH` to the installed runtime and invokes its virtual environment. The drain waits for any admission already in progress. Repeat preflight until all generation runs finish. **Every gateway restart clears the drain marker.** If the gateway restarts before deployment, drain again and repeat preflight. To cancel maintenance, use the same command with `undrain`. [RSI releases](rsi.en.md#code-changes-and-releases)
 
+A release replaces the shipped profiles under `configs/`. If a shipped JSON profile on the host differs from the last release, the deployment stops before any service and names every such file. This also applies when the same release is deployed again. Carry each change into the same file of the checkout, or into the local override file that the message names if it accepts the setting. Then copy the file of the checkout over the one on the host and deploy again. Preflight lists these files under `edited_profiles`, and a backup includes them. For a lasting change, edit the checkout or the local override file.
+
 The separate `jetson` role is for device-service changes. A research host platform release uses the existing account database and requires no Jetson installation.
 
 An existing SSH multiplex connection can be selected with `--ssh-control /path/to/socket`. Use `--user` or `--root` for a different deployment account or existing install root. Local development installs Node dependencies in `workbench/node_modules/` and builds into `workbench/dist/`. The research host receives the packaged UI at `/opt/dozo/current/workbench/`. The Jetson receives the device service. The three new locked dependencies are Radix Select 2.4.1 for fixed choices, Downshift 9.5.0 for editable suggestions and Media Chrome 4.19.5 for playback. [Radix Select](https://www.radix-ui.com/primitives/docs/components/select) · [Downshift](https://www.downshift-js.com/use-combobox/) · [Media Chrome](https://www.media-chrome.org/docs/en/react/get-started)
 
-On a host with a separate system disk, add `--backup-dir $HOME/dozo-backups` to the deployment command to store the new backup and verified restore there. The default is the `dozo-backups` directory beside the installation. The command prints the final journal path.
+On a host with a separate system disk, add `--backup-dir /home/SERVICE_ACCOUNT/dozo-backups` to the deployment command to store the new backup and verified restore there. This is an absolute path on the research host, outside the installation. A `$HOME` in your shell expands on the build machine, so write the path in full. The default is the `dozo-backups` directory beside the installation. The command prints the final journal path.
+
+Every update leaves a `release-*` directory there with the backup in `state` and its verified copy in `restore`. Neither is removed automatically. Once a release has proved itself in use, delete the `release-*` directories of earlier updates on the host and keep at least the newest one. They hold accounts and private keys, so do not copy them to a shared place.
 
 ### Publish and recover a research release
 
@@ -78,7 +94,7 @@ backup="$backup_parent"/state-$(date -u +%Y%m%dT%H%M%SZ)
 python3 "$stage/overlay/deploy/research_backup.py" create "$root" "$backup"
 ```
 
-Run the printed activation command. A sibling candidate shares unchanged ordinary files with the previous installation. Its Python environment, accounts and private keys are independent copies. Activation checks the entire candidate, the account credential rows and the bundle, then exchanges both directories with a single filesystem operation. Linux requires same-filesystem directories with support for `renameat2` exchange. An installed root containing a separate mount is rejected before copying. Retain sufficient disk space for private copies and new files. Retry an interrupted release from the verified stage. A leftover candidate after a host interruption is private maintenance material and may contain stale state. Always retry against the current installation. Restart the previously active services and verify the installed role from the checkout.
+Run the printed activation command. A sibling candidate shares unchanged ordinary files with the previous installation. Its Python environment, accounts, private keys and every SQLite database below `var/dozo` are independent copies, so a new release can upgrade a database while the previous one keeps its own. Activation stops when a process writes to one of these databases after the copy. Activation checks the entire candidate, the account credential rows and the bundle, then exchanges both directories with a single filesystem operation. Linux requires same-filesystem directories with support for `renameat2` exchange. An installed root containing a separate mount is rejected before copying. Retain sufficient disk space for private copies and new files. Retry an interrupted release from the verified stage. A leftover candidate after a host interruption is private maintenance material and may contain stale state. Always retry against the current installation. Restart the previously active services and verify the installed role from the checkout.
 
 ```sh
 python3 scripts/deploy_project.py simulation --verify-only

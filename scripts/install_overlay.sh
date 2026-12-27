@@ -94,10 +94,12 @@ case "$role" in
     mkdir -p "$target/src" "$target/bin" "$target/environment" "$target/captures/live"
     cp -p "$repo/scripts/roarm_observation/snapshot.py" "$target/src/"
     find "$repo/jetson/src" -maxdepth 1 -type f -exec cp -p {} "$target/src/" \;
+    # Retire the old direct probe launcher on upgrades. Wrist requests use the on-site reviewer.
+    rm -f "$target/bin/arm-a-supervised-probe"
     find "$repo/jetson/bin" -maxdepth 1 -type f -exec cp -p {} "$target/bin/" \;
-    cp -p "$repo/web/"{workbench_http,workbench_project,site_config,telemetry_archive,host_io,access_gateway,lab_tls,security_policy}.py "$target/src/"
+    # Keep the installed imports covered by test_jetson_gateway_imports in tests/test_project_release.py.
+    cp -p "$repo/web/"{preview_server,workbench_http,workbench_project,site_config,telemetry_archive,host_io,access_gateway,session,api_routes,lab_tls,security_policy}.py "$target/src/"
     cp -p "$repo"/jetson/environment/* "$target/environment/"
-    cp -p "$repo/web/preview_server.py" "$target/src/preview_server.py"
     ;;
 esac
 mkdir -p "$target/environment" "$target/docs" "$target/configs/project"

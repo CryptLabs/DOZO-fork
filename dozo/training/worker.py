@@ -1,4 +1,4 @@
-"""Run concurrent CPU training workers against one DOZO deployment."""
+"""Run concurrent numerical training workers, on the CPU or a leased GPU, against one DOZO deployment."""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +18,9 @@ from . import numerical_cuda
 from dozo.core.paths import PACKAGE_ROOT
 from dozo.core.service_logging import configure
 from dozo.core.research_config import ArchivedConfigError, ConfigChanged, ConfigError, research_config
-from .queue import LeaseLost, TrainingQueue
+from .queue import LeaseLost, TrainingQueue, UnreadableJob
+
+MAX_KILLS = 3  # A job whose training process is killed this often fails instead of being queued again.
 
 
 def train_claim(queue, owner, job, should_stop=None):
@@ -100,7 +102,7 @@ def cuda_reservation(queue, stack):
                 fds = attempt.enter_context(gpu_devices.reservation(queue.root, [uid] if uid else None))
             except ConfigChanged:
                 continue
-            probe = (lambda: numerical_cuda.device_status(uid)) if uid else None
+            probe = (lambda uid=uid: numerical_cuda.device_status(uid)) if uid else None
             if numerical_cuda.readiness(probe)["ready"]:
                 stack.enter_context(attempt.pop_all())
                 return fds, candidate["id"]
@@ -152,7 +154,7 @@ def _run_one(queue, owner, should_stop=None):
             if not job:
                 stack.close()
                 job = queue.claim(owner)
-        except ArchivedConfigError:
+        except (ArchivedConfigError, UnreadableJob):
             return "handled"  # The claim transaction already recorded the failed attempt.
         if not job:
             return "busy"
@@ -272,6 +274,26 @@ def demand_wait(path):
         yield until_change
 
 
+def release_killed(queue, owner, sig, kills):
+    """Requeue the job of a slot that died by a signal, or fail it at its last allowed kill.
+
+    ``kills`` counts per job for the life of this service. Returns whether the slot held a job.
+    """
+    held = queue.held(owner)
+    for job_id in held:
+        kills[job_id] = kills.get(job_id, 0) + 1
+        logging.getLogger(__name__).error("Training process killed by signal %d, %d of %d", sig, kills[job_id], MAX_KILLS,
+                                          extra={"job_id": job_id})
+        if kills[job_id] >= MAX_KILLS:
+            del kills[job_id]  # An operator may retry the job from its last epoch.
+            queue.fail(owner, job_id, f"The training process was killed by signal {sig} in {MAX_KILLS} attempts, "
+                                      "for example because the machine ran out of memory. Completed epochs are kept.")
+    queue.disconnect(owner)
+    if not held:
+        logging.getLogger(__name__).error("Idle training process killed by signal %d", sig)
+    return bool(held)
+
+
 def supervise(queue, slots):
     config = queue.config
     interval = config.training.heartbeat_seconds
@@ -280,6 +302,7 @@ def supervise(queue, slots):
     owners = [f"{prefix}-{i}" for i in range(slots)]
     children = {}
     retry_after = {}
+    kills, crashed = {}, set()
 
     try:
         # A persistent reader observes committed changes even when the writer is a
@@ -292,7 +315,12 @@ def supervise(queue, slots):
                 for owner in ended:
                     proc = children.pop(owner)
                     code = proc.returncode
-                    if code not in (0, os.EX_TEMPFAIL):
+                    crashed.discard(owner)
+                    if code < 0:
+                        # One killed process must not stop the other slots and their jobs.
+                        if not release_killed(queue, owner, -code, kills):
+                            crashed.add(owner)  # Dying before it claims a job would otherwise respawn at once.
+                    elif code not in (0, os.EX_TEMPFAIL):
                         raise RuntimeError("Training worker exited unexpectedly")
                     retry_after[owner] = now + interval if code else now
                 idle = [owner for owner in owners if owner not in children]
@@ -310,7 +338,7 @@ def supervise(queue, slots):
                     for owner in idle:
                         if not pending:
                             break
-                        if retry_after.get(owner, 0) > now and "CPU" not in pending:
+                        if retry_after.get(owner, 0) > now and (owner in crashed or "CPU" not in pending):
                             continue
                         children[owner] = subprocess.Popen(
                             [sys.executable, "-m", "dozo.training.worker", "--root", queue.root,
@@ -350,7 +378,7 @@ def main():
         queue = TrainingQueue(args.root)
         try:
             job = queue.get(args.cuda_job)
-        except ArchivedConfigError as exc:
+        except (ArchivedConfigError, UnreadableJob) as exc:
             queue.fail(args.owner, args.cuda_job, exc)
             return
         if job["compute_device"] != "CUDA" or job["worker_id"] != args.owner or job["state"] != "running":
@@ -361,7 +389,7 @@ def main():
             queue.fail(args.owner, args.cuda_job, exc)
         except (ConfigChanged, ConfigError):
             # The supervisor releases the lease; the next claim resumes a committed epoch.
-            raise SystemExit(os.EX_TEMPFAIL)
+            raise SystemExit(os.EX_TEMPFAIL) from None
         except LeaseLost:
             return
         except Exception as exc:

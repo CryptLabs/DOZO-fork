@@ -91,7 +91,7 @@ def predict(folder, rgb, step, timeout):
 
 @contextmanager
 def inference_process(root, folder, plan, package, leases):
-    from dozo.training import vla_runs
+    from dozo.core.paths import vla_run_path
 
     profile = plan["policy_runtime"]
     model = plan["checkpoint"]
@@ -105,7 +105,7 @@ def inference_process(root, folder, plan, package, leases):
         "-m",
         "dozo.scenes.policy_inference",
         str(folder),
-        str(vla_runs.run_path(root, model["id"])),
+        str(vla_run_path(root, model["id"])),
         model["digest"],
         model["instruction"],
         str(limits["steps"]),

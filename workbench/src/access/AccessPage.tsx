@@ -4,7 +4,7 @@
 // main.tsx for the "access" route.
 import { useEffect, useState } from "react";
 import { useAuth, directoryChanged } from "../auth";
-import { Banner, PageHeader, useToast } from "../ui";
+import { Banner, PageHeader, Time, useToast } from "../ui";
 import { ChangePasswordDialog } from "./ChangePasswordDialog";
 import { EffectivePermissions } from "./EffectivePermissions";
 import { DirectoryPanel, type DirectoryTab } from "./DirectoryPanel";
@@ -14,10 +14,10 @@ import { ResourcesPanel } from "./ResourcesPanel";
 import { readJson, unavailableRead, errorText, postJson, type Directory, type Mutation } from "./api";
 import "./access.css";
 
-/** A tab of the page, named as its label reads. A member sees only Resources. */
-type Tab = DirectoryTab | "Resources" | "Audit log";
-/** Each tab's key in the address (`?tab=`), so a link or reload opens the same tab. The first tab has no key. */
-const keys: [Tab, string][] = [["Accounts", "accounts"], ["Teams", "teams"], ["Workspaces", "workspaces"], ["Resources", "resources"], ["Audit log", "audit"]];
+/** A tab of the page, named as its label reads. Members manage their own resources under My account. */
+type Tab = "My account" | DirectoryTab | "Resources" | "Audit log";
+/** Each tab's key in the address (`?tab=`), so a link or reload opens the same tab. The default view has no key. */
+const keys: [Tab, string][] = [["My account", "me"], ["Accounts", "accounts"], ["Teams", "teams"], ["Workspaces", "workspaces"], ["Resources", "resources"], ["Audit log", "audit"]];
 
 /**
  * What a saved directory change did, in the words of the change itself, for the success toast. Team and workspace
@@ -70,22 +70,23 @@ export default function AccessPage() {
   const auth = useAuth(),
     toast = useToast();
   const tabs: Tab[] = auth.admin
-    ? ["Accounts", "Teams", "Workspaces", "Resources", "Audit log"]
-    : ["Resources"];
+    ? ["My account", "Accounts", "Teams", "Workspaces", "Resources", "Audit log"]
+    : ["My account"];
   const fromAddress = () => {
     const key = new URLSearchParams(location.search).get("tab");
     const found = keys.find(([, k]) => k === key)?.[0];
-    return found && tabs.includes(found) ? found : tabs[0];
+    return found && tabs.includes(found) ? found : auth.admin ? "Accounts" : "My account";
   };
   const [tab, setTab] = useState<Tab>(fromAddress);
   // Replace the history entry: switching tabs is a view change, so Back leaves the page instead of stepping through tabs.
   function choose(next: Tab) {
     const url = new URL(location.href);
-    if (next === tabs[0]) url.searchParams.delete("tab");
+    if (next === (auth.admin ? "Accounts" : "My account")) url.searchParams.delete("tab");
     else url.searchParams.set("tab", keys.find(([t]) => t === next)![1]);
     history.replaceState(history.state, "", url);
     setTab(next);
   }
+  const [verifiedAt, verify] = useState<number | null>(null);
   const [directory, setDirectory] = useState<Directory | null>(null),
     [error, fail] = useState(""),
     [revision, reload] = useState(0);
@@ -106,7 +107,7 @@ export default function AccessPage() {
     const controller = new AbortController();
     readJson<Directory>("/api/admin/directory", { signal: controller.signal })
       .then((value) => {
-        if (!controller.signal.aborted) { setDirectory(value); fail(""); }
+        if (!controller.signal.aborted) { setDirectory(value); verify(Date.now() / 1000); fail(""); }
       })
       .catch((e) => {
         // Only a lost authorization clears the directory; a timeout or server error keeps the last verified one.
@@ -118,7 +119,7 @@ export default function AccessPage() {
   // dialog keeps its draft and shows the message (under the named field when there is one).
   async function save(change: Mutation) {
     if (!directory || error) throw Error("Refresh the directory before making changes.");
-    try { setDirectory(await postJson<Directory>("/api/admin/directory", change)); }
+    try { setDirectory(await postJson<Directory>("/api/admin/directory", change)); verify(Date.now() / 1000); }
     catch (e) {
       if (unavailableRead(e)) { setDirectory(null); fail(errorText(e)); }
       throw e;
@@ -136,13 +137,6 @@ export default function AccessPage() {
         <span className="badge">
           {auth.user} · {auth.admin ? "Administrator" : "Member"}
         </span>
-        {auth.access && <button className="btn" onClick={() => showPermissions(true)}>My permissions</button>}
-        <button className="btn" onClick={() => showFactor(true)}>
-          Authenticator · {auth.mfa_enabled ? "On" : "Off"}
-        </button>
-        <button className="btn" onClick={() => passwordDialog(true)}>
-          Change password
-        </button>
       </PageHeader>
       {!auth.admin && (
         <p className="label">
@@ -172,12 +166,23 @@ export default function AccessPage() {
             </button>
           }
         >
-          {directory ? "Directory update delayed. Showing the last verified entries. " : ""}{error}
+          {directory ? <>Directory update delayed. Showing entries verified at <Time at={verifiedAt} style="seconds" />. </> : "The directory could not be read. "}{error}
         </Banner>
       )}
       <section className="access-content" aria-label={tab + " management"}>
         <h2>{tab}</h2>
-        {tab === "Resources" ? (
+        {tab === "My account" ? <>
+          <div className="account-actions">
+            {auth.access && <button className="btn" onClick={() => showPermissions(true)}>My permissions</button>}
+            <button className="btn" onClick={() => showFactor(true)}>
+              Authenticator · {auth.mfa_enabled ? "On" : "Off"}
+            </button>
+            <button className="btn" onClick={() => passwordDialog(true)}>
+              Change password
+            </button>
+          </div>
+          {!auth.admin && <><h3>Resources</h3><ResourcesPanel directory={null} /></>}
+        </> : tab === "Resources" ? (
           <ResourcesPanel directory={error ? null : directory} />
         ) : tab === "Audit log" ? (
           auth.admin && <AuditLog directory={directory} revision={revision} retry={() => reload((v) => v + 1)} />

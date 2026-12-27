@@ -3,4 +3,14 @@ target-version = "py312"
 extend-exclude = ["third_party", "node_modules", "workbench/dist", "dozo/assistant/runtime/dist", "workbench/handbook-dist"]
 
 [tool.ruff.lint]
-select = ["F", "E722", "E741"]
+select = ["F", "E722", "E741", "PLE", "ASYNC", "B"]
+# B905 asks for strict= on every zip(), which would raise on unequal lengths. That changes what the code does.
+ignore = ["B905"]
+
+[tool.ruff.lint.flake8-bugbear]
+# A shared nullcontext() holds no state, so it is safe as a default argument.
+extend-immutable-calls = ["contextlib.nullcontext"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests build many closures over loop variables. The rule stays on everywhere else.
+"**/tests/**" = ["B023"]

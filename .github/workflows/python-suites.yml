@@ -1,0 +1,85 @@
+name: Python suites
+# The offline suites of `make test-python`, split so that each part ends within a few minutes. The parts of `tests`
+# cover every first letter, so a new file is always picked up. Python 3.12 exits with an error if a part finds no test.
+# These parts have no MuJoCo and skip the tests that need it. The MuJoCo part runs those files with it.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'dozo/**'
+      - 'web/**'
+      - 'jetson/**'
+      - 'simulation/**'
+      - 'scripts/**'
+      - 'configs/**'
+      - 'examples/**'
+      - 'tests/**'
+      - 'verification/**'
+      - 'requirements-dev.txt'
+      - '.github/workflows/python-suites.yml'
+permissions:
+  contents: read
+concurrency:
+  group: python-suites-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: 'tests a to o', folder: tests, pattern: 'test_[a-o]*.py'}
+          - {name: 'tests p to z', folder: tests, pattern: 'test_[p-z]*.py'}
+          - {name: 'gateway and workspaces', folder: web/tests, pattern: 'test_*.py'}
+          - {name: 'station', folder: jetson/tests, pattern: 'test_*.py'}
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init -- third_party/roarm_ws
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            scripts/setup-requirements.txt
+            web/access-requirements.txt
+            simulation/deploy/research-requirements.txt
+      # The release test builds its environments and the bundled adapter with uv.
+      - uses: astral-sh/setup-uv@v6
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m unittest discover -s ${{ matrix.folder }} -p '${{ matrix.pattern }}'
+  mujoco:
+    name: MuJoCo
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      MUJOCO_GL: egl
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init -- third_party/roarm_ws
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            scripts/setup-requirements.txt
+            web/access-requirements.txt
+            simulation/deploy/research-requirements.txt
+            simulation/mujoco/requirements.lock.txt
+      # EGL with the software renderer of Mesa, because the runner has no GPU.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libopengl0 libgl1-mesa-dri
+      - run: python -m pip install -r requirements-dev.txt -r simulation/mujoco/requirements.lock.txt
+      # Every test file that imports MuJoCo or looks for it. A skipped test fails this part, or it would go unnoticed.
+      - shell: bash
+        run: |
+          files=$(grep -lE '(import|from) mujoco|find_spec\(.mujoco' {tests,web/tests,jetson/tests}/test_*.py)
+          python -m unittest -v $files 2>&1 | tee "$RUNNER_TEMP/mujoco.log"
+          ! grep -E '^OK \(.*skipped=' "$RUNNER_TEMP/mujoco.log"

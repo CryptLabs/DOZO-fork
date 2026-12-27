@@ -1,5 +1,5 @@
 [Unit]
-Description=DOZO by CyPhAI Labs — CPU training workers
+Description=DOZO by CyPhAI Labs — numerical training workers
 After=local-fs.target
 
 [Service]
@@ -11,6 +11,8 @@ ExecStart=/opt/dozo/current/runtime/.venv/bin/python -m dozo.training.worker --r
 # Let the supervisor drain its children before systemd enforces the stop timeout.
 KillMode=mixed
 TimeoutStopSec=12
+# The supervisor handles a child that the kernel killed for memory. The default policy would stop every job.
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=3
 

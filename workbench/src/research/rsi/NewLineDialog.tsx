@@ -4,7 +4,7 @@ import { errorText } from "../../access/api";
 import { Banner, Dialog, Icon, Segmented } from "../../ui";
 import { Select } from "../../ui/Select";
 import { askToDiscard } from "../../navigationDecision";
-import { useDraftNavigationGuard } from "../../ui/useDraftNavigationGuard";
+import { useDraftNavigationGuard } from "../../useDraftNavigationGuard";
 import { parseParameter } from "../studies/api";
 import { createLine, needsReload, type RsiApproval, type RsiCatalog, type RsiGateName, type RsiLine } from "./api";
 

@@ -8,6 +8,8 @@ Type=simple
 User=dozo
 RuntimeDirectory=dozo-workbench
 RuntimeDirectoryMode=0700
+# Two services share this folder. Stopping one must not remove it under the other.
+RuntimeDirectoryPreserve=yes
 WorkingDirectory=/opt/dozo/current
 ExecStart=/opt/dozo/current/bin/camera-live
 Restart=on-failure

@@ -4,8 +4,7 @@
 // Reads go through the shared response cache, which clears on an account or workspace change. Every write is a
 // same-origin POST with `X-Workcell-Action: rsi` and the catalog's profile revision in `X-Dozo-RSI-Config`; a write
 // on a line also sends the line's `n` as `base_revision`. A missing revision answers 428 and a stale one 409.
-import { readJson } from "../../access/api";
-import { readSnapshot } from "../../responseCache";
+import { writeJson } from "../../write";
 import { submitRun } from "../../runSubmission";
 import type { Parameter } from "../studies/api";
 
@@ -328,22 +327,12 @@ export type NewLine = {
   stream_key: number;
 };
 
-// One-shot reads through the shared response cache; `signal` abandons the read. The RSI pages poll these paths
-// with usePoll, which reads through the same cache, so concurrent reads of one address share a single request.
-export const fetchCatalog = (signal?: AbortSignal) => readSnapshot<RsiCatalog>(catalogPath, signal);
-export const fetchLines = (signal?: AbortSignal) => readSnapshot<{ lines: RsiLine[] }>(linesPath, signal);
-export const fetchLine = (id: string, signal?: AbortSignal) => readSnapshot<RsiLineDetail>(linePath(id), signal);
-
 /**
  * POST `body` as JSON with the RSI action header and the catalog `revision`. Resolves with the parsed reply;
  * rejects with an Error whose `httpStatus` is the HTTP status (see needsReload).
  */
 function write<T>(path: string, revision: string, body: object) {
-  return readJson<T>(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Workcell-Action": "rsi", "X-Dozo-RSI-Config": revision },
-    body: JSON.stringify(body),
-  });
+  return writeJson<T>(path, {action:"rsi", headers:{"X-Dozo-RSI-Config":revision}, body});
 }
 
 /**
@@ -367,10 +356,7 @@ export function act(id: string, action: RsiAction, body: { base_revision: number
 }
 
 /** 409 (stale) and 428 (missing) revisions are answered by reading the catalog and the line again. */
-export function needsReload(error: unknown) {
-  const status = (error as { httpStatus?: number } | null)?.httpStatus;
-  return status === 409 || status === 428;
-}
+export { needsReload } from "../../write";
 
 /** The line ID in the address, `?line=<id>#rsi`. */
 export function lineParam() {

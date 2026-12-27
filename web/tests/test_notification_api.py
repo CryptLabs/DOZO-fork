@@ -98,7 +98,7 @@ class NotificationApiTest(unittest.TestCase):
         self.assertEqual([i["dismissed"] for i in self.get("viewer")[1]["items"]], [False])
 
     def test_items_say_when_their_record_is_gone(self):
-        from dozo.robot_learning.evaluation.study_runs import run_folder
+        from dozo.robot_learning.evaluation.study_records import run_folder
         run, gone = "study-run-" + "a" * 32, "study-run-" + "b" * 32
         folder = run_folder(self.root, run)
         folder.mkdir(parents=True)
