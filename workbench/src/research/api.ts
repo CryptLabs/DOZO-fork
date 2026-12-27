@@ -1,3 +1,5 @@
+import { writeJson } from "../write";
+
 // Shared client of the dataset and numerical training APIs on the Simulation Computer: the record types the
 // Datasets and Training pages read, the write helpers that carry the research settings revision, address helpers
 // for deep links between Datasets, Training, Simulation and Run history, and small display formatters. Every
@@ -127,7 +129,7 @@ export type Job = {
   id: string;
   version_id: string;
   recipe: string;
-  state: "queued" | "running" | "completed" | "failed" | "cancelled";
+  state: "queued" | "running" | "completed" | "failed" | "cancelled" | "unreadable";
   mode: string;
   parent_job_id: string | null;
   compute_device?: "CPU" | "CUDA";
@@ -178,7 +180,7 @@ export function resource(base: string, id: string) {
  * @param revision The research settings revision the form loaded, sent as `X-Dozo-Config`. The server answers
  *   428 when it is missing and 409 when the settings changed after the form loaded them.
  * @returns The response body.
- * @throws Error with the server's message, or "Request failed (status)"; a 428 adds a hint to reload the page.
+ * @throws Error with the server message, HTTP status and rejected field when available.
  */
 export async function submit<T>(
   path: string,
@@ -186,25 +188,7 @@ export async function submit<T>(
   body: object,
   revision: string,
 ): Promise<T> {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Workcell-Action": action,
-      "X-Dozo-Config": revision,
-    },
-    body: JSON.stringify(body),
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = result.error || "Request failed (" + response.status + ")";
-    throw new Error(
-      response.status === 428
-        ? error + " Reload this page to review the current settings."
-        : error,
-    );
-  }
-  return result;
+  return writeJson<T>(path, {action, headers:{"X-Dozo-Config":revision}, body});
 }
 /** The current address's query parameter `name`, or "" when absent. Read at call time, not only on load. */
 export function initialParam(name: string) {
@@ -331,7 +315,7 @@ export type Point = [number, number, number, string];
 export type Segment = [number, number, string];
 /**
  * An episode's working label. `outcome` and `quality` are null until judged; `quality: "exclude"` marks an
- * episode to leave out. The server validates text lengths and counts against `LabelSchema.limits`.
+ * episode to leave out of the next version. The server validates text lengths and counts against `LabelSchema.limits`.
  */
 export type Label = {
   instruction: string | null;
@@ -448,18 +432,7 @@ export function runMedia(runId: string, kind: "frame" | "replay" | "left-wrist" 
  * @throws Error with the server's message, or "Request failed (status)".
  */
 export async function put<T>(path: string, body: object, revision: string): Promise<T> {
-  const response = await fetch(path, {
-    method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Workcell-Action": "dataset",
-      "X-Dozo-Config": revision,
-    },
-    body: JSON.stringify(body),
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || "Request failed (" + response.status + ")");
-  return result;
+  return writeJson<T>(path, {method:"PUT", action:"dataset", headers:{"X-Dozo-Config":revision}, body});
 }
 /**
  * A recorded outcome code (e.g. "grasp_passed") as sentence-case words with a tone: success for pass/success/held,

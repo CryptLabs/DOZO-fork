@@ -9,7 +9,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 
-from .assets import (blob_hash, cache_source_blob, digest, fetch_blob, locked, material_variant,
+from dozo.core.records import digest_json as digest
+from .assets import (blob_hash, cache_source_blob, fetch_blob, locked, material_variant,
                      package_key, read_install, relative, reserve_cache, reuse_source_blob, stream_hash, tree)
 
 USD_LAYERS = ('.usd', '.usda', '.usdc')

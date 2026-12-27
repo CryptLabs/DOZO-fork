@@ -3,8 +3,17 @@ from contextlib import closing
 import json
 import sqlite3
 
+from dozo.core.sqlite_read import open_existing
 from dozo.core.research_config import ConfigChanged
 from dozo.core.records import IntegrityError, digest_json
+
+
+def has_workspace_records(root, workspace):
+    """Only simulation revisions block retirement. Training preferences may be discarded."""
+    with open_existing(WorkspaceSettings(root, workspace).path) as db:
+        return db is not None and db.execute(
+            "SELECT 1 FROM versions WHERE workspace=? AND kind='simulation' LIMIT 1", (workspace,)
+        ).fetchone() is not None
 
 
 class WorkspaceSettings:

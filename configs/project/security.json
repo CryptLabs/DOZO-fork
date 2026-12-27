@@ -13,6 +13,8 @@
   "audit_retention_days": 90,
   "mfa_enrollment_s": 600,
   "recovery_code_count": 8,
-  "http_max_connections": 96,
-  "http_read_timeout_s": 30
+  "http_max_connections": 256,
+  "http_read_timeout_s": 30,
+  "http_header_timeout_s": 10,
+  "http_max_pending_per_client": 32
 }

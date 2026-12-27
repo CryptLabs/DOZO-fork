@@ -158,6 +158,9 @@ function mountGrasp(engine){
     }
   }
 
+  // A run that missed the block, or ended before its hold was measured, published no replay. The file on the server is from an earlier run.
+  const replayable = s => s?.state === 'complete' && s.result?.failure_reason !== 'target_missed' && s.result?.minimum_hold_lift_mm != null;
+
   function updateFeedLabel() {
     const s = snapshot;
     const run = job?.run;
@@ -170,7 +173,7 @@ function mountGrasp(engine){
     else if (expected && s?.run !== expected) label = 'Starting simulation · Waiting for the first frame';
     else if (!s) label = 'No grasp run yet';
     else if (s.state === 'failed') label = 'Run failed';
-    else if (s.state === 'complete') label = 'Run complete · Replay available';
+    else if (s.state === 'complete') label = replayable(s) ? 'Run complete · Replay available' : 'Run complete';
     else if (s.stage === 'Selecting yellow block') {
       const age = s.stage_started_at ? ' · ' + Math.max(0, Math.floor(Date.now()/1000 - s.stage_started_at)) + ' s' : '';
       label = 'Locating the block' + age;
@@ -192,9 +195,12 @@ function mountGrasp(engine){
     }
     frameKey = key;
     el('caption').textContent = s?.state === 'running' ? 'Current simulation frame' : 'Last simulation frame';
-    showReplay(s?.state === 'complete' ? s.run : '');
     const v = s?.result;
-    el('result').textContent = v ? (v.status === 'grasp_passed' ? 'Grasp passed' : 'Grasp failed') +
+    const missed = v?.failure_reason === 'target_missed';
+    showReplay(replayable(s) ? s.run : '');
+    el('result').textContent = missed ? 'Grasp failed · The model missed the block, so the arm did not move'
+      : v && v.minimum_hold_lift_mm == null ? 'Not scored · The run ended before the hold was measured'
+      : v ? (v.status === 'grasp_passed' ? 'Grasp passed' : 'Grasp failed') +
       ' · Minimum hold lift ' + v.minimum_hold_lift_mm.toFixed(1) + ' mm · Both fingers touching ' +
       (100*v.bilateral_hold_fraction).toFixed(1) + '% · Table contact ' + v.table_contact_steps +
       '/' + v.hold_steps + ' steps' : s?.error || '';

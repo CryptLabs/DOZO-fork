@@ -7,7 +7,8 @@ import os
 import numpy as np
 
 from .adapter_binding import observation, prepare_pin, verdict
-from .capture import camera_recording, camera_report, write_json
+from dozo.core.records import write_json
+from .capture import camera_recording, camera_report
 
 
 def record_adapters(folder, plan, backend):
@@ -40,11 +41,11 @@ def _record(folder,plan,backend,predict,score):
             row = dict(frame=step, dt_s=1/cfg["fps"], observation=values, requested_joints_rad=requested,
                        target_joints_rad=applied.tolist(), state=state)
             trace.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
-            write_json(folder / "progress.json", dict(stage="Running controller", progress=(step+1)/pair["steps"]))
+            write_json(folder / "progress.json", dict(stage="Running controller", progress=(step+1)/pair["steps"]), mode=0o644)
     terminal = observation(scorer, state, robot, pair.get("object_id"))
     result = verdict(score({next(iter(scorer["manifest"]["inputs"])): terminal})["score"][0], pair["pass_at"])
     write_json(folder / "report.json", dict(schema_version=1, scene_id=plan["scene"]["id"], mode="adapter",
                engine=plan["engine"], engine_version=backend.version, physics_hz=cfg["physics_hz"], render_fps=cfg["fps"],
                frames=pair["steps"], physics_steps_in_intervals=pair["steps"]*(cfg["physics_hz"]//cfg["fps"]),
                joint_bounds_rad=bounds.tolist(), object_state_initial=initial, object_state_final=state,
-               terminal_observation=terminal, result=result, objects=backend.summary, camera=camera_report(plan)))
+               terminal_observation=terminal, result=result, objects=backend.summary, camera=camera_report(plan)), mode=0o644)

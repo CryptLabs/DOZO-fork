@@ -27,7 +27,12 @@ def load_catalog(source):
     policy = site_policy(source)
     grasp = load_grasp_settings(source / "simulation/grasp.json")
     execution = cfg["execution"]
-    numeric = {"gpu_index": 0, "seed": 0, "isaac_timeout_s": 1}
+    # Older gateways accept only three execution keys. Store the new setting at
+    # catalog level and normalize it into the pinned plan before computing its revision.
+    if "mujoco_timeout_s" in cfg and "mujoco_timeout_s" in execution:
+        raise ValueError("Specify the MuJoCo execution timeout only once.")
+    execution.setdefault("mujoco_timeout_s", cfg.pop("mujoco_timeout_s", 420))
+    numeric = {"gpu_index": 0, "seed": 0, "isaac_timeout_s": 1, "mujoco_timeout_s": 1}
     if (set(execution) != set(numeric)
             or any(type(execution[k]) is not int or execution[k] < minimum for k, minimum in numeric.items())):
         raise ValueError("Invalid simulation execution settings")

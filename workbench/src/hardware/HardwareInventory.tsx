@@ -1,7 +1,8 @@
 // The administrator's device registration form. It reads and writes the hardware inventory at /api/admin/hardware
 // (web/hardware_registry.py, platform administrators only) and offers the Onboard Computer's latest USB scan from
 // /api/hardware/discovery as observation sources. Hardware → Devices loads it on demand for Register, Edit and Remove.
-import { useEffect, useState } from "react";
+import { mergeDraft, needsReload, reviewChanges } from "../write";
+import { useEffect, useState, type ChangeEvent } from "react";
 import { ActionDialog, Field } from "../access/ActionDialog";
 import { errorText, postJson, readJson, unavailableRead, type Mutation } from "../access/api";
 import { Banner, Dialog, PanelPending, useToast } from "../ui";
@@ -45,17 +46,38 @@ function FormSelect({label, value, options, onChange}: {
  * Changing an existing unit's observation source turns its monitoring off on the server until an administrator
  * includes it again.
  */
-function InventoryEditor({editor, data, scan, close, save, readOnly}: {
+function InventoryEditor({editor, data, scan, close, save, readOnly, conflict}: {
+  conflict: boolean;
   readOnly: boolean;
-  editor: Editor; data: Inventory; scan: Scan | null; close: () => void; save: (change: Mutation) => Promise<void>;
+  editor: Editor; data: Inventory; scan: Scan | null; close: () => void; save: (change: Mutation) => Promise<void | false>;
 }) {
   const device = editor.row;
   const usb = editor.usb;
-  const [modelId, setModelId] = useState(device?.model_id ?? data.models[0]?.id ?? "");
-  const [protocol, setProtocol] = useState(device?.interface ?? data.interfaces[0]);
-  const [placed, setPlaced] = useState(!!device?.placement);
-  // "external" stands for every `external:<source>` value; the publisher source ID has its own field.
-  const [source, setSource] = useState(device?.observation?.startsWith("external:") ? "external" : device?.observation ?? usb?.source ?? "");
+  function fields(row?: Device) {
+    const external = row?.observation?.startsWith("external:");
+    return {
+      name: row?.name ?? (usb && usbName(usb)) ?? "", role: row?.role ?? "",
+      identifier: row?.identifier ?? usb?.serial ?? "",
+      modelId: row?.model_id ?? data.models[0]?.id ?? "", protocol: row?.interface ?? data.interfaces[0],
+      // "external" represents every external publisher, with a separate field for its source ID.
+      source: external ? "external" : row?.observation ?? usb?.source ?? "",
+      externalSource: external ? row?.observation?.slice(9) ?? "" : "",
+      placed: !!row?.placement,
+      position: row?.placement?.position_m.join(" ") ?? "",
+      orientation: row?.placement?.quaternion_xyzw.join(" ") ?? "",
+    };
+  }
+  const [base, setBase] = useState(device);
+  const [draft, setDraft] = useState(() => fields(device));
+  if (device && base && device.revision !== base.revision) {
+    setBase(device);
+    setDraft(mergeDraft(draft, fields(base), fields(device)));
+  }
+  const {modelId, protocol, placed, source} = draft;
+  const textInput = (key: Exclude<keyof typeof draft, "placed">) => ({
+    value: draft[key],
+    onChange: (e: ChangeEvent<HTMLInputElement>) => setDraft({...draft, [key]: e.target.value}),
+  });
   const sources: [string, string][] = [["", "Registration only"], ["external", "External observation publisher"], ...Object.entries(streams) as [string, string][]];
   for (const u of scan?.usb ?? []) sources.push([u.source, usbName(u) + " · " + (u.serial || u.port)]);
   // Keep a saved USB binding selectable while the scan has not answered or no longer sees the device.
@@ -75,31 +97,34 @@ function InventoryEditor({editor, data, scan, close, save, readOnly}: {
         return values;
       };
       // A new device sends a null revision; an edit names the revision it read so a concurrent change conflicts (409).
-      await save({
+      return save({
         action: "save_device", id: editor.row?.id ?? text("id"), revision: editor.row?.revision ?? null, name: text("name"),
         model_id: modelId, role: text("role"), interface: protocol, identifier: text("identifier"),
         placement: placed ? {frame: "workcell", position_m: vector("position", 3), quaternion_xyzw: vector("orientation", 4)} : null,
         observation: source === "external" ? "external:" + text("externalSource") : source,
       });
     }}>
+    {conflict && <Banner tone="warn">{reviewChanges}
+      <details><summary>Current device record</summary><pre style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{JSON.stringify(device, null, 2)}</pre></details>
+    </Banner>}
     <Field label="Inventory ID"><input name="id" className="input" required readOnly={!!editor.row}
       defaultValue={editor.row?.id} pattern="[a-z][a-z0-9_\-]{0,47}" maxLength={48} placeholder="table-wrist"
       title="Start with a lowercase letter and use lowercase letters, digits, hyphens or underscores."/></Field>
     <Field label="Device name"><input name="name" className="input"
-      defaultValue={editor.row?.name ?? (usb && usbName(usb))} required maxLength={160}/></Field>
+      {...textInput("name")} required maxLength={160}/></Field>
     <>
-      <FormSelect label="Hardware model" value={modelId} options={data.models.map(m => [m.id,titleOf(m)])} onChange={setModelId}/>
-      <Field label="Experiment role"><input className="input" name="role" defaultValue={device?.role} required maxLength={160} placeholder="Right manipulator"/></Field>
-      <FormSelect label="Interface" value={protocol} options={data.interfaces.map(k => [k,k])} onChange={setProtocol}/>
-      <Field label="Serial or asset tag (optional)"><input className="input" name="identifier" defaultValue={device?.identifier ?? usb?.serial} maxLength={160}/></Field>
-      <FormSelect label="Observation source" value={source} options={sources.filter(([id]) => !id || !used.has(id))} onChange={setSource}/>
+      <FormSelect label="Hardware model" value={modelId} options={data.models.map(m => [m.id,titleOf(m)])} onChange={modelId => setDraft({...draft, modelId})}/>
+      <Field label="Experiment role"><input className="input" name="role" {...textInput("role")} required maxLength={160} placeholder="Right manipulator"/></Field>
+      <FormSelect label="Interface" value={protocol} options={data.interfaces.map(k => [k,k])} onChange={protocol => setDraft({...draft, protocol})}/>
+      <Field label="Serial or asset tag (optional)"><input className="input" name="identifier" {...textInput("identifier")} maxLength={160}/></Field>
+      <FormSelect label="Observation source" value={source} options={sources.filter(([id]) => !id || !used.has(id))} onChange={source => setDraft({...draft, source})}/>
       {source === "external" && <Field label="Publisher source ID"><input className="input" name="externalSource" required
-        defaultValue={device?.observation?.startsWith("external:") ? device.observation.slice(9) : ""} maxLength={48}
+        {...textInput("externalSource")} maxLength={48}
         pattern="[a-z][a-z0-9_\-]{0,47}" placeholder="bench-scale"/></Field>}
-      <label className="field"><span><input type="checkbox" checked={placed} onChange={e => setPlaced(e.target.checked)}/> Known workcell placement</span></label>
+      <label className="field"><span><input type="checkbox" checked={placed} onChange={e => setDraft({...draft, placed: e.target.checked})}/> Known workcell placement</span></label>
       {placed && <>
-        <Field label="Position x y z (meters)"><input className="input mono" name="position" required placeholder="0.15 0 0.2" defaultValue={device?.placement?.position_m.join(" ")}/></Field>
-        <Field label="Orientation x y z w (unit quaternion)"><input className="input mono" name="orientation" required placeholder="0 0 0 1" defaultValue={device?.placement?.quaternion_xyzw.join(" ")}/></Field>
+        <Field label="Position x y z (meters)"><input className="input mono" name="position" required placeholder="0.15 0 0.2" {...textInput("position")}/></Field>
+        <Field label="Orientation x y z w (unit quaternion)"><input className="input mono" name="orientation" required placeholder="0 0 0 1" {...textInput("orientation")}/></Field>
       </>}
       <p className="label">{source === "external" ? "Publish timestamped measurements to this device through the research gateway."
         : shared ? `This unit shares the ${shared} stream and its monitoring switch. Hardware → Status lists it under the stream's name. Removing this registration restores the stream's previous monitoring state.`
@@ -121,6 +146,7 @@ function InventoryEditor({editor, data, scan, close, save, readOnly}: {
 export default function RegisterDevice({ id, close, saved }: { id?: string; close: () => void; saved: () => void }) {
   const toast = useToast();
   const [data, setData] = useState<Inventory | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [scan, setScan] = useState<Scan | null>(null);
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
@@ -143,12 +169,24 @@ export default function RegisterDevice({ id, close, saved }: { id?: string; clos
   // A rejected save rethrows so the dialog shows the message under its field or in a toast. Lost access (401, 403,
   // 404 or 410) also replaces the form with the error.
   async function save(change: Mutation) {
-    try { await postJson<Inventory>(endpoint, change); }
+    try {
+      try { await postJson<Inventory>(endpoint, change); }
+      catch (error) {
+        // A new ID collision never turns a registration into an edit.
+        if (!row || !needsReload(error)) throw error;
+        const latest = await readJson<Inventory>(endpoint);
+        const updated = latest.devices.find(d => d.id === row.id);
+        setData(latest);
+        if (!updated || updated.revision === row.revision) throw error;
+        setConflict(true);
+        return false as const;
+      }
+    }
     catch (e) { if (unavailableRead(e)) { setData(null); setError(errorText(e)); } throw e; }
     toast({ title: row ? "Device saved" : "Device registered", tone: "success" });
     saved(); close();
   }
-  return <InventoryEditor readOnly={!!error} editor={{ kind: "device", row }} data={data} scan={scan} save={save} close={close} />;
+  return <InventoryEditor conflict={conflict} readOnly={!!error} editor={{ kind: "device", row }} data={data} scan={scan} save={save} close={close} />;
 }
 
 /**

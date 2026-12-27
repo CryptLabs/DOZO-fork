@@ -91,7 +91,7 @@ def overlap_times(values, start, end):
 def account(reg, jobs, now, numerical_cursor):
     cutoff = now - reg.config["usage_retention_days"] * 86400
     current = {f'{j["source"]}:{j.get("_meter_id") or j["id"]}': j for j in jobs if j.get("id") and
-               (j.get("requests") or {}).get("gpus", 0) and (j["state"] in ACTIVE or j.get("finished_at"))}
+               (j.get("requests") or {}).get("gpus", 0) and j["state"] != "queued" and j.get("_gpu_lease") != {}}
     # Freeze the first closed observation of each GPU. New evidence for a missing
     # card or minute is still accepted. Gather history outside the database writer lock.
     with reg.lock:
@@ -119,7 +119,8 @@ def account(reg, jobs, now, numerical_cursor):
                 kind, workspace, machine, index, count, start, end, encoded, terminal = (
                     row[k] for k in ("kind", "workspace", "machine", "gpu_index", "gpus", "start", "end", "devices", "terminal"))
             if job:
-                running = job["state"] in ACTIVE
+                lease = job.get("_gpu_lease") or {}
+                running = job["state"] in ACTIVE and "end" not in lease
                 # A competing sampler may have taken its running snapshot before another observed the finish.
                 if row and row["terminal"] and running and (job.get("started_at") or 0) <= row["end"]:
                     job = None
@@ -128,10 +129,17 @@ def account(reg, jobs, now, numerical_cursor):
                     count, index = int(job["requests"]["gpus"]), job.get("gpu_index")
                     indices = job.get("gpu_indices") or ([index] if index is not None else [])
                     encoded = json.dumps(sorted(set(indices))[:count])
-                    start = job.get("started_at") or (row["start"] if row else now if running else None)
-                    if start is None:
+                    start = lease.get("start") or job.get("started_at") or (row["start"] if row else now if running else None)
+                    # A run whose worker was killed names no end. It held the GPU until a pass last saw it running.
+                    finished = lease.get("end") or job.get("finished_at") or (row["end"] if row else None)
+                    if start is None or not running and finished is None:
                         continue
-                    end = max(start, now, row["end"] if row else start) if running else max(start, job["finished_at"])
+                    end = max(start, now, row["end"] if row else start) if running else max(start, finished)
+                    # A disconnected agent can leave a run open for days. Estimate only to the deadline
+                    # until the agent confirms how long its reservation actually lasted.
+                    deadline = job.get("_remote_deadline")
+                    if "end" not in lease and type(deadline) in (int, float):
+                        end = max(start, min(end, deadline))
                     terminal = int(not running)
             if end < cutoff:
                 continue

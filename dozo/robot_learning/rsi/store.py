@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from dozo.core.records import digest_json
 from dozo.core.research_config import ConfigChanged
 from dozo.data.integrity import IntegrityError
 from dozo.robot_learning.evaluation import study_registry
@@ -215,8 +216,8 @@ def create(root, workspace, actor, settings, *, expected_revision=None):
         line_id = records.new_line_id()
         slot = None
         if isinstance(request_id, str) and REQUEST_ID.fullmatch(request_id):
-            fingerprint = records.digest(settings)
-            slot = base / "requests" / (records.digest([actor, request_id]) + ".json")
+            fingerprint = digest_json(settings)
+            slot = base / "requests" / (digest_json([actor, request_id]) + ".json")
             if slot.exists():
                 reservation = json.loads(slot.read_bytes())
                 if reservation["fingerprint"] != fingerprint:
@@ -243,7 +244,7 @@ def create(root, workspace, actor, settings, *, expected_revision=None):
         now = _now()
         line = {
             "id": line_id, "workspace": workspace, "title": title.strip(), "plugin": entry["id"],
-            "plugin_digest": records.digest(entry), "profile_revision": revision, "settings": resolved,
+            "plugin_digest": digest_json(entry), "profile_revision": revision, "settings": resolved,
             "state": "running", "generation": 0, "current": None, "active_run": None,
             "pending": None, "next_verdict": None, "current_sha256": None, "code_revision": None,
             "reason": None, "attempts": {},
@@ -356,7 +357,7 @@ def add_revision(root, workspace, line_id, artifact, *, parent, generation, kind
         raise ValueError("restored must be a revision ID or None.")
     if revision_id is not None and not (isinstance(revision_id, str) and records.REVISION_ID.fullmatch(revision_id)):
         raise ValueError("revision_id must be a revision ID or None.")
-    sha256 = records.digest(artifact)  # also refuses NaN and infinity
+    sha256 = digest_json(artifact)  # also refuses NaN and infinity
     record = {"id": revision_id or records.new_revision_id(), "line": line_id, "artifact": artifact, "sha256": sha256,
               "parent": parent, "generation": generation, "kind": kind, "decision": decision, "at": _now()}
     if restored is not None:
@@ -399,7 +400,7 @@ def _verified(path, line_id, revision_id):
         record = json.loads(path.read_bytes())
         content = records.canonical(record["artifact"])
         valid = (record["id"] == revision_id and record["line"] == line_id
-                 and records.digest(record["artifact"]) == record["sha256"])
+                 and digest_json(record["artifact"]) == record["sha256"])
     except (ValueError, KeyError, TypeError) as exc:
         raise IntegrityError(f"Revision {revision_id} is unreadable.") from exc
     if not valid:

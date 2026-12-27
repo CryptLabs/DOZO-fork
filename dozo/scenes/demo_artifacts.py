@@ -1,4 +1,4 @@
-"""Independently rescore a saved Scene Studio demonstration in its recorded robot frame."""
+"""Independently rescore a saved Scene editor demonstration in its recorded robot frame."""
 
 import argparse
 import hashlib

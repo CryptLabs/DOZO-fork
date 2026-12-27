@@ -20,7 +20,7 @@ class WorkspaceDefaults(unittest.TestCase):
                       b"" if values is None else {"expected":revision,"overrides":values})
         req.headers["X-Dozo-Config"] = research_config().revision
         if authorize(req, DEFAULTS, user, user["workspace"]):
-            serve_research(req, DEFAULTS, writing=values is not None)
+            serve_research(req, DEFAULTS)
         return req
 
     def test_save_receipt_reports_this_write_and_rechecks_permissions(self):

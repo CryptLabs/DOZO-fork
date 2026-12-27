@@ -1,10 +1,11 @@
 // The conversation rail of the Research assistant page: identity, a new conversation, search, the grouped list and
 // the way to settings. On the settings view it keeps its head and the way back, and lists no conversations.
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent } from "react";
 import { RAMark, type RAFigure, type RAState } from "./RAMark";
 import { LoadingState } from "../ui/LoadingState";
 import { Banner, Icon } from "../ui";
 import { loadSetting, saveSetting } from "../data";
+import { opensElsewhere } from "../ui/opensElsewhere";
 import { navigateInApp } from "../appNavigation";
 import type { SessionSummary } from "./raApi";
 
@@ -33,14 +34,21 @@ export function Rail({ view, current, onOpen, list, listError, listDelayed, stat
   view: "chat" | "settings"; current: string | null; onOpen: (id: string | null) => void;
   list: SessionSummary[] | null; listError: string; listDelayed: boolean;
   status: { ready: boolean; message: string | null } | null; mark: RAState; figure?: RAFigure }): ReactNode {
+  const overlay = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = overlay.current;
+    if (!drawer || !dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [drawer]);
   const [query, setQuery] = useState("");
   // The member's choice once the toggle is used; before that a narrow window starts with the strip.
-  const [collapsed, setCollapsed] = useState(() => loadSetting(RAIL, innerWidth <= 1179 ? "collapsed" : "expanded") === "collapsed");
+  const [collapsed, setCollapsed] = useState(() => loadSetting(RAIL, innerWidth < 1280 ? "collapsed" : "expanded") === "collapsed");
   const collapse = (next: boolean) => { setCollapsed(next); saveSetting(RAIL, next ? "collapsed" : "expanded"); };
   const settingsLink: { href: string; label: string; icon: "sliders" | "chat"; to: Record<string, string | null> } = view === "chat"
     ? { href: "?view=settings#assistant", label: "Assistant settings", icon: "sliders", to: { view: "settings", provider: null, c: null } }
     : { href: "?#assistant", label: "Back to conversations", icon: "chat", to: { view: null, provider: null } };
-  const follow = async (e: { preventDefault: () => void }) => { e.preventDefault(); if (await go(settingsLink.to)) onDrawer(false); };
+  const follow = async (e: MouseEvent) => { if (opensElsewhere(e)) return; e.preventDefault(); if (await go(settingsLink.to)) onDrawer(false); };
   if (collapsed && !drawer) return <aside className="ra-rail collapsed" aria-label="Conversations">
     <div className="ra-head"><h1 className="visually-hidden">Research assistant</h1>
       <button key="toggle" type="button" className="icon-btn" title="Show conversations" aria-label="Show conversations" onClick={() => collapse(false)}><Icon name="sidebar-open" /></button></div>
@@ -50,9 +58,7 @@ export function Rail({ view, current, onOpen, list, listError, listDelayed, stat
   const shown = (list ?? []).filter(s => s.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const pinned = shown.filter(s => s.pinned);
   const groups = ["Today", "This week", "Earlier"].map(g => ({ g, items: shown.filter(s => !s.pinned && groupOf(s.updated_at) === g) })).filter(x => x.items.length);
-  const Container = drawer ? "div" : "aside";
-  return <Container className={"ra-rail" + (drawer ? " open" : "")} aria-label="Conversations"
-    role={drawer ? "dialog" : undefined} aria-modal={drawer || undefined}>
+  const contents = <>
     <div className="ra-head">
       <span className="ra-tile sm" aria-hidden="true"><RAMark size={22} figure={figure} state={mark} /></span>
       <div className="ra-title"><h1>Research assistant</h1>
@@ -65,11 +71,11 @@ export function Rail({ view, current, onOpen, list, listError, listDelayed, stat
       <label className="ra-search"><Icon name="search" size={16} /><input type="search" placeholder="Search conversations" aria-label="Search conversations" value={query} onChange={e => setQuery(e.target.value)} /></label>
       {(listError || listDelayed) && <Banner tone="warn">{list ? "Showing the last verified conversations." : listError}</Banner>}
       <div className="ra-rail-list">
-        {list === null ? (listError ? null : <LoadingState label="Loading conversations…" />) : !list.length ? <p className="ra-empty-note">No conversations yet.</p> :
+        {list === null ? (listError ? null : <LoadingState label="Loading conversations…" />) : !list.length ? <p className="empty-note">No conversations yet.</p> :
           [...(pinned.length ? [{ g: "Pinned", items: pinned }] : []), ...groups].map(({ g, items }) => <div key={g} className="ra-group">
             <span className="ra-group-head">{g}</span>
             {items.map(s => <a key={s.id} className="ra-session" aria-current={s.id === current ? "page" : undefined} href={"?c=" + s.id + "#assistant"}
-              title={s.title + " · " + s.state} aria-label={s.title + " · " + s.state} onClick={e => { e.preventDefault(); onOpen(s.id); }}>
+              title={s.title + " · " + s.state} aria-label={s.title + " · " + s.state} onClick={e => { if (!opensElsewhere(e)) { e.preventDefault(); onOpen(s.id); } }}>
               <Icon name={stateIcon[s.state]} className={s.state} size={13} />{s.title}</a>)}
           </div>)}
       </div>
@@ -77,5 +83,8 @@ export function Rail({ view, current, onOpen, list, listError, listDelayed, stat
     <div className="ra-rail-foot">
       <a href={settingsLink.href} onClick={follow}><Icon name={settingsLink.icon} size={16} />{settingsLink.label}</a>
     </div>
-  </Container>;
+  </>;
+  return drawer ? <dialog ref={overlay} aria-label="Conversations" className="ra-rail open"
+    onCancel={event => { event.preventDefault(); onDrawer(false); }}>{contents}</dialog>
+    : <aside className="ra-rail" aria-label="Conversations">{contents}</aside>;
 }

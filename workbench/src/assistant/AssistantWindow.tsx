@@ -1,5 +1,6 @@
 // The research assistant on every page: a launcher, a small window that can read the page, and
 // "Ask the assistant about this" on a selection. Design: design/prototype/RAWidget.dc.html.
+import { retryDelay } from "../catalogReads";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePhone } from "../ui/usePhone";
@@ -10,7 +11,7 @@ import { useAuth } from "../auth";
 import { routeById, type RouteId } from "../routes";
 import { Banner, Icon } from "../ui";
 import { Conversation, Ideas } from "./Chat";
-import { capture, describe, NEVER_READ, rowCount, safeSelection } from "./pageContext";
+import { capture, describe, NEVER_READ, safeSelection, sentRows } from "./pageContext";
 import { ra, useConversation, useSettings, type PageContext, type PersonalValues, type Scoped } from "./raApi";
 import { conversationMark, RAMark } from "./RAMark";
 import "./assistant.css";
@@ -45,19 +46,24 @@ function WorkspaceWindow({ page, storageKey }: { page: RouteId | null; storageKe
     if (docked) setMinimized(true);
   }, [docked]);
   useEffect(() => {
-    let generation = 0;
+    let generation = 0, failures = 0;
+    let timer: number | undefined;
     const refresh = async () => {
+      clearTimeout(timer);
       const request = ++generation;
       try {
         const prefs = await ra.launcher();
-        if (generation === request) { setPersonal(prefs); setPreferencesError(false); }
+        if (generation === request) { failures = 0; setPersonal(prefs); setPreferencesError(false); }
       } catch (error) {
-        if (generation === request) { if (unavailableRead(error)) setPersonal(null); setPreferencesError(true); }
+        if (generation !== request) return;
+        setPreferencesError(true);
+        if (unavailableRead(error)) setPersonal(null);
+        else timer = window.setTimeout(refresh, retryDelay(++failures));
       }
     };
     void refresh();
     window.addEventListener("dozo-ra-settings", refresh);
-    return () => { generation++; window.removeEventListener("dozo-ra-settings", refresh); };
+    return () => { generation++; clearTimeout(timer); window.removeEventListener("dozo-ra-settings", refresh); };
   }, []);
   const [size, setSize] = useState<"floating" | "maximized" | null>(null);
   const [minimized, setMinimized] = useState(false);
@@ -164,9 +170,9 @@ function WorkspaceWindow({ page, storageKey }: { page: RouteId | null; storageKe
   const slot = document.getElementById(phone ? "phone-assistant" : "desktop-assistant");
   const button = <button type="button" ref={launcher} className={"ra-fab" + (running ? " working" : "")}
       aria-label={"Research assistant" + (waiting ? " · an action waits for you" : running ? " · working" : "")} title="Research assistant · ⌘J"
-      onClick={docked ? dockedLaunch : show}>
-      <RAMark size={phone ? 26 : 20} figure={values.launcher.mark} state={mark} />
-      {!phone && <span className="ra-launcher-label">Assistant</span>}
+      aria-pressed={docked ? undefined : open} onClick={docked ? dockedLaunch : open ? minimize : show}>
+      <RAMark size={20} figure={values.launcher.mark} state={mark} />
+      <span className="ra-launcher-label">Assistant</span>
       {waiting && <span className="ra-fab-badge">1</span>}
     </button>;
 
@@ -177,7 +183,7 @@ function WorkspaceWindow({ page, storageKey }: { page: RouteId | null; storageKe
       onMouseDown={e => e.preventDefault()}
       onClick={() => { setPinnedSelection(selection.text); setSelection(null); show(); }}>
       <span className="ra-pill-mark"><RAMark size={18} figure={values.launcher.mark} /></span>Ask the assistant about this<span className="kbd">⌘J</span></button>}
-    {values.launcher.visible && !open && (slot ? createPortal(button, slot) : button)}
+    {values.launcher.visible && (slot ? createPortal(button, slot) : button)}
     {size && <section ref={dialog} hidden={!open} className={"ra-window " + side + (size === "maximized" ? " maximized" : "")} role="dialog" aria-label="Research assistant">
       <header className="ra-window-head">
         <span className="ra-tile sm" aria-hidden="true"><RAMark size={22} figure={values.launcher.mark} state={mark === "ready" && allowed && reading ? "reading" : mark} /></span>
@@ -191,10 +197,10 @@ function WorkspaceWindow({ page, storageKey }: { page: RouteId | null; storageKe
       <div className="ra-context">
         <div className="ra-context-row"><Icon name={allowed && reading ? "eye" : "eye-off"} /><b>{blocked ? "This page is never read" : allowed ? (reading ? "Reading this page" : "Page reading is off") : "Page reading is off in Settings"}</b>
           {allowed && <><button type="button" className="ra-link" aria-expanded={sent} onClick={() => { setPreview(read()); showSent(!sent); }}>What is sent</button>
-            <button type="button" role="switch" aria-checked={reading} aria-label="Read this page" className={"ra-switch" + (reading ? " on" : "")} onClick={() => setReading(!reading)}><i /></button></>}</div>
+            <button type="button" role="switch" aria-checked={reading} aria-label="Read this page" className="switch" onClick={() => setReading(!reading)}><span /></button></>}</div>
         {allowed && reading && preview && <div className="ra-context-chips">
           <span className="ra-chip">{preview.label}</span>
-          {(preview.tables ?? []).map((t, n) => <span key={n} className="ra-chip">{t.caption} · {rowCount(t.rows.length)}</span>)}
+          {(preview.tables ?? []).map((t, n) => <span key={n} className="ra-chip">{t.caption} · {sentRows(t)}</span>)}
           {pinnedSelection && <span className="ra-chip on">Selected · {pinnedSelection.slice(0, 40)}{pinnedSelection.length > 40 ? "…" : ""}
             <button type="button" aria-label="Remove the selection" onClick={() => setPinnedSelection(null)}><Icon name="close" size={12} /></button></span>}
         </div>}
@@ -205,7 +211,7 @@ function WorkspaceWindow({ page, storageKey }: { page: RouteId | null; storageKe
       <Conversation readOnly={preferencesError || !!settings.error || !full?.agent.ready} key={id ?? "new"} id={id} place="window" compact autoFocus={open} shared={conversation} settings={personal ? {personal} : null} context={read} onCreated={start}
         model={full ? { place: "window", saving: savingModel, setSaving: setSavingModel, personal: full.personal, settings: full,
           load: settings.reload, saved: settings.set } : undefined}
-        empty={<div className="ra-window-empty"><p>Ask anything about this page. The assistant sees what is listed above, nothing else.</p>
+        empty={<div className="empty-note"><p>Ask anything about this page. The assistant sees what is listed above, nothing else.</p>
           <Ideas items={ideas} /></div>} />
       <WindowResize anchor={side} />
     </section>}

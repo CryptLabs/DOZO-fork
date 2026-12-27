@@ -3,7 +3,8 @@
 // Operator flow: arranging Home. Pins the default sections for members and administrators and the
 // pure operations behind Customize (reorder, move between sections, drop unknown widgets, new
 // section IDs), plus the sparkline path drawn by Home widgets and Compute. No browser or gateway: Vite
-// loads src/start/layout.ts and src/start/spark.ts in SSR mode under a stubbed location and
+// loads src/start/layout.ts and src/start/spark.ts, and src/research/eval/evalData.ts for the number format of a
+// change beside its value in Compare and Benchmarks, in SSR mode under a stubbed location and
 // window.dozoSite. Run directly with `node workbench/tests/home-layout.mjs` (part of make test-browser).
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -26,6 +27,20 @@ try {
   assert.equal(sparkPath([{x: 0, v: 0}, {x: 0.9, v: 100}]), "M0.00 39.00 L90.00 2.00");
   assert.equal(sparkPath([{x: 0, v: 5}, {x: 0.5, v: null}, {x: 1, v: 5}]), "", "single points are not drawn");
   assert.equal(sparkPath(evenly([0, 1, 0]), 1), "M0.00 39.00 L50.00 2.00 L100.00 39.00");
+  // A change is written like the values beside it. One that is zero at that precision has no arrow.
+  const {formatDelta, formatMetric, specOf} = await server.ssrLoadModule("/src/research/eval/evalData.ts");
+  const {selectionColor} = await server.ssrLoadModule("/src/research/eval/evalData.ts");
+  assert.equal(selectionColor(5), "var(--series-6)");
+  assert.equal(selectionColor(6), selectionColor(0));
+  const rmse = specOf("translation_rmse"), success = specOf("success_rate"), latency = specOf("mean_inference_ms");
+  assert.deepEqual([0.00161, 0.00123].map(v => formatMetric(v, rmse)), ["0.00161", "0.00123"]);
+  assert.deepEqual(formatDelta(0.00123, 0.00161, rmse), {text:"▼3.800e-4", better:true});
+  assert.deepEqual(formatDelta(0.0312, 0.0308, rmse), {text:"▲4.000e-4", better:false});
+  assert.deepEqual(formatDelta(0.25, 0.125, rmse), {text:"▲0.125", better:false});
+  assert.equal(formatDelta(0.1 + 0.2, 0.3, rmse), null, "both values read 0.3");
+  assert.deepEqual(formatDelta(0.625, 0.5, success), {text:"▲12.5", better:true});
+  assert.equal(formatDelta(0.4232, 0.4230, success), null);
+  assert.equal(formatDelta(20.2, 20.1, latency), null);
   const ids = layout => layout.sections.map(s => s.id);
   const widgets = (layout, section) => layout.sections.find(s => s.id === section).widgets.map(w => w.id);
 

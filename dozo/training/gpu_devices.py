@@ -91,8 +91,21 @@ def allocation(devices, requested, default_index, *, distributed):
         raise ConfigChanged("A selected GPU is in use. Choose an available card.")
     return selected
 
+
+def acquire_lease(file, mode=fcntl.LOCK_EX, *, retry=True):
+    """Lock an open lease file for a run without waiting for another run. Raises BlockingIOError when one holds it."""
+    try:
+        fcntl.flock(file, mode | fcntl.LOCK_NB)
+    except BlockingIOError:
+        if not retry:
+            raise
+        # A status poll holds these locks for a fraction of a millisecond. Another run holds them until it ends.
+        time.sleep(0.005)
+        fcntl.flock(file, mode | fcntl.LOCK_NB)
+
+
 @contextmanager
-def reservation(root, uuids):
+def reservation(root, uuids, *, retry=True):
     """None reserves every card for an unpinned backend; [] is an explicitly CPU-only workload."""
     with ExitStack() as stack:
         files = []
@@ -107,7 +120,7 @@ def reservation(root, uuids):
             for name, mode in locks:
                 file = stack.enter_context((logs / name).open("a"))
                 try:
-                    fcntl.flock(file, mode | fcntl.LOCK_NB)
+                    acquire_lease(file, mode, retry=retry)
                 except BlockingIOError:
                     raise ConfigChanged("The requested GPU is reserved by another run.") from None
                 files.append(file.fileno())
@@ -121,7 +134,7 @@ def available(root, devices):
         ready = card["ready"]
         if ready and (Path(root) / "logs/simulation-gpu.lock").exists():
             try:
-                with reservation(root, [card["uuid"]]):
+                with reservation(root, [card["uuid"]], retry=False):
                     pass
             except ConfigChanged:
                 ready = False

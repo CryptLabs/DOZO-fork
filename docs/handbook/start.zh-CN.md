@@ -1,10 +1,10 @@
 # 快速入门
 
-DOZO：面向物理人工智能研究的开源平台。这个浏览器工作台是它的操作界面。登录后先选工作区。工作台默认打开 **Home**，底部 **User guide** 会打开当前页面对应的章节。可以按主题浏览、全文搜索，也可以切换中英文。
+DOZO：面向物理人工智能研究的开源平台。这个浏览器工作台是它的操作界面。登录后先选工作区。工作台默认打开 **Home**，从头像菜单或手机端 **Menu** 选择 **User guide**，会打开当前页面对应的章节。可以按主题浏览、全文搜索，也可以切换中英文。
 
 ## Home
 
-DOZO 不规定固定路线。从你的工作起点开始，任何页面都可以直接从侧边栏打开。Home 标题下的 **Build a scene**、**Prepare data**、**Train a policy** 和 **Evaluate** 分别打开对应页面，有 workcell 权限的账户还会看到 **Inspect workcell**。这些是 Home 上仅有的快捷入口，各领域的用途见侧边栏底部的 **Getting started**。
+从侧边栏直接打开需要的工作页面。Home 标题下的 **Build a scene**、**Prepare data**、**Train a policy** 和 **Evaluate** 分别打开对应页面，有 workcell 权限的账户还会看到 **Inspect workcell**。要了解各个页面的用途，请在桌面端打开头像菜单，或在手机上打开 **Menu**，然后选择 **Getting started**。
 
 Home 是一个由小组件（widget）组成的仪表盘，小组件按分区组织。小组件读取你当前选择的工作区。布局属于你的账户，保存在 Simulation Computer 上，因此换一个浏览器或另一台电脑也会跟着你。每个已登录账户，无论只读成员还是编辑者，都各自安排自己的 Home，任何人都看不到也改不了其他账户的布局。
 
@@ -19,7 +19,7 @@ Home 是一个由小组件（widget）组成的仪表盘，小组件按分区组
 | **Activity** | Running work L、Recent runs M、Notifications M | Running work L、Notifications M、Recent runs M |
 | **Compute** | 不显示 | GPU M、Machines M |
 | **Results** | Checkpoints M、Benchmark results M、Datasets M、GPU M | Checkpoints M、Benchmark results M、Datasets L |
-| **Get started** | Next step L | Next step L |
+| **Get started** | Next step M | Next step M |
 
 使用默认布局时，如果工作区还没有任何运行、场景录制、数据集版本或 checkpoint，**Get started** 会移到最前面；一旦有了其中任何一项，它就移到最后。这些读取仍在进行或读取失败时，各分区保持原位，页面不会跳动。你保存过的布局始终按保存的样子显示。如果无法读取你的布局，Home 会显示默认布局，并在上方提示 **Your Home layout could not be read. Showing the default.** 没有启用账户的安装显示管理员默认布局，也不提供 **Customize**。
 
@@ -56,7 +56,7 @@ Home 是一个由小组件（widget）组成的仪表盘，小组件按分区组
 
 **Next step** 根据工作区已有记录给出建议。完成一次物理预览就会增加场景录制计数。如果工作区只有预览，点击 **Record demonstrations** 会重新打开最近一次完成预览的场景，供你录制训练示范。当 **Demonstrations** 运行完成且录制清单已有 SHA-256 摘要时，点击 **Start a training run** 可进入场景训练表单。如果工作区已有数值数据集版本，训练建议会打开最新版本。
 
-训练完成后，Home 会建议到 **Training → Metrics** 查看状态动力学模型的曲线，或到 **Benchmarks** 评测微调后的策略。**Compare checkpoints** 页面需要两个微调后的策略。只读成员看到的是 **Open** 加页面名，因为这一步需要编辑者启动。计数仍在读取或读取失败时，小组件会说明原因，暂不给出建议。
+训练完成后，Home 会建议到 **Training metrics** 查看状态动力学模型的曲线，或到 **Benchmarks** 评测微调后的策略。**Compare checkpoints** 页面需要两个微调后的策略。只读成员看到的是 **Open** 加页面名，因为这一步需要编辑者启动。计数仍在读取或读取失败时，小组件会说明原因，暂不给出建议。
 
 - **对比训练曲线。** 在 **Manage runs** 选中数值作业，点击 **Compare in Metrics**。工作区只有状态动力学模型时，Home 的 **Benchmark results** 也提供这个入口。另一次运行使用相同配方和数据集版本时，页面会显示 **Compare** 选择框。要创建这样的运行，请在 **Manage runs** 点击 **New numerical job**，沿用这两项设置。
 - **测试预测。** 打开 [Checkpoints](/workbench/#checkpoints)，在已完成训练且支持推理的动力学模型名称下点击 **Test predictions**。选择录制来源和状态转换索引，点击 **Predict next state**，按表中单位比较预测值 **Predicted** 和下一时刻实测值 **Measured next**。也可以通过 **Manage → Run inference** 打开同一个窗口。
@@ -86,13 +86,25 @@ Home 是一个由小组件（widget）组成的仪表盘，小组件按分区组
 
 ### 侧边栏
 
-侧边栏按领域分为 **Simulation**、**Data**、**Training**、**Evaluation**、**Workcell**、**Loops** 和 **Platform**，各组页面都可直接打开。**Platform → Jobs** 在一张表中列出本工作区的仿真运行、场景录制、训练运行和评测。手机端点 **Menu** 可查看同一份列表，也可以用 **Search** 直接查找页面。
+侧边栏顶部可直接打开 **Home** 和 **Jobs**。**Jobs** 汇总当前工作区的仿真运行、场景录制、训练运行和评测。展开 **Simulation**、**Data & training**、**Evaluation**、**Research**、**Workcell** 或 **Platform** 可进入相应页面。手机端点 **Menu** 查看完整列表。
 
-在 **Simulation** 组，运行任务选 **Simulation**，搭建场景选 [Scene editor](/workbench/?studio=scene#simulation)，查看结果选 **Run history**。**Data**、**Training** 和 **Evaluation** 组也用同样的方式切换页面。进入页面后，可用页内标签切换视图，例如在 **Model arena** 中选择 **Leaderboards**。
+在 **Simulation** 组，运行任务选 **Simulation**，搭建场景选 [Scene editor](/workbench/?studio=scene#simulation)，查看结果选 **Run history**。**Data & training** 和 **Evaluation** 组也用同样的方式切换页面。进入页面后，可用页内标签切换视图，例如在 **Model arena** 中选择 **Leaderboards**。
 
 窗口变大时，多出的空间留给页面内容。桌面窗口较小时，文字、控件和侧边栏一起缩小一档。
 
-**Loops** 列出已安装的 World transfer、Studies 和 RSI。**World transfer** 是独立页面，在当前场景草稿之上显示步骤进度；点击 **Back to scene editor** 回到草稿。只有具备 workcell 权限的账户才能看到 Workcell 分组。没有连接 Onboard Computer 的安装中，该分组名为 **Monitoring**，包含 Monitoring 和 Hardware 两个页面，Monitoring 显示 Simulation Computer 的运行曲线。其他账户看不到相机和机械臂页面。
+**Research** 列出已安装的 Studies 和 RSI。**Simulation → World transfer** 显示当前场景草稿的步骤进度。点击 **Back to scene editor** 回到草稿。只有具备 workcell 权限的账户才能看到 Workcell 分组。没有连接 Onboard Computer 的安装中，该分组名为 **Monitoring**，包含 Monitoring 和 Hardware 两个页面，Monitoring 显示 Simulation Computer 的运行曲线。其他账户看不到相机和机械臂页面。
+
+### 查找页面或记录
+
+点击顶部的 **Search**，或按 **Ctrl+K**（Mac 上按 **⌘K**）。输入名称或 ID 后，先显示匹配的页面和分区，再按记录类型各列出最多五项。用方向键选择，按 **Enter** 打开，按 **Esc** 关闭搜索。如果某一类记录加载失败，重新打开搜索即可重试。
+
+搜索范围取决于你有权打开的页面。可搜索机器、Model arena 中的模型、RSI 研究线、适配器版本和场景录制，也可以查找场景、仿真运行、训练运行、数据集、检查点、研究和设备。平台管理员还能搜索账号和工作区。搜索框为空时，**Recent** 最多显示当前账号和工作区在此浏览器中最近选过的五条记录，并按当前权限筛选。
+
+### 查看或停止作业
+
+打开 [Jobs](/workbench/#jobs)，在 **Find a run** 中输入名称、ID、所有者或机器名，再按状态、类型或机器筛选。**Simulation** 包含场景录制，**Evaluation** 包含 VLA 基准评测。列表最多显示最近匹配的 100 项。点击作业名称查看详情，要查更早的记录请前往对应页面。
+
+对于允许停止的活动作业，编辑者可以点击行内的 **Stop**。核对名称和 ID 后，点击 **Stop** 确认，或选择 **Keep running** 继续运行。显示 **Stopping…** 时仍在处理请求，请确认最终状态后再启动替代作业。停止失败时，该行会显示原因。
 
 ## 平台、Simulation Computer 和设备站
 
@@ -110,7 +122,7 @@ Simulation Computer 提供工作台并记录研究作业。Onboard Computer 上�
 
 ## 完成基本设置
 
-点击侧边栏底部的 **Getting started**。**What each area is for** 介绍侧边栏各分组的用途，并链接到其中的页面。**Common paths** 列出评测 checkpoint、比较模型、构建数据集、训练策略、运行研究和使用助手等常见路径的入口。平台管理员，以及未启用账户的安装中的操作者，还会看到 **Finish the basic setup**，用于检查账户和可选功能。如果管理员尚未启用双重验证，Home 会显示 **1 setup step left**。个人工作区无需本地 GPU、助手提供商或其他成员就能运行 CPU 作业。
+从账户菜单打开 **Getting started**，手机端可从 **Menu** 进入。**What each area is for** 介绍侧边栏各分组的用途，并链接到其中的页面。**Common paths** 列出评测 checkpoint、比较模型、构建数据集、训练策略、运行研究和使用助手等常见路径的入口。平台管理员，以及未启用账户的安装中的操作者，还会看到 **Finish the basic setup**，用于检查账户和可选功能。如果管理员尚未启用双重验证，Home 会显示 **1 setup step left**。个人工作区无需本地 GPU、助手提供商或其他成员就能运行 CPU 作业。
 
 | 步骤 | 完成条件 | 位置 |
 | --- | --- | --- |
@@ -136,6 +148,12 @@ Simulation Computer 提供工作台并记录研究作业。Onboard Computer 上�
 
 关闭提供商不需要验证。升级前已开启的提供商保持开启。
 
+### 设置助手使用的对话范围
+
+打开消息输入框旁的模型菜单，在 **Context** 中选择 **Auto**，沿用提供商的默认上下文窗口。模型提供上限时，**Auto** 旁会显示对应的令牌数。调小窗口会减少传给模型的历史轮次，已保存的消息仍保留在对话中。切换到上限较低的模型时，实际窗口受该模型上限约束。
+
+打开 **Context usage** 查看当前用量估计，选择 **Model and context settings** 进行调整。也可以在 **Research assistant → Settings → Models** 分别设置整页会话 **Full-page conversations** 和页内助手 **The window on a page** 的 **Context window**。这些偏好属于个人账号。助手能否读取当前页面由 **Let the assistant read the current page** 单独控制。
+
 ## 从一个场景走完整个实验
 
 ```mermaid
@@ -148,9 +166,11 @@ flowchart LR
     Review --> Station[Optional supervised station trial]
 ```
 
+编辑场景、导入资产或在 **World transfer** 中修改内容时，请将浏览器窗口宽度调至至少 720 像素。窗口较窄时仍可浏览在线资产库。如果正在编辑 **Package details**，重新拉宽窗口即可继续编辑原来的草稿。
+
 1. 打开 [Scene editor](/workbench/?studio=scene#simulation)，放置机器人和物体，保存场景版本。在 **Scene simulation** 中选择 **Preview**，点击 **Run simulation** 检查布局。即使 [Simulation](/workbench/#simulation) 的内置示例提示 **This method needs a vision model**，仍可在场景编辑器预览场景和录制示范。Simulation Computer 没有可用的 CUDA GPU 时，**Run simulation** 保持禁用，并在旁边说明原因。详见[搭建并运行场景](../scene-studio.zh-CN.md)。
 2. 选择 **Demonstrations**，选定机器人和任务，再次点击 **Run simulation**。查看回放，并确认训练集和验证集都有录制帧。
-3. 打开 [Training → Manage runs](/workbench/?view=runs&launch=scene#training)，或使用场景编辑器内的 **Train from demonstrations**。选择录制、兼容的训练配方和 GPU，提交作业并保留其 ID、训练指标和输出检查点。
+3. 打开 [Data & training → Manage runs](/workbench/?view=runs&launch=scene#training)，或使用场景编辑器内的 **Train from demonstrations**。选择录制、兼容的训练配方和 GPU，提交作业并保留其 ID、训练指标和输出检查点。
 4. 在 [Benchmarks](/workbench/#benchmarks) 或场景编辑器选择该检查点与兼容评测协议。按相同的场景版本与协议比较结果。判断抓取成功时，应同时检查回放和任务定义的测量结果。
 5. 重新打开 [Run history](/workbench/#runs) 和对应的训练运行，核对配置、每次尝试、结果和产物文件。[实验记录与回放](../experiment-records.zh-CN.md)说明如何识别缺失或不完整的证据。
 

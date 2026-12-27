@@ -1,4 +1,5 @@
 // Both composers save the next model and its effort as a per-account, per-place preference.
+import { opensElsewhere } from "../ui/opensElsewhere";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon, useToast } from "../ui";
 import { submissionScope } from "../auth";
@@ -67,6 +68,7 @@ function setUp(place: ModelHost["place"], provider: string | null, label = "Set 
   // On the assistant page the address changes in place; from another page the link loads it.
   return <a href={href} className={icon ? "icon-btn" : undefined} aria-label={icon ? label : undefined} title={icon ? label : undefined}
     onClick={e => {
+      if (opensElsewhere(e)) return;
       fromSetup = place;
       if (location.hash !== "#assistant") return;
       e.preventDefault(); go({ view: "settings", provider, c: null });

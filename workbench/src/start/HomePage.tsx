@@ -6,8 +6,9 @@ import { usePhone } from "../ui/usePhone";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { useAuth, useWorkcellAccess } from "../auth";
 import { unavailableRead } from "../access/api";
-import { Banner, Dialog, Icon, PageHeader, Segmented } from "../ui";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
+import { Banner, Dialog, Icon, PageHeader, Segmented, StatusBadge } from "../ui";
+import { staleLabel } from "../ui/copy";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
 import { defaultLayout, known, leading, locate, newSectionId, place, readLayout, saveLayout, step, type Layout, type Section, type Size } from "./layout";
 import { studioInstalled, useHomeReads, workspaceEmpty } from "./reads";
 import { SetupBanner } from "./SetupBanner";
@@ -301,9 +302,9 @@ export default function HomePage() {
       : layout.sections.map((s, i) => {
         const name = s.title.trim();
         return <section key={s.id} className="home-section" role="group" aria-labelledby={"home-section-" + s.id} data-section={s.id} inert={saving}>
-          <div className="home-section-head">
+          <div className={!editing && !store.layout ? "visually-hidden" : "home-section-head"}>
             <h2 id={"home-section-" + s.id}>
-              {editing ? <input className="input" aria-label="Section title" value={s.title} maxLength={40} aria-invalid={!s.title.trim()}
+              {editing ? <input className="input compact" aria-label="Section title" value={s.title} maxLength={40} aria-invalid={!s.title.trim()}
                 onChange={e => sections(x => x.id === s.id ? { ...x, title: e.target.value } : x)} /> : s.title}
             </h2>
             {editing && <span className="label">{s.widgets.length === 1 ? "1 widget" : s.widgets.length + " widgets"}</span>}
@@ -321,24 +322,27 @@ export default function HomePage() {
           <div className="home-grid">
             {s.widgets.map(w => {
               const widget = catalog[w.id as WidgetId];
+              const oldest = Math.min(...widget.needs.map(key => {
+                const read = reads[key];
+                return read.delayed && read.data != null && read.lastRead != null ? read.lastRead : Infinity;
+              }));
               return <section key={w.id} role="region" aria-label={widget.title} data-widget={w.id} data-size={w.size}
                 className={"home-widget" + (dragging === w.id ? " lifted" : "")}>
                 <div className="home-widget-head">
                   <h3>{widget.title}</h3>
-                  {widget.needs.some(key => reads[key].delayed && reads[key].data != null) &&
-                    <span className="label home-failed" role="status">Stale · retrying</span>}
+                  {Number.isFinite(oldest) && <StatusBadge status="warning" label={staleLabel(oldest / 1000)} />}
                   {editing ? <div className="home-toolbar">
-                    <button type="button" className="icon-btn home-handle" aria-label={`Move ${widget.title}`} aria-describedby="home-move-help"
+                    <button type="button" className="icon-btn sm home-handle" aria-label={`Move ${widget.title}`} aria-describedby="home-move-help"
                       onPointerDown={e => onHandleDown(e, w.id)} onKeyDown={e => onHandleKey(e, w.id)}><Icon name="grip" stroke={3.5} /></button>
                     <Segmented label={`Size of ${widget.title}`} value={w.size} options={sizes} onChange={size => resize(w.id, size)} />
-                    <button type="button" className="icon-btn" aria-label={`Remove ${widget.title}`} onClick={() => remove(w.id)}><Icon name="close" /></button>
+                    <button type="button" className="icon-btn sm" aria-label={`Remove ${widget.title}`} onClick={() => remove(w.id)}><Icon name="close" /></button>
                   </div> : widget.href && <a className="home-more" href={widget.href()}>View all<Icon name="arrow-right" size={14} /></a>}
                 </div>
                 {/* Inert while editing, so the body's links neither navigate nor take focus. */}
                 <div className="home-widget-body" inert={editing}><widget.Body size={w.size === "L" && phone ? "M" : w.size} reads={reads} /></div>
               </section>;
             })}
-            {!s.widgets.length && <p className="home-section-empty label">
+            {!s.widgets.length && <p className="empty-note label">
               {editing ? "Drag a widget here, or use Add widget." : "No widget in this section yet."}
             </p>}
           </div>

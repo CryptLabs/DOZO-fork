@@ -19,9 +19,11 @@ import json
 import math
 import re
 from typing import Callable
+from urllib.parse import urlsplit
 
 REF_TYPES = ("run", "model", "checkpoint", "dataset", "file")
 LIMIT = 30000
+ARENA_ROWS, ARENA_ROWS_MAX = 60, 200  # rows of one arena_results answer: default and largest limit
 
 
 @dataclass
@@ -91,6 +93,11 @@ class ToolError(Exception):
     """
 
 
+def _dumps(value):
+    """Serialize a payload as compact JSON with UTF-8 characters preserved."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
 def _compact(value):
     """Serialize a tool payload for the model, truncating past ``LIMIT`` characters.
 
@@ -102,7 +109,7 @@ def _compact(value):
         str: Compact JSON, UTF-8 characters preserved. Longer than ``LIMIT``
         (30000) becomes ``text[:30000] + " …[truncated]"``.
     """
-    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    text = _dumps(value)
     return text if len(text) <= LIMIT else text[:LIMIT] + " …[truncated]"
 
 
@@ -142,54 +149,130 @@ def _arena(caller):
     return arena.overview(caller.root, caller.editor, include=caller.include)
 
 
-def arena_results(caller, model=None, benchmark=None, limit=60):
+def _arena_cut(published, shown):
+    """Name what a cut list of published rows leaves out.
+
+    Args:
+        published (list[dict]): Every matching row.
+        shown (list[dict]): The rows of the answer, a prefix of ``published``.
+
+    Returns:
+        tuple[dict, str]: Hidden rows as ``{benchmark: {suite: count}}``, and
+        up to four benchmarks and suites without any shown row, for example
+        ``"robocasa, robodojo-sim success_rate"``. The string is empty when
+        every suite has a shown row.
+    """
+    left, absent = {}, []
+    for row in published[len(shown):]:
+        suites = left.setdefault(row["benchmark"], {})
+        suites[row["suite"]] = suites.get(row["suite"], 0) + 1
+    seen = {(row["benchmark"], row["suite"]) for row in shown}
+    for benchmark, suites in left.items():
+        if not any(name == benchmark for name, _ in seen):
+            absent.append(benchmark)
+        else:
+            absent += [f"{benchmark} {suite}" for suite in suites if (benchmark, suite) not in seen]
+    names = ", ".join(absent[:4]) + (f" and {len(absent) - 4} more" if len(absent) > 4 else "")
+    return left, names
+
+
+def arena_results(caller, model=None, benchmark=None, suite=None, limit=ARENA_ROWS):
     """Filter published arena rows and this workspace's lab rows.
 
     Args:
         caller (Caller): Passed to ``_arena``.
         model (str | None): Case-insensitive substring of the model name, or
-            an exact model id. The match folds ``pi`` and ``π``.
+            an exact model id. The match folds ``pi`` and ``π``. A lab row
+            matches through the base model, label or id of its checkpoint.
         benchmark (str | None): Exact protocol id. Unknown ids raise.
-        limit (int): Maximum published rows, clamped to 1..200. Default 60.
+        suite (str | None): Suite name, ignoring case. Unknown names raise.
+        limit (int): Maximum published rows and maximum lab rows, clamped to
+            1..200. Default 60. Fewer rows are returned when they would not
+            fit in ``LIMIT`` characters.
 
     Returns:
-        dict: ``text`` is compact JSON ``{"published": list, "lab": list,
-        "benchmarks": list[str]}``. ``summary`` is ``"{n} published values"``.
-        ``parts`` is one ``table`` part, or ``[]`` when no published row matches.
-        Each published item includes ``model``, ``model_id``, ``benchmark``,
-        ``suite``, ``value`` (number), ``unit`` (str), ``protocol``,
-        ``publisher_rank``, ``episodes``, and ``source``.
+        dict: ``text`` is compact JSON ``{"published_total": int,
+        "lab_total": int, "published": list, "lab": list, "benchmarks":
+        list[str]}``. When rows are missing it also has ``not_shown``,
+        ``{"published": {benchmark: {suite: count}}, "lab": {suite: count}}``,
+        and a ``note`` that tells the model how to read them. ``summary`` and
+        the table title give the same counts. ``parts`` is one ``table`` part,
+        or ``[]`` when no published row matches. Each published item includes
+        ``model``, ``model_id``, ``benchmark``, ``suite``, ``value`` (number),
+        ``unit`` (str), ``protocol``, ``publisher_rank``, ``episodes``, and
+        ``source``.
 
     Raises:
-        ToolError: ``benchmark`` is not in ``data["protocols"]``.
+        ToolError: ``benchmark`` is not in ``data["protocols"]``, or no
+            published or lab row of that benchmark has the suite.
     """
     data = _arena(caller)
     names = {m["id"]: m["name"] for m in data["models"]}
     sources = {s["id"]: s["title"] for s in data["sources"]}
-    needle = (model or "").casefold().replace("pi", "π")
-    rows = [p for p in data["published"]
-            if (not benchmark or p["benchmark"] == benchmark)
-            and (not model or needle in names.get(p["model"], p["model"]).casefold().replace("pi", "π") or model == p["model"])]
+    checkpoints = {c["id"]: c for c in data["checkpoints"]}
+    fold = lambda text: (text or "").casefold().replace("pi", "π")
+    matches = lambda key, name: not model or model == key or fold(model) in fold(name or key)
     if benchmark and benchmark not in data["protocols"]:
         raise ToolError("Unknown benchmark. Known: " + ", ".join(data["protocols"]))
-    rows.sort(key=lambda p: (p["benchmark"], p["suite"], -p["value"]))
-    rows = rows[:max(1, min(int(limit or 60), 200))]
+    published = [p for p in data["published"] if not benchmark or p["benchmark"] == benchmark]
+    lab = [r for r in data["lab"] if not benchmark or benchmark.startswith("lab")]
+    if suite:
+        known = sorted({str(r["suite"]) for r in published + lab})
+        if suite.casefold() not in map(str.casefold, known):
+            raise ToolError("Unknown suite. Known: " + ", ".join(known))
+        published, lab = ([r for r in rows if str(r["suite"]).casefold() == suite.casefold()] for rows in (published, lab))
+
+    def lab_matches(row):
+        """Match a lab row by its base model, or by the label or id of its checkpoint."""
+        card = checkpoints.get(row["checkpoint"], {})
+        base = card.get("base_model")
+        return bool(base) and matches(base, names.get(base)) or matches(row["checkpoint"], card.get("label"))
+
+    published = [p for p in published if matches(p["model"], names.get(p["model"]))]
+    lab = [r for r in lab if lab_matches(r)]
+    published.sort(key=lambda p: (p["benchmark"], p["suite"], -p["value"]))
+    limit = max(1, min(int(limit or ARENA_ROWS), ARENA_ROWS_MAX))
     out = [{"model": names.get(p["model"], p["model"]), "model_id": p["model"], "benchmark": p["benchmark"],
             "suite": p["suite"], "value": p["value"], "unit": p.get("metric_unit") or "%",
             "protocol": p["protocol"] + (": " + p["deviation"] if p.get("deviation") else ""),
             "publisher_rank": p.get("official_rank"), "of": p.get("ranked_entries"), "episodes": p.get("episodes"),
             "third_party": p["third_party"], "status": p["status"], "source": sources.get(p["source"], p["source"]),
-            "evidence": p.get("evidence_url")} for p in rows]
-    lab = [{"checkpoint": r["checkpoint"], "suite": r["suite"], "value": r["value"], "unit": r.get("unit") or "%",
-            "episodes": r.get("episodes"), "comparable": r["comparable"], "run": r["run_id"]}
-           for r in data["lab"] if not benchmark or benchmark.startswith("lab")]
-    part = {"kind": "table", "title": "Published results" + (" · " + benchmark if benchmark else "") + (" · " + model if model else ""),
+            "evidence": p.get("evidence_url")} for p in published[:limit]]
+    lab_out = [{"checkpoint": r["checkpoint"], "suite": r["suite"], "value": r["value"], "unit": r.get("unit") or "%",
+                "episodes": r.get("episodes"), "comparable": r["comparable"], "run": r["run_id"]} for r in lab[:limit]]
+    full = False  # The answer reached LIMIT characters before it reached the row limit.
+    while True:
+        missing, absent = _arena_cut(published, out)
+        payload = {"published_total": len(published), "lab_total": len(lab)}
+        if missing or len(lab_out) < len(lab):
+            lab_missing = {}
+            for row in lab[len(lab_out):]:
+                lab_missing[row["suite"]] = lab_missing.get(row["suite"], 0) + 1
+            payload["not_shown"] = {"published": missing, "lab": lab_missing}
+            payload["note"] = ("Not every matching value is listed. not_shown counts the others by benchmark and suite. "
+                               "Call arena_results again with benchmark, suite or model to read them"
+                               + ("." if full or limit == ARENA_ROWS_MAX else f", or raise limit up to {ARENA_ROWS_MAX}."))
+        text = _dumps({**payload, "published": out, "lab": lab_out, "benchmarks": list(data["protocols"])})
+        if len(text) <= LIMIT or not (out or lab_out):
+            break
+        # Drop whole rows. Cutting the text would leave invalid JSON without the counts.
+        full = True
+        (out if len(out) >= len(lab_out) else lab_out).pop()
+    counts = [f"{len(out)} of {len(published)} published values" if missing else f"{len(out)} published values"]
+    if len(lab_out) < len(lab):
+        counts.append(f"{len(lab_out)} of {len(lab)} lab values")
+    summary = " and ".join(counts)
+    if absent:
+        summary += ", none from " + absent
+    if "note" in payload:
+        summary += ". Ask for a benchmark, suite or model to see the others."
+    title = " · ".join(filter(None, ("Published results", benchmark, suite, model, missing and f"{len(out)} of {len(published)} values")))
+    part = {"kind": "table", "title": title,
             "data": {"columns": ["Model", "Benchmark", "Suite", "Value", "Unit", "Rank", "Protocol", "Source"],
                      "rows": [[r["model"], r["benchmark"], r["suite"], r["value"], r["unit"],
                                f"#{r['publisher_rank']}/{r['of']}" if r["publisher_rank"] else "",
                                r["protocol"], r["source"]] for r in out]}}
-    return {"text": _compact({"published": out, "lab": lab[:40], "benchmarks": list(data["protocols"])}),
-            "summary": f"{len(out)} published values", "parts": [part] if out else []}
+    return {"text": text, "summary": summary, "parts": [part] if out else []}
 
 
 def arena_models(caller, query=None):
@@ -256,18 +339,23 @@ def runs_list(caller, kind=None, limit=20):
         limit (int): Clamped to 1..100. Default 20.
 
     Returns:
-        dict: ``text`` is a JSON list. Each run keeps ``id``, ``kind``,
-        ``state``, ``label``, ``suite``, ``parent_id``, ``model_id``,
-        ``recipe``, ``created_at``, ``updated_at``, and ``has_checkpoint``.
+        dict: ``text`` is a JSON list, newest first. Each run keeps ``id``,
+        ``kind``, ``state``, ``label``, ``suite``, ``parent_id``,
+        ``model_id``, ``recipe``, ``created_at``, ``updated_at``, and
+        ``has_checkpoint``. When ``limit`` leaves runs out, ``text`` is
+        ``{"total": int, "note": str, "runs": list}``.
         ``parts`` is up to six ``ref`` parts with ``data.type == "run"``.
     """
     from dozo.training import registry_index, vla_runs
     with registry_index.open_index(caller.root) as project:
         runs = vla_runs.listed_runs(caller.root, project, caller.include)
-    runs = [r for r in runs if not kind or r.get("kind") == kind][:max(1, min(int(limit or 20), 100))]
+    runs = [r for r in runs if not kind or r.get("kind") == kind]
+    total, runs = len(runs), runs[:max(1, min(int(limit or 20), 100))]
     out = [{k: r.get(k) for k in ("id", "kind", "state", "label", "suite", "parent_id", "model_id", "recipe", "created_at",
                                   "updated_at", "has_checkpoint")} for r in runs]
-    return {"text": _compact(out), "summary": f"{len(out)} runs",
+    note = f"Only the {len(out)} newest of {total} matching runs are listed. Set a kind or a larger limit, at most 100, to see more."
+    return {"text": _compact(out if len(out) == total else {"total": total, "note": note, "runs": out}),
+            "summary": f"{total} runs" if len(out) == total else f"{len(out)} newest of {total} runs",
             "parts": [{"kind": "ref", "data": {"type": "run", "id": r["id"], "label": r.get("label") or r["id"],
                                                 "detail": " · ".join(str(x) for x in (r["kind"], r["state"], r.get("suite")) if x)}}
                       for r in out[:6]]}
@@ -281,12 +369,15 @@ def run_detail(caller, run_id):
         run_id (str): ``vla-`` plus 32 lowercase hex digits.
 
     Returns:
-        dict: ``text`` is the compact JSON of ``vla_runs.detail``. ``summary``
-        names the run state. ``parts`` may include a ``ref`` to the run.
+        dict: ``text`` is the compact JSON of ``vla_runs.detail``. It keeps
+        the last 20 rows of the history as ``history_tail`` and their total as
+        ``history_rows``. ``summary`` names the run state. ``parts`` may
+        include a ``ref`` to the run.
 
     Raises:
-        ToolError: The id is malformed, invisible, or unknown.
+        ToolError: The id is malformed, invisible, or unknown, or the record of the run is damaged.
     """
+    from dozo.core.records import IntegrityError
     from dozo.training import vla_runs
     if not isinstance(run_id, str) or not re.fullmatch(r"vla-[0-9a-f]{32}", run_id):
         raise ToolError("Give a run ID such as vla-0123…")
@@ -294,12 +385,15 @@ def run_detail(caller, run_id):
         raise ToolError("No such run in this workspace.")
     try:
         item = vla_runs.detail(caller.root, run_id)
+    except IntegrityError as exc:
+        raise ToolError(str(exc)) from exc
     except (FileNotFoundError, KeyError, ValueError) as exc:
         raise ToolError("No such run in this workspace.") from exc
     keep = {k: item.get(k) for k in ("id", "kind", "state", "label", "suite", "parent_id", "model_id", "error", "created_at")}
     bench = item.get("benchmark") or {}
     keep["benchmark"] = {k: bench.get(k) for k in ("suite", "episodes", "planned_episodes", "metrics", "kind", "tasks")} if bench else None
-    keep["history_tail"] = (item.get("history") or [])[-20:]
+    history = item.get("history") or []
+    keep["history_rows"], keep["history_tail"] = len(history), history[-20:]
     metrics = bench.get("metrics") or {}
     parts = [{"kind": "metrics", "title": keep.get("label") or run_id, "data": {"items": [
         {"label": k.replace("_", " "), "value": v, "note": f"{bench.get('episodes')} episodes" if bench.get("episodes") else None}
@@ -309,22 +403,59 @@ def run_detail(caller, run_id):
 
 # ----- the web -----------------------------------------------------------------------------------
 
-def web_fetch(caller, url):
+def _part(text, offset, whole, pages=()):
+    """Return one part of a long text and say which part it is.
+
+    Args:
+        text (str): The whole text.
+        offset (int): First character to return.
+        whole (str): Summary of a text that is returned whole.
+        pages: ``(page number, first character)`` of each PDF page with text,
+            in order, and the page count as the last item. Empty for a page
+            that is not a PDF.
+
+    Returns:
+        dict: ``text`` has at most ``LIMIT`` characters of the source. A part
+        ends with a line such as ``…[truncated: characters 1 to 30000 of
+        82490. Call web_fetch with offset=30000 to read on.]``.
+
+    Raises:
+        ToolError: ``offset`` is not an integer inside the text.
+    """
+    if type(offset) is not int or offset < 0 or offset and offset >= len(text):
+        raise ToolError(f"offset must be a whole number from 0 to {max(0, len(text) - 1)}, the length of this text.")
+    end = min(len(text), offset + LIMIT)
+    if not offset and end == len(text):
+        return {"text": text, "summary": whole}
+    part = f"characters {offset + 1} to {end} of {len(text)}"
+    where = ""
+    if pages:
+        *starts, count = pages
+        shown = [number for (number, first), (_, after) in zip(starts, starts[1:] + [(0, len(text))]) if first < end and after > offset]
+        where = f"pages {shown[0]} to {shown[-1]} of {count}, "
+    more = f"Call web_fetch with offset={end} to read on." if end < len(text) else "This is the end."
+    return {"text": text[offset:end] + f"\n…[truncated: {where}{part}. {more}]", "summary": f"Read {where}{part}"}
+
+
+def web_fetch(caller, url, offset=0):
     """Read a public HTTPS page or PDF as text for the model.
 
-    The fetch shares the arena importer's four slots and its deadline.
-    Redirect and URL checks live in that importer.
+    The fetch shares the arena importer's ``concurrent_fetches`` slots and its deadline.
+    Redirect and URL checks live in that importer. A PDF is parsed in the importer's child
+    process, with its limits on pages, time, memory and output.
 
     Args:
         caller (Caller): Unused. The page is not a workspace file.
         url (str): Public ``https`` URL.
+        offset (int): First character to return, to read on after a cut.
 
     Returns:
-        dict: ``text`` is the extracted page text, possibly truncated.
-        ``summary`` names the host or the failure.
+        dict: ``text`` is at most ``LIMIT`` characters of the extracted page
+        text. A cut text ends with a line that gives its position and the
+        next offset. ``summary`` gives the same counts.
 
     Raises:
-        ToolError: The URL is rejected or the fetch fails.
+        ToolError: The URL or the offset is rejected or the fetch fails.
     """
     from dozo.model_arena import imports as arena_imports, tables as arena_tables
     try:
@@ -332,34 +463,25 @@ def web_fetch(caller, url):
     except (ValueError, OSError, RuntimeError) as exc:
         raise ToolError(str(exc) or "The page could not be read.") from exc
     if raw.lstrip().startswith(b"%PDF-"):
-        import pymupdf
         try:
-            with pymupdf.open(stream=raw, filetype="pdf") as document:
-                if document.needs_pass or document.page_count > arena_imports.settings()["paper_pages"]:
-                    raise ToolError("This PDF requires a password or exceeds the configured page limit.")
-                pages, chars = [], 0
-                for index, page in enumerate(document, 1):
-                    content = page.get_text()[:LIMIT - chars]
-                    if content.strip():
-                        section = f"[Page {index}]\n" + content
-                        pages.append(section)
-                        chars += len(section)
-                    if chars >= LIMIT:
-                        break
-            if not pages:
-                raise ToolError("This PDF has no extractable text. Upload a text version.")
-            return {"text": "\n".join(pages)[:LIMIT], "summary": f"Read text from {len(pages)} PDF pages"}
-        except (RuntimeError, pymupdf.FileDataError) as exc:
-            raise ToolError("The document could not be read as a PDF.") from exc
+            rows, count = arena_imports.paper_text(raw)
+        except (ValueError, OSError) as exc:
+            raise ToolError(f"The document could not be read as a PDF. {exc}") from exc
+        if not rows:
+            raise ToolError("This PDF has no extractable text. Upload a text version.")
+        text, pages = "", []
+        for number, content in rows:
+            text += "\n" if pages else ""
+            pages.append((number, len(text)))
+            text += f"[Page {number}]\n" + content
+        return _part(text, offset, f"Read text from {len(pages)} PDF pages", (*pages, count))
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ToolError("The source is not a UTF-8 page or a supported paper.") from exc
-    if text.lstrip().startswith("<"):
-        text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", text)
-        text = arena_tables.plain_text(text)
+    text = arena_tables.plain_text(text)
     text = re.sub(r"\n\s*\n+", "\n\n", text)
-    return {"text": text[:LIMIT], "summary": f"{len(raw) // 1024 or 1} KB read"}
+    return _part(text, offset, f"{len(raw) // 1024 or 1} KB read")
 
 
 # ----- presenting results ------------------------------------------------------------------------
@@ -486,7 +608,8 @@ TOOLS = {t.name: t for t in (
                   "objects": {"type": "array", "items": {"type": "string"}}})),
     Tool("world_development_evidence", "Inspect world development evidence", "read",
          "List world families or read workspace development rollouts and candidate experience. "
-         "Use family_id for evidence. Sealed and physical trials are excluded.",
+         "Use family_id for evidence. Physical trials appear only after an operator releases them to development. "
+         "Sealed trials are excluded.",
          _schema({"family_id": {"type": "string"}})),
     Tool("world_revision_candidate", "Create a candidate world revision", "act",
          "Use a failed development rollout to create a bounded, reproducible candidate family. "
@@ -510,8 +633,12 @@ TOOLS = {t.name: t for t in (
                   "name": {"type": "string"}}, ["file_id", "action"])),
     Tool("arena_results", "Arena results", "read",
          "Published benchmark results in the model arena, with units, protocol, publisher rank, episodes and source, "
-         "plus this workspace's lab measurements. Filter by model name or ID and by benchmark ID.",
-         _schema({"model": {"type": "string"}, "benchmark": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 200}}),
+         "plus this workspace's lab measurements. Filter by model name or ID, by benchmark ID and by suite. "
+         "The answer counts the matching values it does not list.",
+         _schema({"model": {"type": "string"}, "benchmark": {"type": "string"},
+                  "suite": {"type": "string", "description": "Suite name, for example average or success_rate."},
+                  "limit": {"type": "integer", "minimum": 1, "maximum": ARENA_ROWS_MAX, "default": ARENA_ROWS,
+                            "description": "Most published values and most lab values to list."}}),
          arena_results),
     Tool("arena_models", "Arena models", "read",
          "Models in the arena with publisher, parameters, license and GPU memory needs.",
@@ -531,7 +658,11 @@ TOOLS = {t.name: t for t in (
          _schema({"kind": {"type": "string"}, "title": {"type": "string"}, "data": {"type": "object"}}, ["kind", "data"]),
          present, "Tables, charts, metrics, plans and code in the conversation"),
     Tool("web_fetch", "Read a web page", "read",
-         "Read a public HTTPS page or paper as text.", _schema({"url": {"type": "string"}}, ["url"]), web_fetch),
+         "Read a public HTTPS page or paper as text. A long text comes in parts. A part ends with a line that gives its "
+         "position and the offset of the next part. If the total length changes between two parts, the page has "
+         "changed. Start again at offset 0. Do not say that a paper lacks a result before you read every part.",
+         _schema({"url": {"type": "string"}, "offset": {"type": "integer", "minimum": 0, "default": 0,
+                  "description": "First character to return, to read on after a part."}}, ["url"]), web_fetch),
     Tool("arena_refresh", "Refresh arena results", "act",
          "Start a pull of every registered arena source. Changes are listed for review before they count.",
          _schema(), arena_refresh),
@@ -573,13 +704,24 @@ def call(caller, name, args):
         try:
             return caller.resource(name, **args)
         except (ValueError, PermissionError) as exc:
+            if getattr(exc, "errno", None) is not None:  # The text of a system error names a path of this host.
+                raise ToolError("The workspace storage is unavailable.") from exc
             raise ToolError(str(exc)) from exc
     except TypeError as exc:
         raise ToolError(f"Invalid arguments for {name}: {exc}") from exc
 
 
+def _clip(value, limit):
+    """Shorten text for the approval card and say how much is hidden."""
+    text = str(value)
+    return text if len(text) <= limit else f"{text[:limit]}… ({len(text) - limit} more characters)"
+
+
 def describe(name, args):
-    """One short line for the transcript and the approval card.
+    """One line for the transcript and the approval card.
+
+    The member decides from this line, so a shortened value says that it was
+    shortened. An address is given whole, after its host.
 
     Args:
         name (str): Tool name.
@@ -587,18 +729,25 @@ def describe(name, args):
             and the result is clipped.
 
     Returns:
-        str: At most a few hundred characters. ``workspace_write_text``,
-        ``world_revision_candidate``, ``arena_refresh``, and ``web_fetch``
-        have dedicated sentences. Other tools join ``key=value`` pairs,
-        skipping dict and list values, and clip at 200 characters.
+        str: ``workspace_write_text``, ``world_revision_candidate``,
+        ``arena_refresh``, and ``web_fetch`` have dedicated sentences. Other
+        tools join ``key=value`` pairs, skipping dict and list values, and
+        clip at 200 characters. An address may take 2048 characters, the
+        longest one that ``web_fetch`` accepts.
     """
     if name == "workspace_write_text":
-        return "Save " + str(args.get("name", ""))[:140] + " in this workspace. Inspect the proposed content before approval."
+        return "Save " + _clip(args.get("name", ""), 140) + " in this workspace. Inspect the proposed content before approval."
     if name == "world_revision_candidate":
         return (f"Create {args.get('count')} candidate layouts (XY variation {args.get('offset_xy_m')} m) "
                 f"from development run {args.get('run_id')}.")
     if name == "arena_refresh":
         return "Pull every registered arena source again. New values wait for review."
     if name == "web_fetch":
-        return "Read " + str(args.get("url", ""))[:200]
-    return ", ".join(f"{k}={v}" for k, v in args.items() if not isinstance(v, (dict, list)))[:200]
+        url = str(args.get("url", ""))
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            host = None
+        start = f" at character {args['offset'] + 1}" if type(args.get("offset")) is int and args["offset"] > 0 else ""
+        return "Read" + start + (f" from {host}: " if host else " ") + _clip(url, 2048)
+    return _clip(", ".join(f"{k}={v}" for k, v in args.items() if not isinstance(v, (dict, list))), 200)

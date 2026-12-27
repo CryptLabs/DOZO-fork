@@ -21,9 +21,9 @@ python -m dozo.robot_learning.policies.agentic_robotics.agentic_policy_base.agen
 | models | 可在仿真页另外选择的模型 ID 数组，使用同一个 provider。网页会自动加入默认模型。例如可填写 `["ANOTHER_MODEL_ID"]` 并替换为自己的模型。 |
 | codex_bin | 客户端的可执行文件路径，默认在 PATH 中查找 codex。 |
 | effort | 客户端的推理强度，例如 medium；其他供应商按各自默认值运行。 |
-| episode_wall_time_s | 每次实验的墙钟时限，也是请求最大等待时间。180 表示三分钟。 |
+| episode_wall_time_s | 每回合的墙钟时限，单位为秒。180 表示三分钟。观测中有剩余时间时，OpenAI 和 Anthropic 适配器会扣除请求准备耗时，用剩余时间限制网络超时，预算耗尽就不发送。环境在执行动作前再次检查截止时间。 |
 | max_decisions | 可提出的动作次数上限，拒绝的动作也占一次。6 表示最多六次；null 表示只使用环境时限。 |
 
 使用 OpenAI 或 Anthropic 时，分别提供环境变量 `OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`。使用 Codex 时，工作机需有已登录的客户端，支持只读临时会话、图像附件、禁用工具和结构化输出。
 
-[Isaac 抓取任务](isaac_grasp.py)是用于演示的任务绑定；[目标像素选择](grasp_target.py)接收相机名称、PNG 或 JPEG 以及待选目标的描述。[双臂归档重放](episode.py)可用已导入的 RoboDojo 记录复查控制回执。接入其他场景时，明确相机坐标、观测字段、允许动作、回执和成功判据，再绑定到同一个策略循环。
+[Isaac 抓取任务](isaac_grasp.py)是用于演示的任务绑定；[目标像素选择](grasp_target.py)接收相机名称、PNG 或 JPEG 以及待选目标的描述。[工作站观测](workcell_observation.py)是一个只读适配示例，对应一台指定的相机和一条六关节机械臂。[双臂归档重放](episode.py)可用已导入的 RoboDojo 记录复查控制回执。接入其他场景时，明确相机坐标、观测字段、允许动作、回执和成功判据，再绑定到同一个策略循环。

@@ -118,7 +118,7 @@ export function Login({signInRequired}: {signInRequired: boolean}) {
           {factor ? (
             <div className="login-field" key="verification"><label className="field">
               <span>Authenticator or recovery code</span>
-              <input className="input mono" autoFocus autoComplete="one-time-code" name="code"
+              <input className="input sign-in mono" autoFocus autoComplete="one-time-code" name="code"
                 {...invalid("code", "signin-help")} autoCapitalize="none" spellCheck={false} required
                 value={code} onChange={e => { setCode(e.target.value); setError(null); }} />
             </label><FieldError id="signin-code-error">{message("code")}</FieldError></div>
@@ -127,7 +127,7 @@ export function Login({signInRequired}: {signInRequired: boolean}) {
               <div className="login-field"><label className="field">
                 <span>Account ID</span>
                 <input
-                  className="input"
+                  className="input sign-in"
                   name="username"
                   autoComplete="username"
                   autoCapitalize="none"
@@ -144,7 +144,7 @@ export function Login({signInRequired}: {signInRequired: boolean}) {
                 <span>Password</span>
                 <span className="login-password">
                   <input
-                    className="input"
+                    className="input sign-in"
                     type={shown ? "text" : "password"}
                     name="password"
                     autoComplete="current-password"
@@ -170,7 +170,7 @@ export function Login({signInRequired}: {signInRequired: boolean}) {
               </label>
             </>
           )}
-          <button type="submit" className="btn primary lg" disabled={busy}>
+          <button type="submit" className="btn primary lg sign-in" disabled={busy}>
             {busy ? "Signing in…" : factor ? "Verify and sign in" : "Sign in"}
             <Icon name={busy ? "running" : "arrow-right"} size={16} stroke={2} className={busy ? "icon-spin" : undefined} />
           </button>

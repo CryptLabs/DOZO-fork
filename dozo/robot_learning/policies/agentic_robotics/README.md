@@ -23,7 +23,7 @@ Create an untracked `configs/robot_learning/policies/agentic_robotics/agentic_po
 | models | Additional vision model IDs from the same provider that operators can select in the simulation menu. The default model is included automatically. |
 | codex_bin | Codex executable path or name on PATH, used by the CLI provider. |
 | effort | CLI model reasoning effort, for example `medium`. API providers use their own defaults. |
-| episode_wall_time_s | Maximum episode duration in seconds, also the upper bound for a model request. For example, `180` gives a three-minute budget. |
+| episode_wall_time_s | Maximum episode duration in seconds. For example, `180` gives a three-minute budget. When the observation reports the remaining time, the OpenAI and Anthropic adapters cap the socket timeout at the time left after preparing the request and skip sending if the budget expires. The environment checks the deadline before acting. |
 | max_decisions | Maximum accepted or rejected proposals before the decision loop stops. For example, `6` allows three simulated skills and up to three corrections. Set null to use only the environment's deadline. |
 
 For example, set `{"provider":"anthropic","model":"YOUR_MODEL_ID","models":["ANOTHER_MODEL_ID"]}` with IDs returned by your provider. Provision `ANTHROPIC_API_KEY` in the worker's private environment. For the OpenAI API use `OPENAI_API_KEY`. The CLI provider uses the worker's device login and a recent CLI supporting ephemeral requests, image attachments, a read-only sandbox, disabled tools and a JSON output schema.

@@ -12,7 +12,7 @@ The expert reads native object state to produce demonstration labels. The learne
 
 Prepare a new private directory with a native MuJoCo Scene editor grasp plan saved as `reference-plan.json`. Copy the shipped `configs/robot_learning/policies/agentic_robotics/world_learning/world-learning.json` to that directory. Use the installed native runtime and the configured, logged-in Codex CLI. Development sends failed simulator frames to the configured model provider. The simulator and fitting process use the research GPU lease. The trained artifacts contain numeric parameters and can be read with NumPy without pickle.
 
-`commitment.json` pins the reference, settings and separate split seeds before training. `freeze.json` pins the models after development. Each held-out partition can be started once; interrupted reservations remain visible. Use a separate study ID for another run. `results.json` lists trial scores, checkpoint identities, engine version and checksums for the native replays and traces. Report distinct layouts, resets per layout, and each control's results separately.
+`commitment.json` pins the reference, settings, camera and separate split seeds before training. The camera is the one of the reference layout. It keeps its pose relative to the arm base in every trial, also in the reconstructed layouts. A skill that is reused on a scene with its own capture camera uses that camera. `freeze.json` pins the models after development. Each held-out partition can be started once; interrupted reservations remain visible. Use a separate study ID for another run. `results.json` lists trial scores, checkpoint identities, engine version and checksums for the native replays and traces. Report distinct layouts, resets per layout, and each control's results separately.
 
 ## Apply a saved skill
 
@@ -22,8 +22,8 @@ The `integrated` stage accepts `--external-plans FILE` produced from the committ
 
 | Parameter | Meaning and default example |
 |---|---|
-| `schema`, `task`, `engine` | Versioned study, yellow-cube grasp and MuJoCo backend. |
-| `seed` | Deterministically derives independent layout IDs and reset streams. Change 261132 to start a different study. |
+| `schema`, `task`, `engine` | Versioned study, yellow-cube grasp and MuJoCo backend. With `dozo.world-learning.protocol.v2` the arm start has its own random stream, and one camera pose is fixed when the study is committed. In `dozo.world-learning.protocol.v1` the arm start of the first reset follows the cube position, and the camera frames each layout again. Stored studies keep their version. A study with a **Matched control study** uses the version of the control. |
+| `seed` | Deterministically derives independent layout IDs and reset streams. Change 261132 to start a different study. A study started from the page derives its own seed. With a **Matched control study** it uses the seed and settings of the control. |
 | `base_examples`, `development_layouts`, `corrective_examples` | Number of initial native demonstrations, unsealed diagnostic layouts, and maximum corrective demonstrations. Defaults 3, 8 and 7. |
 | `heldout_layouts`, `integrated_layouts`, `repetitions` | Primary and transfer holdouts and paired resets per layout. Defaults 8, 6 and 2. Two resets on one pose remain one distinct layout. |
 | `base_radius_m`, `radius_m` | Independent maximal X and Y offsets about the starting cube. The default baseline uses [0,0] m. Development and ordinary evaluation cover ±12 mm on X and ±23 mm on Y. |

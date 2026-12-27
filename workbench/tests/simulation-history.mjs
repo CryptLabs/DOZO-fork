@@ -24,7 +24,7 @@ try {
   const frame = page.getByAltText("Selected run observation");
   const frameUrl = (id) => origin + "/api/runs/" + encodeURIComponent(id) + "/frame";
   const simulation = origin + "/workbench/#simulation", history = origin + "/workbench/#runs";
-  const setup = page.getByRole("heading", { name: "Workspace tasks" });
+  const setup = page.getByRole("heading", { name: "Start a run" });
   // The browser can deliver a second fragment before the application subscribes.
   // Trigger it when the workbench first titles the page: that effect runs after the first render and before the
   // navigation subscription, so the timing is deterministic with or without a workcell layout to save.
@@ -41,8 +41,88 @@ try {
   });
   await opening.goto(history);
   await opening.waitForURL(simulation);
-  await opening.getByRole("heading", {name:"Workspace tasks"}).waitFor();
+  await opening.getByRole("heading", {name:"Start a run"}).waitFor();
   await opening.close();
+  // A cancellation acknowledges the request before the worker releases its locks.
+  const stopping = await browser.newPage({viewport:{width:390,height:844}});
+  let stopped = false;
+  await stopping.route("**/api/launch", route => route.fulfill({json:{
+    operator:true, gpu:{ready:false}, run:{id:active, preset:"preview", state:stopped ? "cancelled" : "running"},
+  }}));
+  await stopping.route("**/api/runs/" + active + "/status", route => route.fulfill({json:{
+    id:active, name:active, source:"web", preset:"preview", views:[], event:{}, state:stopped ? "cancelled" : "running",
+  }}));
+  await stopping.route("**/api/runs/" + active + "/cancel", route => {
+    assert.equal(route.request().method(), "POST");
+    assert.equal(route.request().headers()["x-workcell-action"], "cancel");
+    assert.deepEqual(route.request().postDataJSON(), {});
+    return route.fulfill({json:{id:active, state:"running", cancelling:true}});
+  });
+  await stopping.goto(simulation);
+  const panel = stopping.getByRole("region", {name:"Run monitor"});
+  await panel.getByRole("button", {name:"Cancel", exact:true}).click();
+  const pendingCancel = panel.getByRole("button", {name:"Cancelling…", exact:true});
+  await pendingCancel.waitFor();
+  assert.ok(await pendingCancel.isDisabled());
+  stopped = true;
+  await panel.getByText("Cancelled", {exact:true}).waitFor();
+  assert.equal(await pendingCancel.count(), 0);
+  await stopping.close();
+
+  // Count committed page renders through React's profiler hook. The production bundle's Profiler component
+  // has no onRender callback, so compare props on the page host fiber across commits while the frame changes.
+  const stream = await browser.newPage({viewport:{width:1440,height:900}});
+  await stream.addInitScript(() => {
+    let previous;
+    window.pageCommits = 0;
+    window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      supportsFiber:true, inject:() => 1, onCommitFiberUnmount() {},
+      onCommitFiberRoot(_, root) {
+        const node = document.querySelector(".page.simulation");
+        if (!node) return;
+        const stack = [root.current];
+        while (stack.length) {
+          const fiber = stack.pop();
+          if (fiber.stateNode === node) {
+            if (previous !== fiber.memoizedProps) window.pageCommits++;
+            previous = fiber.memoizedProps;
+            break;
+          }
+          if (fiber.child) stack.push(fiber.child);
+          if (fiber.sibling) stack.push(fiber.sibling);
+        }
+      },
+    };
+    window.EventSource = class {
+      constructor(url) { if (url.endsWith("/events")) window.feed = this; }
+      close() { if (window.feed === this) window.feed = null; }
+    };
+  });
+  await stream.route("**/api/launch", route => route.fulfill({json:{
+    operator:true, gpu:{ready:false}, run:{id:active, preset:"mujoco", state:"running"},
+  }}));
+  await stream.route("**/api/runs/" + active + "/status", route => route.fulfill({json:{
+    id:active, name:active, source:"web", preset:"mujoco", views:[], event:{}, state:"running",
+  }}));
+  await stream.route("**/api/runs/library?view=selector&*", route => route.fulfill({json:{
+    operator:true, records:[{id:active}], latest:active, total:1, page:0,
+  }}));
+  await stream.goto(simulation);
+  await stream.waitForFunction(() => window.feed?.onmessage && window.pageCommits, null, {timeout:10000});
+  const profile = await stream.evaluate(async id => {
+    const before = window.pageCommits;
+    const images = new Set();
+    for (let i=0; i<12; i++) {
+      window.feed.onmessage({data:JSON.stringify({run:id,jpeg:btoa("frame " + i)})});
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const frame = document.querySelector('[alt="Live simulation"]');
+      if (frame) images.add(frame.src);
+    }
+    return {images:images.size, renders:window.pageCommits - before, overflow:document.documentElement.scrollHeight - innerHeight};
+  }, active);
+  assert.ok(profile.images >= 8 && profile.renders < profile.images / 2, JSON.stringify(profile));
+  assert.equal(profile.overflow, 0);
+  await stream.close();
   // Seed obsolete storage namespaces (phai.*, cyphai.*): the page migrates the run selection and layout into dozo.*
   // keys, and an explicitly removed preference is not resurrected from an old key.
   await page.goto(origin + "/api/sim/catalog");
@@ -130,7 +210,9 @@ try {
   }}));
   for ([gpuReason, shown] of [["GPU busy · 1 compute processes. A simulation requires a free GPU.", "The GPU on the Simulation Computer is busy with another job."],
     ["GPU status unavailable", "The Simulation Computer has no usable CUDA GPU."]]) {
-    await phone.goto(simulation);
+    // Returning to an idle launcher refreshes its GPU state. A second same-hash URL is not a reload.
+    if (phone.url() === simulation) await phone.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    else await phone.goto(simulation);
     if (!await phone.locator("details[open] > #launch-title").count()) await phone.locator("#launch-title").click();
     await phone.locator(".page-header [role=status]").getByText("GPU not ready", {exact:true}).waitFor();
     await phone.getByText(shown, {exact:false}).first().waitFor();
@@ -174,6 +256,7 @@ try {
   await core.getByText(/MuJoCo is disabled on this Simulation Computer/).waitFor();
   assert.ok(await core.getByRole("button", {name:"Start simulation"}).isDisabled());
   await core.getByRole("navigation", {name:"Workspace"}).getByRole("link", {name:"Scene editor", exact:true}).click();
+  await core.getByRole("button", {name:"Scene files", exact:true}).click();
   await core.getByRole("button", {name:"Open scene", exact:true}).waitFor();
   assert.equal(await core.getByRole("button", {name:"World transfer", exact:true}).count(), 0);
   await core.close();
@@ -220,7 +303,9 @@ try {
 
   // The analysis filter is the shared keyboard select; each simulator narrows the table and the pass-rate analysis,
   // whose bars carry an accessible tooltip, and the coverage tab exports every run's measurements as CSV.
-  await page.getByRole("button", {name:"Open analysis"}).click();
+  const analysisButton = button("Analysis");
+  const recordsButton = page.getByRole("button", {name:/^Runs/});
+  await analysisButton.click();
   const analysis = page.getByRole("region", { name: "Archive analysis" });
   const filter = page.getByLabel("Filter by simulator");
   const all = await selectedValue(filter);
@@ -238,6 +323,7 @@ try {
   const passRate = analysis.getByRole("button", { name: /Yellow cube grasp.*1 of 1 passed/ }).first();
   await passRate.hover();
   await page.getByRole("tooltip").filter({ hasText: /Yellow cube grasp.*1 of 1 passed/ }).waitFor();
+  await recordsButton.click();
   await link("Open " + target).waitFor();
   assert.equal(await link("Open " + other).count(), 0);
   await choose(filter, "mujoco");
@@ -249,6 +335,7 @@ try {
   assert.equal(await link("Open " + target).count(), 0);
   await page.getByRole("row").filter({ has: link("Open " + ids.cli) }).getByText("RoboDojo (archive)", {exact:true}).waitFor();
   await choose(filter, all);
+  await analysisButton.click();
   await analysis.getByRole("tab", { name: "Field coverage" }).click();
   await analysis.getByRole("cell", { name: "native_control_steps", exact: true }).waitFor();
   const downloaded = page.waitForEvent("download");
@@ -259,7 +346,16 @@ try {
   assert.match(csv, /minimum_hold_lift_mm/);
   assert.ok(csv.includes(target) && csv.includes(active));
   // Scene recordings has its own search. Returning restores the controls without exposing them in the URL.
+  await recordsButton.click();
   const search = page.getByLabel("Search runs");
+  await link("Open " + target).waitFor();
+  const beforeSearch = archiveReads.length;
+  await search.pressSequentially("0123456789");
+  assert.ok(await link("Open " + target).isVisible());
+  await page.getByText("No runs match these filters", {exact:true}).waitFor();
+  assert.equal(archiveReads.slice(beforeSearch).filter(path => /view=history.*&q=/.test(path)).length, 1);
+  await search.clear();
+  await link("Open " + target).waitFor();
   await choose(filter, "isaac");
   await search.fill("trial");
   const noMatches = page.getByText("No runs match these filters", { exact: true });
@@ -274,7 +370,8 @@ try {
   await noMatches.waitFor();
   assert.equal(await search.inputValue(), "trial");
   assert.equal(await selectedValue(filter), "isaac");
-  assert.equal(await button("Close analysis").getAttribute("aria-expanded"), "true");
+  await analysisButton.click();
+  assert.equal(await analysisButton.getAttribute("aria-pressed"), "true");
   await analysis.getByRole("tab", { name: "Field coverage", selected: true }).waitFor();
   assert.equal(await page.evaluate(() => performance.timeOrigin), historyStart);
   for (const path of archiveReads.slice(beforeReturn).filter(path => path.startsWith("/api/runs/library?view=history&"))) {
@@ -283,6 +380,7 @@ try {
     assert.equal(params.get("simulator"), "isaac");
   }
   await analysis.getByRole("tab", { name: "Task outcomes" }).click();
+  await recordsButton.click();
   await search.fill(target);
 
   // Opening a run shows its replay page with outcome facts, stage history and run files.
@@ -366,7 +464,7 @@ try {
   assert.equal(await page.evaluate(() => performance.timeOrigin), historyStart);
 
   assert.equal(await search.inputValue(), "", "Leaving the history route clears the previous search");
-  assert.equal(await button("Open analysis").getAttribute("aria-expanded"), "false");
+  assert.equal(await analysisButton.getAttribute("aria-pressed"), "false");
 
   // The monitor keeps the run last opened.
   await page.goto(simulation);
@@ -443,9 +541,11 @@ try {
     if (id === ids.cli) {
       const open = link("Open " + id);
       await search.fill("command line");
+      await page.locator('.history-card[aria-busy="false"]').waitFor();
       await open.waitFor();
-      assert.equal(await link("Open " + target).count(), 0);
+      await link("Open " + target).waitFor({state:"detached"});
       await search.fill("cli build_tower");
+      await page.locator('.history-card[aria-busy="false"]').waitFor();
       const row = page.getByRole("row").filter({ has: open });
       await row.getByText("Engineering smoke test · Model unrecorded · CLI", { exact: true }).waitFor();
       await row.getByText("build_tower", { exact: true }).waitFor();
@@ -549,8 +649,10 @@ try {
   assert.ok(await savedLaunch.isDisabled());
   assert.ok(await button("Start simulation").isDisabled());
   assert.ok(await button("Save example template").isDisabled());
+  const staleCatalog = page.locator(".banner").filter({hasText:"Simulation catalog unavailable"});
+  await staleCatalog.locator("time[datetime]").waitFor();
   catalogAvailable = true;
-  await invalidateCatalog();
+  await staleCatalog.getByRole("button", {name:"Retry", exact:true}).click();
   await page.getByText("Simulation catalog unavailable", {exact:true}).waitFor({state:"hidden"});
   assert.equal(await page.getByLabel("Example template name").inputValue(), "Keep this draft");
   assert.ok(await savedLaunch.isEnabled());

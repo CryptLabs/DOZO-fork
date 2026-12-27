@@ -11,11 +11,11 @@ from tempfile import NamedTemporaryFile
 
 from dozo.data.integrity import IntegrityError
 from dozo.data.native import open_native
+from dozo.robot_learning.evaluation.study_registry import REVISION_ID as REVISION_ID
 
 REPLAY = "dozo.rsi.replay.v1"
 CASE = "dozo.rsi.case.v1"
 LINE_ID = re.compile(r"rsi-line-[0-9a-f]{32}")
-REVISION_ID = re.compile(r"rsi-rev-[0-9a-f]{32}")
 
 _CASE_KEYS = ("key", "artifact", "decisions", "submitted", "deployment", "evidence")
 
@@ -30,10 +30,6 @@ def new_revision_id():
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
-
-
-def digest(value):
-    return hashlib.sha256(canonical(value)).hexdigest()
 
 
 def stream(seed, purpose, stream_key, generation, *parts):

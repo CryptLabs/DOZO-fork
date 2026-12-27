@@ -99,7 +99,7 @@ async function settingsPages(context) {
   // Compute: one state read feeds the tabs and every card of the Machines and Queue views.
   await hold(context, "compute machines", "#compute", "/api/compute/state", async main => {
     await main.getByRole("heading", {name:"Compute", exact:true}).waitFor();
-    for (const tab of ["Machines", "Queue", "Usage", "Placement rules"]) await main.getByRole("tab", {name:new RegExp("^" + tab)}).waitFor();
+    for (const tab of ["Machines", "Queue", "Usage", "Placement rules"]) await main.getByRole("link", {name:new RegExp("^" + tab)}).waitFor();
     await main.getByText("GPUs busy", {exact:true}).waitFor();
     await loading(main.getByRole("region", {name:"Registered machines"}), "Reading machines…").waitFor();
   }, async main => {
@@ -110,7 +110,7 @@ async function settingsPages(context) {
     await loading(main.getByRole("region", {name:"Last 12 hours"}), "Reading machines…").waitFor();
     await main.getByRole("columnheader", {name:"Runs on"}).waitFor();
     await loading(main.getByRole("table", {name:"Jobs"}), "Reading jobs…").waitFor();
-    await main.getByText("One queue per kind of work").waitFor();
+    assert.equal(await main.getByText("No jobs", {exact:true}).count(), 0, "The queue is still loading");
   }, async main => {
     await main.getByRole("progressbar").first().waitFor({state:"detached"});
   });
@@ -119,7 +119,7 @@ async function settingsPages(context) {
   await hold(context, "compute jobs part", "?view=queue#compute", "/api/compute/state?part=jobs", async main => {
     await main.getByRole("region", {name:"Last 12 hours"}).getByText("Simulation Computer").first().waitFor();
     await loading(main.getByRole("table", {name:"Jobs"}), "Reading jobs…").waitFor();
-    await main.getByRole("tab", {name:/^Machines \d/}).waitFor();
+    await main.getByRole("link", {name:/^Machines \d/}).waitFor();
   }, async main => {
     await loading(main, "Reading jobs…").waitFor({state:"detached"});
   });
@@ -140,12 +140,12 @@ async function settingsPages(context) {
   }, async () => {});
   // Usage reads its own endpoint: it answers while the state read is still held, and waits alone when held itself.
   await hold(context, "compute usage beside a held state", "?view=usage#compute", "/api/compute/state", async main => {
-    await main.getByRole("tab", {name:/^Usage/, selected:true}).waitFor();
+    await main.getByRole("link", {name:/^Usage/}).waitFor();
     await main.getByText(/^Usage is kept for \d+ days/).waitFor();
   }, async () => {});
   await hold(context, "compute usage", "?view=usage#compute", "/api/compute/usage", async main => {
     await main.getByRole("link", {name:"Export CSV"}).waitFor();
-    await main.getByRole("tab", {name:/^Machines \d/}).waitFor();
+    await main.getByRole("link", {name:/^Machines \d/}).waitFor();
     await loading(main.getByRole("region", {name:"GPU-hours allocated per day by workspace"}), "Reading GPU-hours…").waitFor();
     await main.getByText("By workspace and machine", {exact:true}).waitFor();
     for (const name of ["Workspace", "GPU-hours"]) await main.getByRole("columnheader", {name, exact:true}).waitFor();
@@ -159,13 +159,13 @@ async function settingsPages(context) {
     await main.getByText("Scheduled by DOZO").waitFor();
   });
   // A failed first read stays in the panels and each offers a retry.
-  await hold(context, "compute failure", "#compute", "/api/compute/state", async main => {
+  await hold(context, "compute failure", "#compute", "/api/compute/state?part=machines", async main => {
     await loading(main.getByRole("region", {name:"Registered machines"}), "Reading machines…").waitFor();
   }, async main => {
     const panel = main.getByRole("region", {name:"Registered machines"});
     await panel.getByText("Fixture outage").waitFor();
     await main.getByRole("heading", {name:"Compute", exact:true}).waitFor();
-    await main.getByRole("tab", {name:/^Queue/}).waitFor();
+    await main.getByRole("link", {name:/^Queue/}).waitFor();
     await panel.getByRole("button", {name:"Retry"}).click();
     await main.getByRole("link", {name:/Simulation Computer/}).waitFor();
   }, {fail:true});
@@ -173,7 +173,7 @@ async function settingsPages(context) {
   // Hardware opens on Status. Its machine list says it reads the machine reports while they are on the way.
   await hold(context, "hardware status", "#hardware", "/api/compute/state?part=machines", async main => {
     await main.getByRole("heading", {name:"Hardware", exact:true}).waitFor();
-    await main.getByRole("tab", {name:"Status", selected:true}).waitFor();
+    await main.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:"Status"}).and(main.locator('[aria-current="page"]')).waitFor();
     await main.getByRole("heading", {name:"Machines", exact:true}).waitFor();
     await loading(main, "Reading machine reports…").waitFor();
   }, async main => {
@@ -182,14 +182,14 @@ async function settingsPages(context) {
   // The library read feeds three tabs.
   await hold(context, "hardware library", "?view=library#hardware", "/api/hardware/library", async main => {
     await main.getByRole("heading", {name:"Hardware", exact:true}).waitFor();
-    for (const tab of ["Status", "Library", "Devices", "Sources"]) await main.getByRole("tab", {name:new RegExp("^" + tab)}).waitFor();
+    for (const tab of ["Status", "Library", "Devices", "Sources"]) await main.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:new RegExp("^" + tab)}).waitFor();
     await main.getByText("Devices online", {exact:true}).waitFor();
     await main.getByRole("heading", {name:"Model format"}).waitFor();
     await main.getByRole("searchbox", {name:"Search hardware"}).waitFor();
     await loading(main, "Reading the library…").waitFor();
   }, async main => {
     await main.getByRole("progressbar").first().waitFor({state:"detached"});
-    await main.getByRole("tab", {name:/^Library \d/}).waitFor();
+    await main.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:/^Library \d/}).waitFor();
   });
   await hold(context, "hardware devices", "?view=devices#hardware", "/api/hardware/library", async main => {
     const devices = main.getByRole("table");
@@ -215,7 +215,7 @@ async function settingsPages(context) {
       await main.getByText(row, {exact:true}).first().waitFor();
     }, async (main, page, reads) => {
       await loading(main, label).waitFor({state:"detached"});
-      await main.getByRole("tab", {name:new RegExp("^Library \\d")}).waitFor();
+      await main.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:new RegExp("^Library \\d")}).waitFor();
       assert.equal(reads.some(url => url.pathname === "/api/hardware/library" && !url.searchParams.get("part")), false,
         "the " + tab + " tab read the whole library");
     });
@@ -228,7 +228,7 @@ async function settingsPages(context) {
         await loading(dialog(main), "Reading the library…").waitFor();
       }, async main => {
         await dialog(main).getByRole("button", {name:"Retry", exact:true}).click();
-        await dialog(main).getByRole("tab", {name:"Upload files"}).waitFor();
+        await dialog(main).getByRole("button", {name:"Upload files"}).waitFor();
         await dialog(main).getByRole("button", {name:"Cancel"}).click();
         await dialog(main).waitFor({state:"detached"});
         await main.getByText(tab === "devices" ? "Registered devices" : row, {exact:true}).first().waitFor();
@@ -414,11 +414,13 @@ async function settingsPages(context) {
     await main.getByRole("heading", {name:"Notifications", exact:true}).waitFor();
     await main.getByRole("heading", {name:"Runs, machines and reviews"}).waitFor();
     await loading(main.getByRole("region", {name:"Notifications"}), "Loading notifications…").waitFor();
+    await main.getByRole("button", {name:"Preferences",exact:true}).click();
     await main.getByRole("switch", {name:"Quiet hours"}).waitFor();
+    await main.getByRole("button", {name:"Inbox",exact:true}).click();
   }, async main => {
     await loading(main, "Loading notifications…").waitFor({state:"detached"});
   });
-  await hold(context, "notification preferences", "#notifications", "/api/notifications/preferences", async main => {
+  await hold(context, "notification preferences", "?view=preferences#notifications", "/api/notifications/preferences", async main => {
     for (const panel of ["Preferences", "Quiet hours"]) {
       const region = main.getByRole("region", {name:panel, exact:true});
       await region.getByRole("heading", {name:panel, exact:true}).waitFor();
@@ -594,7 +596,7 @@ async function datasetPages(context) {
     await main.getByRole("heading", {name:versions[0].name, exact:true}).waitFor();
     await main.getByRole("button", {name:"Back to Datasets"}).waitFor();
     await main.getByRole("region", {name:"Version summary"}).getByText(versions[0].sample_count.toLocaleString(), {exact:true}).waitFor();
-    for (const tab of ["Episodes", "Pairs", "Signals", "Sources", "Version changes", "Annotation", "Augmentation"]) await main.getByRole("tab", {name:tab}).waitFor();
+    for (const tab of ["Episodes", "Pairs", "Signals", "Sources", "Version changes", "Annotation", "Augmentation"]) await main.getByRole("group",{name:"Dataset views"}).getByRole("button", {name:tab}).waitFor();
     await loading(main.getByRole("region", {name:"Episodes", exact:true}), "Loading dataset version…").waitFor();
   }, async main => {
     await loading(main, "Loading dataset version…").waitFor({state:"detached"});
@@ -612,7 +614,7 @@ async function datasetPages(context) {
   await hold(context, "annotation", "#annotation", list, async main => {
     await main.getByRole("heading", {name:"Datasets", exact:true}).waitFor();
   }, async main => {
-    await main.getByRole("tab", {name:"Annotation", exact:true, selected:true}).waitFor();
+    await main.getByRole("group",{name:"Dataset views"}).getByRole("button", {name:"Annotation", exact:true, pressed:true}).waitFor();
     await loading(main, "Loading episodes…").waitFor({state:"detached"});
   });
   const noise = main => main.getByRole("switch", {name:"Gaussian noise"});
@@ -639,10 +641,80 @@ async function datasetPages(context) {
   await hold(context, "augmentation", "#augmentation", list, async main => {
     await main.getByRole("heading", {name:"Datasets", exact:true}).waitFor();
   }, async main => {
-    await main.getByRole("tab", {name:"Augmentation", exact:true, selected:true}).waitFor();
+    await main.getByRole("group",{name:"Dataset views"}).getByRole("button", {name:"Augmentation", exact:true, pressed:true}).waitFor();
     await main.getByRole("complementary", {name:"Transforms"}).getByText("Trajectory", {exact:true}).waitFor();
     await main.getByText("Loading frames").waitFor({state:"detached"});
   });
+}
+
+/** The episode index of one version while it loads, is delayed, fails, is missing on the server, and answers. */
+async function episodeIndex(context) {
+  const {versions} = await (await context.request.get(origin + "/api/data/versions")).json();
+  const id = versions[0].id, index = "/api/data/versions/" + id + "/episodes";
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  let answer;
+  await page.route(address => address.pathname === index, route => answer(route));
+  const main = page.locator("main"), missing = main.getByText(/not index/);
+  const open = async (tab, next) => {
+    answer = next;
+    await page.goto(origin + "/workbench/?version=" + encodeURIComponent(id) + "#" + tab);
+    await page.reload();
+    await main.getByRole("group",{name:"Dataset views"}).getByRole("button", {name:tab === "data" ? "Episodes" : tab === "annotation" ? "Annotation" : "Augmentation", pressed:true}).waitFor();
+  };
+  const refuse = (status, error) => route => route.fulfill({status, json:{error}});
+  // The workflow before this suite labeled every episode, so the editor opens from the Done queue.
+  const done = main.getByRole("group", {name:"Queue"}).getByRole("button", {name:/^Done \d/});
+  const editor = main.getByRole("button", {name:"Skip", exact:true});
+  const preview = main.getByRole("region", {name:"Preview"});
+  // Pending: the panels say that they load, and nothing is said about what the computer can do.
+  await open("data", () => {});
+  await main.getByRole("region", {name:"Modalities in this version"}).getByText("Loading episodes…").waitFor();
+  await main.getByRole("group",{name:"Dataset views"}).getByRole("button", {name:"Pairs", exact:true}).click();
+  await main.getByRole("region", {name:"Pairs", exact:true}).getByText("Loading episodes…").waitFor();
+  assert.equal(await missing.count(), 0);
+  // Delayed: a read the gateway cannot answer now is repeated.
+  for (const tab of ["data", "annotation", "augmentation"]) {
+    await open(tab, refuse(503, "Index fixture outage"));
+    await main.getByText(/The episode index is delayed/).waitFor();
+    assert.equal(await missing.count(), 0, tab);
+  }
+  // Failed: the episodes come from the manifest, beside the server's own message.
+  for (const [tab, ready] of [["data", main.getByRole("button", {name:/^Open pairs of episode/}).first()], ["annotation", editor], ["augmentation", preview]]) {
+    await open(tab, refuse(400, "Index fixture refusal."));
+    if (tab === "annotation") await done.click();
+    await ready.waitFor();
+    await main.getByText(/The episode index could not be read: Index fixture refusal\./).waitFor();
+    assert.equal(await missing.count(), 0, tab);
+  }
+  // Missing: only a server without this route is said to keep no index.
+  for (const tab of ["data", "annotation"]) {
+    await open(tab, refuse(404, "Not found"));
+    if (tab === "annotation") await done.click();
+    await missing.first().waitFor();
+  }
+  // Answered: an episode without an outcome has its own filter value.
+  await open("data", async route => {
+    const response = await route.fetch(), body = await response.json();
+    body.episodes[0].outcome = null;
+    await route.fulfill({response, json:body});
+  });
+  const cards = main.getByRole("button", {name:/^Open pairs of episode/});
+  await cards.first().waitFor();
+  const all = await cards.count();
+  assert.ok(all > 1);
+  const filter = main.getByRole("combobox", {name:"Outcome", exact:true});
+  await filter.click();
+  await page.getByRole("option", {name:"No outcome recorded"}).click();
+  await main.getByText("1–1 of 1 episode", {exact:true}).waitFor();
+  assert.equal(await cards.count(), 1);
+  assert.match(await filter.innerText(), /No outcome recorded/);
+  assert.equal(await missing.count(), 0);
+  assert.deepEqual(errors, []);
+  await page.close();
+  checked.push("episode index states");
 }
 
 /** Cases for the RSI fixture: one RSI line, missing and with its generations held. */
@@ -681,7 +753,7 @@ try {
   const context = await browser.newContext({viewport:{width:1440, height:950}, reducedMotion:"reduce"});
   // The RSI and simulation fixtures serve without accounts.
   if (fixture !== "rsi" && fixture !== "sim") await signInFixture(context, origin);
-  await ({arena:arenaPages, settings:settingsPages, rsi:rsiPages, sim:datasetPages})[fixture](context);
+  await ({arena:arenaPages, settings:settingsPages, rsi:rsiPages, sim:async c => { await datasetPages(c); await episodeIndex(c); }})[fixture](context);
   console.log(JSON.stringify({panel_loading:checked}));
   if (failures.length) { console.log(JSON.stringify({panel_loading_failed:failures})); process.exitCode = 1; }
 } finally { await browser.close(); }

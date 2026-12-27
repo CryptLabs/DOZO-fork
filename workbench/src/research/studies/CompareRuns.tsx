@@ -5,7 +5,7 @@ import { errorText, readJson } from "../../access/api";
 import { Banner, Icon, StatusBadge } from "../../ui";
 import { LoadingState } from "../../ui/LoadingState";
 import { ReportChartView } from "./StudyRun";
-import { archivePath, formatNumber, orderedJson, runPath, type Phase, type ReportChart, type RunDetail, type SummaryMetric } from "./api";
+import { archivePath, formatNumber, orderedJson, runPath, sourcesMoved, sourcesUnread, type Phase, type ReportChart, type RunDetail, type SummaryMetric } from "./api";
 
 const short = (id: string) => id.slice(-8);
 // Two-sided 95% Student t quantiles for 1–30 degrees of freedom; larger samples use the normal value.
@@ -13,11 +13,15 @@ const T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.2
   2.12, 2.11, 2.101, 2.093, 2.086, 2.08, 2.074, 2.069, 2.064, 2.06, 2.056, 2.052, 2.048, 2.045, 2.042];
 const text = (value: unknown) => (typeof value === "number" ? formatNumber(value) : value == null ? "—" : String(value));
 
-/** Mean and 95% interval of one metric's values across runs, treating each run as one sample. */
+/**
+ * Mean and 95% t interval of one metric's values across runs, treating each run as one sample. One run, or runs that
+ * all give the same value, say nothing about the spread, so `low` and `high` are null and not an interval of zero width.
+ */
 export function acrossRuns(values: number[]) {
   const n = values.length;
+  // Compared directly, because the computed deviation of equal fractions can differ from zero.
+  if (values.every(v => v === values[0])) return { n, mean: values[0], low: null, high: null };
   const mean = values.reduce((a, b) => a + b, 0) / n;
-  if (n < 2) return { n, mean, low: null, high: null };
   const sd = Math.sqrt(values.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1));
   const half = (T95[n - 2] ?? 1.96) * (sd / Math.sqrt(n));
   return { n, mean, low: mean - half, high: mean + half };
@@ -76,6 +80,8 @@ export function CompareRuns({ ids, open, phaseTitle, machineName, close, availab
     if (runs.some(r => r.phase !== first.phase)) changes.push("phase");
     if (runs.some(r => r.entry_digest !== first.entry_digest)) changes.push("study definition");
     if (runs.some(r => r.code_revision?.revision !== first.code_revision?.revision)) changes.push("code revision");
+    // Saved settings change a result only when the recipe reads them, so a difference is listed and not refused.
+    const settingsDiffer = new Set(runs.flatMap(r => r.settings_revision?.started ?? [])).size > 1;
     const parents = (r: RunDetail) => JSON.stringify(Object.keys(r.parents).sort().map(k => [k, r.parents[k].run_id]));
     if (runs.some(r => parents(r) !== parents(first))) changes.push("parent runs");
     const uniqueSeeds = seeds.length && runs.every(r => seeds.every(k => r.params[k] != null)) &&
@@ -89,7 +95,7 @@ export function CompareRuns({ ids, open, phaseTitle, machineName, close, availab
       return m ? [m.unit ?? ""] : [];
     }));
     const comparable = labels.filter(l => units(l).size === 1);
-    return { keys, pins, fields, differs, labels, metric, charts, reason, comparable };
+    return { keys, pins, fields, differs, labels, metric, charts, reason, comparable, settingsDiffer };
   }, [runs]);
   function exportCsv() {
     if (!runs || !view) return;
@@ -143,6 +149,7 @@ export function CompareRuns({ ids, open, phaseTitle, machineName, close, availab
                     .map(([phase, parent]) => phaseTitle(phase) + " · " + short(parent.run_id)).join(", ") || "—"}</td>)}
                 </tr>}
                 <tr><th scope="row">Code</th>{runs.map((r) => <td key={r.id} className="mono label">{r.code_revision?.revision.slice(0, 7) ?? "—"}</td>)}</tr>
+                <tr data-differs={view.settingsDiffer || undefined}><th scope="row">Settings</th>{runs.map((r) => <td key={r.id} className="mono label">{r.settings_revision?.started?.slice(0, 7) ?? "—"}</td>)}</tr>
                 {view.labels.map((label) => (
                   <tr key={label} className="study-cmp-metric-row">
                     <th scope="row">{label}</th>
@@ -163,6 +170,9 @@ export function CompareRuns({ ids, open, phaseTitle, machineName, close, availab
               </tbody>
             </table>
           </div>
+          {runs.some(sourcesMoved) && <Banner tone="warn">The recipe sources changed while {runs.filter(sourcesMoved).map(r => short(r.id)).join(", ")} was active. The recorded code revision may not describe all of its code.</Banner>}
+          {runs.some(sourcesUnread) && <Banner tone="warn">The recipe sources of {runs.filter(sourcesUnread).map(r => short(r.id)).join(", ")} could not be read again at the end, so a change during the run would not show here.</Banner>}
+          {view.settingsDiffer && <Banner tone="info">The runs started with different research settings. Check whether the recipe reads them.</Banner>}
           {view.reason ? (
             <Banner tone="warn">{view.reason} Cross-run statistics require matching conditions and distinct seeds.</Banner>
           ) : view.comparable.length < view.labels.length && (
@@ -171,7 +181,7 @@ export function CompareRuns({ ids, open, phaseTitle, machineName, close, availab
           {!view.reason && view.comparable.length > 0 && (
             <div className="table-scroll">
               <table className="data-table" aria-label="Across the runs">
-                <thead><tr><th>Across the runs</th><th className="num">Runs</th><th className="num">Mean</th><th className="num">95% interval</th></tr></thead>
+                <thead><tr><th>Across the runs</th><th className="num">Runs</th><th className="num">Mean</th><th className="num">95% t interval of run means</th></tr></thead>
                 <tbody>
                   {view.comparable.map((label) => {
                     const values = runs.map((r) => view.metric(r, label)?.value).filter((v): v is number => typeof v === "number");
@@ -180,11 +190,13 @@ export function CompareRuns({ ids, open, phaseTitle, machineName, close, availab
                     const unit = runs.map(r => view.metric(r, label)?.unit).find(Boolean);
                     return (
                       <tr key={label}><td>{label}{unit && " (" + unit + ")"}</td><td className="num mono">{s.n}</td><td className="num mono">{formatNumber(s.mean)}</td>
-                        <td className="num mono">{s.low == null ? "Needs two runs" : `${formatNumber(s.low)} – ${formatNumber(s.high)}`}</td></tr>
+                        <td className="num mono">{s.low == null ? (s.n < 2 ? "Needs two runs" : "No spread between the runs") : `${formatNumber(s.low)} – ${formatNumber(s.high)}`}</td></tr>
                     );
                   })}
                 </tbody>
               </table>
+              <p className="label">The t interval is not limited to the range of a metric, so a bound of a rate can lie below 0% or above 100%.
+                The metric rows above show the interval that each report gives for its own run.</p>
             </div>
           )}
           {Array.from(view.charts, ([key, chart]) => <ReportChartView key={key} chart={chart} />)}

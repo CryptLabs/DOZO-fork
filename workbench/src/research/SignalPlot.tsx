@@ -122,10 +122,14 @@ export function CurvePlot({ series, hidden, description, height, logY, wholeTick
     };
   }, [series, hidden, wholeTicks, logY, shadePrimary]);
   if (series.every(trace => hidden.has(trace.label))) return (
-    <p className="tc-empty">All curves are hidden. Select a reading to show its curve.</p>
+    <p className="empty-note centered">All curves are hidden. Select a reading to show its curve.</p>
   );
   return <ResearchPlot label={description} height={height} className="tc-plot" chartRef={chartRef}
-    option={option} onInspect={onInspect} />;
+    option={option} onInspect={onInspect} table={() => ({
+      headers: ["Series", "X", "Shown", "Raw", "Lower", "Upper"],
+      rows: series.flatMap(trace => hidden.has(trace.label) ? [] : trace.points.map(point =>
+        [trace.label, point.x, point.shown, point.raw, point.low, point.high])),
+    })} />;
 }
 
 /** Page of recorded transitions. The last state has no outgoing command. */

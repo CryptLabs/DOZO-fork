@@ -4,6 +4,7 @@ A link resolves the requested branch or tag to a commit once. Browsing reads the
 that commit and imports download a folder into a package, verifying every Git blob or LFS digest.
 """
 
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -16,7 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from dozo.core.records import write_json
 from dozo.hardware.packages import limits, permitted, store_download
-from dozo.scenes.assets import digest, relative
+from dozo.core.records import digest_json as digest, relative
 
 
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
@@ -142,10 +143,16 @@ def _hub_rows(root, source, folder, recursive):
     return rows
 
 
+@lru_cache(maxsize=16)
+def _read_tree(path, commit, stamp):
+    return json.loads(path.read_bytes())
+
+
 def _git_tree(root, source):
     cache = Path(root) / "var/dozo/hardware/sources" / f"github-{source['repository'].replace('/', '--')}-{source['commit']}.json"
     if cache.is_file():
-        return json.loads(cache.read_text())
+        stat = cache.stat()
+        return _read_tree(cache, source["commit"], (stat.st_ino, stat.st_size, stat.st_mtime_ns))
     url = f"https://api.github.com/repos/{source['repository']}/git/trees/{source['commit']}?recursive=1"
     listing = _json("github", url)
     if listing.get("truncated"):
@@ -226,7 +233,7 @@ def import_folder(root, source, folder):
         digest, size = _download(source, prefix + name, chosen[name], destination)
         return {"path": name, "size": size, "sha256": digest}
 
-    # ponytail: imports run inside the request; move to a worker if folders grow past a few hundred files.
+    # Imports run inside the request; move to a worker if folders grow past a few hundred files.
     return store_download(root, sorted(chosen), fetch)
 
 

@@ -5,6 +5,8 @@
 // checkpoints, reads the summary cards, per-task metrics and per-trial outcomes, exports the matrix as CSV and
 // follows Run benchmark to Model arena's lab tab (or Manage runs for All suites). Suite, metric, task and hidden
 // checkpoints live in the query string.
+import { usePoll } from "../../data";
+import { checkpointPath, type Catalog } from "./checkpointData";
 import { routeHref } from "../../routes";
 import { LoadingState } from "../../ui/LoadingState";
 import { Select } from "../../ui/Select";
@@ -18,6 +20,7 @@ import {
   checkpointName,
   csvCell,
   downloadText,
+  formatDelta,
   formatMetric,
   headlineKey,
   isNum,
@@ -85,6 +88,8 @@ export default function BenchmarksPage() {
   const { data: index, error } = useCheckpointRegistry(revision);
   // Include checkpoints in Trash that already have a completed benchmark, so their results stay in the matrix.
   const checkpoints = useMemo(() => vlaCheckpoints(index, true), [index]);
+  const catalog = usePoll<Catalog>(checkpoints.length ? checkpointPath : null, site.ui.library_poll_ms);
+  const colorOrder = catalog.data?.checkpoints ?? checkpoints;
   const suites = index?.suites ?? [];
   const runs = index?.runs ?? [];
   const { reports, attempts, resolvedCount, pending, refreshing, error: reportError } = useBenchmarkReports(
@@ -133,12 +138,12 @@ export default function BenchmarksPage() {
       const entry = inSuite.find((r) => r.run.parent_id === c.id);
       const run = attemptFor(c.id, suite);
       if (run)
-        rows.push({ id: c.id, name: checkpointName(c) + (c.checkpoint_card?.trashed ? " · Trash" : ""), sub: "Saved " + time(c.updated_at), color: seriesColor(c.id, checkpoints), run, result: entry?.result });
+        rows.push({ id: c.id, name: checkpointName(c) + (c.checkpoint_card?.trashed ? " · Trash" : ""), sub: "Saved " + time(c.updated_at), color: seriesColor(c.id, colorOrder), run, result: entry?.result });
     }
   } else {
     for (const c of visible)
       if (visibleAttempts.some((r) => r.parent_id === c.id))
-        rows.push({ id: c.id, name: checkpointName(c) + (c.checkpoint_card?.trashed ? " · Trash" : ""), sub: c.label, color: seriesColor(c.id, checkpoints) });
+        rows.push({ id: c.id, name: checkpointName(c) + (c.checkpoint_card?.trashed ? " · Trash" : ""), sub: c.label, color: seriesColor(c.id, colorOrder) });
   }
   const notRun = visible.filter((c) => !rows.some((r) => r.id === c.id));
   // All suites: one column per suite showing its headline score. One suite: one column per task in its reports.
@@ -233,6 +238,13 @@ export default function BenchmarksPage() {
     <div className="page ev-page">
       <PageHeader title="Benchmarks">
         {(!index || checkpoints.length > 0) && <div className="ev-tools">
+          {checkpoints.length > 0 && suites.length > 0 && (
+            <Select aria-label="Suite" className="ev-suite-picker" value={suite}
+              onValueChange={value => { setSuite(value); setTask(""); setMetric(""); }}>
+              {suites.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+              <option value={ALL}>All suites</option>
+            </Select>
+          )}
           <button className="btn" disabled={!index} onClick={() => setFilterOpen(true)}>
             <Icon name="filter" size={14} />
             {!index ? "Checkpoints" : visible.length === checkpoints.length ? checkpoints.length + " checkpoints" : visible.length + " of " + checkpoints.length + " checkpoints"}
@@ -249,19 +261,6 @@ export default function BenchmarksPage() {
           </a>}
         </div>}
       </PageHeader>
-      {checkpoints.length > 0 && suites.length > 0 && (
-        <Segmented
-          label="Suite"
-          value={suite}
-          onChange={(v) => {
-            setSuite(v);
-            setTask("");
-            setMetric("");
-          }}
-          options={[...suites.map((s) => [s.id, s.label] as const), [ALL, "All suites"] as const]}
-        />
-      )}
-
       {error && index && <Banner tone="danger">Could not load the benchmark registry. {error}</Banner>}
       {refreshing && <span className="label" role="status">Showing the last measured reports while newer results load.</span>}
       {reportError && <Banner tone="warn">Some reports could not be read. {reportError}</Banner>}
@@ -269,12 +268,12 @@ export default function BenchmarksPage() {
         <div className="card">
           <EmptyState icon="gauge" title="No compatible policy checkpoint" action={
             <div className="empty-actions">
-              <a className="btn" href={routeHref("metrics")}>Compare in Metrics</a>
-              <a className="btn" href={routeHref("checkpoints")}>Test predictions in Checkpoints</a>
+              <a className="btn" href={routeHref("metrics")}>Compare in Training metrics</a>
+              <a className="btn" href={routeHref("checkpoints")}>Open Checkpoints</a>
             </div>
           }>
             Benchmarks score policies. Fine-tune one in <a href={routeHref("foundation")}>Foundation models</a> or{" "}
-            <a href={routeHref("trainingRuns")}>Manage runs</a>. For state-dynamics models, compare training curves or test predictions.
+            <a href={routeHref("trainingRuns")}>Open Manage runs</a>. For state-dynamics models, compare training curves or test predictions.
           </EmptyState>
         </div>
       ) : (
@@ -332,7 +331,7 @@ export default function BenchmarksPage() {
                             </span>
                           ) : (
                             <button className="ev-colhead" aria-pressed={c.id === selectedTask?.id} onClick={() => setTask(c.id)}>
-                              <span className="mono label">T{i + 1}</span>
+                              <span className="mono label ev-task-no">T{i + 1}</span>
                               {c.label}
                             </button>
                           )}
@@ -352,8 +351,8 @@ export default function BenchmarksPage() {
                           <span className="dot" style={{ background: row.color }} />
                           <span className="ev-rowname">
                             <span className="ev-checkpoint-name" title={row.name}>{row.name}</span>
-                            <span className="label">{row.sub}</span>
-                            {row.run && !row.base && <a className="label" href={manageRunsHref(row.run.id)}>Benchmark · {row.run.state}</a>}
+                            <span className="label ev-row-detail">{row.sub}</span>
+                            {row.run && !row.base && <a className="label ev-row-detail" href={manageRunsHref(row.run.id)}>Benchmark · {row.run.state}</a>}
                           </span>
                         </th>
                         {columns.map((c) => {
@@ -427,7 +426,7 @@ export default function BenchmarksPage() {
                   setHidden(next);
                 }}
               />
-              <span className="dot" style={{ background: seriesColor(c.id, checkpoints) }} />
+              <span className="dot" style={{ background: seriesColor(c.id, colorOrder) }} />
               <span className="mono">{checkpointName(c)}</span>
             </label>
           ))}
@@ -542,7 +541,9 @@ function SummaryCards({ rows, columns, spec }: { rows: Row[]; columns: Column[];
     .sort((a, b) => b.run!.created_at - a.run!.created_at)[0];
   const taskCount = latest?.result?.tasks?.filter(t => t.episodes > 0).length ?? 0;
   const baseValue = latest?.result?.base_metrics?.[spec.key];
-  const gain = latest && isNum(baseValue) ? agg(latest)! - baseValue : undefined;
+  const paired = !!latest && isNum(baseValue);
+  // Null when the change is zero at the precision shown.
+  const gain = paired ? formatDelta(agg(latest), baseValue, spec) : null;
   const lowest = latest?.result?.tasks.filter(t => isNum(t.metrics[spec.key]))
     .sort((a, b) => (spec.higher ? 1 : -1) * (a.metrics[spec.key]! - b.metrics[spec.key]!))[0];
   // Episode totals only count reports that state their episodes. The planned total needs every one of them to
@@ -568,17 +569,17 @@ function SummaryCards({ rows, columns, spec }: { rows: Row[]; columns: Column[];
       </div>
       <div className="ev-stat">
         <span className="label">Paired change from base</span>
-        {gain === undefined ? (
+        {!paired ? (
           <>
             <span className="ev-stat-value faint">—</span>
             <span className="ev-stat-sub">No paired base in the selected report</span>
           </>
         ) : (
           <>
-            <span className={"ev-stat-value " + (gain >= 0 === spec.higher ? "delta-up" : "delta-down")}>
-              {(gain >= 0 ? "▲" : "▼") + (spec.fraction ? Math.abs(gain * 100).toFixed(1) : Math.abs(gain).toFixed(3))}
+            <span className={"ev-stat-value " + (gain ? gain.better ? "delta-up" : "delta-down" : "faint")}>
+              {gain?.text ?? "No change"}
             </span>
-            <span className="ev-stat-sub">{spec.fraction ? "points" : spec.label}, on the same {plural(latest!.result!.samples, "frame")}</span>
+            <span className="ev-stat-sub">{spec.fraction ? "points" : spec.label}, on the same {plural(latest.result!.samples, "frame")}</span>
           </>
         )}
       </div>

@@ -46,11 +46,11 @@ import logging
 from pathlib import Path
 
 from dozo.core import research_components
-from dozo.core.records import write_json
+from dozo.core.records import digest_json, write_json
 from dozo.core.research_config import ConfigChanged
 from dozo.data.integrity import IntegrityError
 from dozo.data.native import open_native
-from dozo.robot_learning.evaluation import study_registry, study_runs
+from dozo.robot_learning.evaluation import study_records, study_registry, study_runs
 from dozo.robot_learning.rsi import loop, profile, recipe, records, store
 
 ACTOR = "rsi"  # Every admission uses one actor: the Studies submission slot is keyed by it.
@@ -62,7 +62,7 @@ DRAIN = Path(store.STORE) / "drain.json"
 ADMISSION_LOCK = Path(store.STORE) / "admission.lock"
 REQUIRED = ("input.json", "decision.json", "next-carried.json", "cases.jsonl")
 ARTIFACTS = tuple(name for _, name in recipe.ARTIFACTS)
-LIVE = study_runs.ACTIVE | {study_runs.WAITING}
+LIVE = study_records.ACTIVE | {study_records.WAITING}
 
 log = logging.getLogger(__name__)
 
@@ -139,7 +139,12 @@ def step(root, place=None, *, placer=None):
                 continue
             try:
                 if line["active_run"]:
-                    events += _settle(root, workspace, line)
+                    try:
+                        events += _settle(root, workspace, line)
+                    except OSError as error:
+                        log.warning("Retrying settlement of line %s on the next step (%s)",
+                                    line["id"], type(error).__name__)
+                        continue
                     # A subsequent failure belongs to the next admission, not the run just settled.
                     line = store.read(root, workspace, line["id"])
                 if line["state"] == "running" and not line["active_run"]:
@@ -194,7 +199,7 @@ def _expect(line, run_id, g):
 
 def _settle(root, workspace, line):
     line_id, run_id, g = line["id"], line["active_run"], line["generation"]
-    folder, job = study_runs.get(root, workspace, run_id)
+    folder, job = study_records.get(root, workspace, run_id)
     if job["state"] in LIVE:
         return []
     if ((job.get("owner") or {}).get("line"), job.get("study_id"), (job.get("params") or {}).get("generation")) \
@@ -222,7 +227,7 @@ def _settle(root, workspace, line):
 
 def _outputs(folder, job, g):
     """The run's records as bytes, each checked against its pinned SHA-256, and the parsed decision."""
-    pinned = study_runs.verify(folder, job)
+    pinned = study_records.verify(folder, job)
     data = {}
     for name in REQUIRED + ARTIFACTS:
         if name not in pinned:
@@ -261,7 +266,7 @@ def _claim(root, workspace, line_id, g, run_id):
         return  # run.json is written first, so a folder without it holds no record yet
     if owner == run_id:
         return
-    if not isinstance(owner, str) or not study_runs.RUN_ID.fullmatch(owner):
+    if not isinstance(owner, str) or not study_records.RUN_ID.fullmatch(owner):
         raise IntegrityError(f"Generation {g} names an unreadable run.")
     folder.rename(folder.with_name(f"{g}.superseded-{owner}"))
 
@@ -320,7 +325,7 @@ def _apply(root, workspace, line, folder, job):
             artifact = json.loads(data[name])
             if not isinstance(artifact, dict):
                 raise IntegrityError(f"Run {run_id} wrote {name} that is not an artifact.")
-            sha256 = records.digest(artifact)
+            sha256 = digest_json(artifact)
             restored = store.restored(root, workspace, line_id, parent, sha256) if kind == "rollback" else None
             planned.append({"artifact": artifact, "parent": parent, "generation": g, "kind": kind, "restored": restored,
                             "decision": _decision(kind, decision),
@@ -412,7 +417,7 @@ def _previous(root, workspace, line, g):
         if "replay_sha256" in event:
             pins = event["replay_sha256"]
         else:  # Older lines recorded only the run ID. Never derive pins from the copies themselves.
-            _, job = study_runs.get(root, workspace, event["run"])
+            _, job = study_records.get(root, workspace, event["run"])
             if (job["state"] != "completed" or job["study_id"] != STUDY or job["owner"]["line"] != line["id"]
                     or job["params"]["generation"] != g):
                 raise IntegrityError(f"Generation {g} names a different run.")
@@ -445,7 +450,7 @@ def _inputs(root, workspace, line, entry):
 
 
 def _code_changed(line, entry, revision):
-    if entry is None or records.digest(entry) != line["plugin_digest"]:
+    if entry is None or digest_json(entry) != line["plugin_digest"]:
         return True
     pinned = line.get("code_revision")
     return bool(pinned) and pinned.get("revision") != (revision or {}).get("revision")
@@ -528,7 +533,7 @@ def _admit(root, workspace, line, place, code):
     if drained(root):
         return []
     if "revision" not in code:  # once per step: it hashes the recipe sources
-        code["revision"] = study_runs.code_revision(recipe.__name__)
+        code["revision"] = study_records.code_revision(recipe.__name__)
     try:
         entry = profile.plugin(line["plugin"])
     except KeyError:
@@ -595,7 +600,7 @@ def _record_admission(root, workspace, line, job):
         return []
     # Snapshot crash leftovers before checking ownership again. A later admission can never be
     # in this snapshot while the line still follows this run, even if it is a retry of the same generation.
-    leftovers = [row["id"] for row in study_runs.runs(root, workspace, STUDY, poll=False)
+    leftovers = [row["id"] for row in study_records.runs(root, workspace, STUDY, poll=False)
                  if (row.get("owner") or {}).get("line") == line_id and row["state"] in LIVE and row["id"] != job["id"]]
     if leftovers and store.read(root, workspace, line_id)["active_run"] == job["id"]:
         for run_id in leftovers:

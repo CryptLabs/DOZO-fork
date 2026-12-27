@@ -8,9 +8,9 @@ import { Select } from "../ui/Select";
 import { useResearchSettings } from "./ResearchSettings";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { usePoll } from "../data";
-import { Banner, EmptyState, Icon, Time } from "../ui";
+import { Banner, Dialog, EmptyState, Icon, PageTabs, Time } from "../ui";
 import { LoadingState } from "../ui/LoadingState";
-import { useWorkbenchPrompt } from "../ui/useWorkbenchPrompt";
+import { useWorkbenchPrompt } from "../useWorkbenchPrompt";
 import {
   channelName,
   initialParam,
@@ -21,7 +21,7 @@ import {
   type Dataset,
   type DatasetDetail,
 } from "./api";
-import { DetailDialog } from "./WorkspaceTools";
+import "./workspace.css";
 // The signal explorer and the two editors load with their tab, so opening a version fetches only the episode views.
 const SamplePreview = lazy(() => import("./SamplePreview").then(m => ({default: m.SamplePreview})));
 const AnnotationTab = lazy(() => import("./AnnotationWorkspace"));
@@ -120,7 +120,7 @@ export function DatasetInspector({
   // A saved version is immutable, so its manifest is read once (live = false) rather than polled.
   const { data: detail, error } = usePoll<DatasetDetail>(resource(versionsPath, id) + "/manifest", config.ui.detail_poll_ms, 0, false);
   // Passing `id` starts the episode index read beside the manifest instead of after it.
-  const { episodes, indexed } = useEpisodes(detail, 0, id);
+  const { episodes, indexed, note } = useEpisodes(detail, 0, id);
   // The list the page came from already names this version and its counts.
   const head: Dataset | undefined = detail ?? versions.find((v) => v.id === id);
   const family = versions.filter((v) => head && v.name === head.name).sort((a, b) => b.version - a.version);
@@ -242,15 +242,9 @@ export function DatasetInspector({
           </div>
         ))}
       </section>
-      <nav className="line-tabs" role="tablist" aria-label="Dataset views">
-        {tabs.map(([t, icon]) => (
-          <button type="button" role="tab" key={t} aria-selected={tab === t} onClick={() => change(t)}>
-            <Icon name={icon} size={14} />
-            {t}
-            {t === "Episodes" && <span className="mono label">{head?.run_count ?? "—"}</span>}
-          </button>
-        ))}
-      </nav>
+      <PageTabs label="Dataset views" value={tab} onChange={change} options={tabs.map(([t, icon]) => [
+        t, <><Icon name={icon} size={14} />{t}{t === "Episodes" && head && <span className="mono label">{head.run_count}</span>}</>,
+      ] as const)} />
       {!detail && (
         <section className="card ds-pad" aria-label={tab}>
           <LoadingState label="Loading dataset version…" />
@@ -261,15 +255,20 @@ export function DatasetInspector({
           detail={detail}
           episodes={episodes}
           indexed={indexed}
+          note={note}
           openPair={(run) => {
             setPairRun(run);
             change("Pairs");
           }}
         />
       )}
-      {detail && tab === "Pairs" && episodes && (
+      {detail && tab === "Pairs" && (episodes ? (
         <PairPreview detail={detail} episodes={episodes} runId={pairRun} onRun={setPairRun} />
-      )}
+      ) : (
+        <section className="card ds-pad" aria-label={tab}>
+          <p className="label" role="status">{note}</p>
+        </section>
+      ))}
       {/* The explorer pages by the workspace preview size, so it waits for the loaded workspace defaults. */}
       {detail && tab === "Signals" && (
         <section className="card ds-pad">
@@ -420,7 +419,7 @@ export function DatasetInspector({
       {/* the pinned labels, the channel schema, and downloads of the manifest and of every transition as JSONL */}
       {/* (GET /api/data/versions/ID/samples). */}
       {detail && showDetails && (
-        <DetailDialog title="Version details" close={() => setDetails(false)}>
+        <Dialog wide open title="Version details" onClose={() => setDetails(false)}>
           <h3>
             {detail.name} · v{detail.version}
           </h3>
@@ -486,7 +485,7 @@ export function DatasetInspector({
               </button>
             )}
           </div>
-        </DetailDialog>
+        </Dialog>
       )}
     </article>
   );

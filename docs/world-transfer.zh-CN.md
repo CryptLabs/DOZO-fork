@@ -2,7 +2,7 @@
 
 ## 第一次运行仿真实验
 
-在侧边栏打开 **Loops → World transfer**，或在 **Scene editor** 中点击 **World transfer**。使用工作区编辑者账号录示范、微调 OpenVLA，再检验它能否在新布局中抓起黄色积木并持稳。两台机械臂都可以保持断开。
+在侧边栏打开 **Simulation → World transfer**，或在 **Scene editor** 中点击 **World transfer**。使用工作区编辑者账号录示范、微调 OpenVLA，再检验它能否在新布局中抓起黄色积木并持稳。两台机械臂都可以保持断开。
 
 1. 在空白 **Scene editor** 中点击 **World transfer → Load example layout**。编辑器会显示一台 RoArm-M3 和地面上的黄色积木。给场景命名，点击 **Save scene**。如需保留已有场景，先点 **New scene**。
 2. 再次打开 **World transfer**。在 **New experiment** 下点击 **Use simulated capture**，保留默认变体数，再点 **Create transfer experiment**。示例加载的是该布局在 MuJoCo 中实际渲染的彩色图和对齐深度图，相机位姿和目标像素都来自仿真。[采集来源](/docs/examples/world-transfer/provenance.txt) · [原始彩色图](/docs/examples/world-transfer/rgb.png) · [完整采集文件](/docs/examples/world-transfer/capture.json)
@@ -32,7 +32,7 @@ World transfer 是位于当前场景草稿之上的独立页面，分四步：**
 
 彩色图形状为 `[H,W,3]`、类型为 uint8，深度图形状为 `[H,W]`、类型为 uint16。像素写成从 0 开始的 `[column,row]`。4 × 4 的 `base_from_color` 使用米作为平移单位，光学系各轴指向右、下、前。平台保存原始 PNG 和 SHA-256。观测来源由导入者声明，模拟表面吻合与实测表面吻合分别记录。
 
-如果 D455 实测采集包含与已验收标定一致的相机序列号 `camera_serial`，还可以从图像定位已知尺寸的积木。打开 **Capture**，检查叠加标记，确认该像素正好位于积木顶面中心，再点 **Create reference from measured position**。系统根据深度计算积木的 XY，用已知支撑高度和积木尺寸检查其顶面高度，另存场景和子家族。父场景保留原位置。侧面上的点不足以推定顶面中心。
+如果 D455 实测采集包含与已验收标定一致的相机序列号 `camera_serial`，还可以从图像定位已知尺寸的积木。打开 **Capture**，检查叠加标记，确认该像素正好位于积木顶面中心，再点 **Create reference from measured position**。系统根据深度计算积木的 XY，用已知支撑高度和积木尺寸检查其顶面高度，另存场景和子家族。父场景保留原位置。采集始终使用其中记录的标定。如果创建参考时，同一机械臂和相机已经验收过更新的标定，页面会显示新标定的 ID。只有可以查看工位的账号才会看到这条提示。重新加载页面后不再显示。侧面上的点不足以推定顶面中心。
 
 ## 登记真机基座坐标系
 
@@ -60,7 +60,7 @@ World transfer 是位于当前场景草稿之上的独立页面，分四步：**
 
 ## 准备真机交接
 
-工作站工作区编辑者或平台管理员可以为具体机械臂准备交接包。选中设备实例、仿真评测与已验收的标定，查看包内的阻塞原因。包记录相机、检查点、世界坐标变换、动作限制和各项证据摘要。实际执行要求对应模拟评测通过、实测深度表面吻合、标定与设备一致、设备已接入且现场控制站已完成配置。当前可对接的已验收标定是 Arm A 与 D455。仿真中移动过的积木适合检验鲁棒性。交给真机前，还须在与当前实物布局对应的实测参考场景中评测同一个冻结检查点。
+工作站工作区编辑者或平台管理员可以为具体机械臂准备交接包。选中设备实例、仿真评测与已验收的标定，查看包内的阻塞原因。包记录相机、检查点、世界坐标变换、动作限制和各项证据摘要。实际执行要求对应模拟评测通过、实测深度表面吻合、由照片重建的目标通过两项相机视角检查、标定与设备一致、设备已接入且现场控制站已完成配置。当前可对接的已验收标定是 Arm A 与 D455。仿真中移动过的积木适合检验鲁棒性。交给真机前，还须在与当前实物布局对应的实测参考场景中评测同一个冻结检查点。
 
 网页负责准备交接，现场站持有控制器和实体保持运行开关。启用时逐项核对[现场调试与配置说明](physical-station.zh-CN.md)。
 
@@ -84,7 +84,7 @@ World transfer 是位于当前场景草稿之上的独立页面，分四步：**
 | `support_tolerance_m`、`clearance_m` | 各 0.001 米 | 支撑高度允许误差，以及台边或障碍物的间隙。 |
 | `surface_match_tolerance_m` | 0.008 米 | 目标表面测量点到积木朝向相机各面的最大允许距离。落在积木内部或背后的点同样按这些面计算。 |
 | `reach_min_m`、`reach_max_m` | 0.075 至 0.45 米 | 基座到目标的粗略可达范围，具体动作和接触交给原生引擎验证。 |
-| `max_steps`、`max_frame_bytes`、`max_observation_age_s` | 32、4 MiB、3 秒 | 真机步数、单帧字节数、发出动作时的最大图像年龄。单步试验将步数设为 1。 |
+| `max_steps`、`max_frame_bytes`、`max_observation_age_s` | 32、4 MiB、3 秒 | 真机步数、单帧字节数、发出动作时的最大图像年龄。单步试验将步数设为 1。步数不足以完成抓取时会拒绝启动。[设置步数上限](physical-station.zh-CN.md#设置步数上限) |
 | `max_translation_m`、`max_rotation_rad`、`max_joint_step_rad` | 0.005 米、0.04 弧度、0.08 弧度 | 单步平移和旋转向量的模长上限，以及独立的关节变化上限。 |
 | `min_motion_time_s`、`control_timeout_s`、`model_timeout_s` | 0.5 秒、6 秒、120 秒 | 最短运动时间、控制器超时、模型通讯超时。图像新鲜度独立检查。 |
 
@@ -102,6 +102,8 @@ World transfer 借鉴 Real2Worlds2Real 对观测、世界变体、冻结策略�
 | 自由落体反弹 | 添加独立释放的 `bounce` 数据。从静止释放开始，记录物体底部距支撑面的高度，单位为米，直到观察到首次反弹的最高点。 | 系统估计有效法向恢复系数。MuJoCo 另用原生接触求解器在拟合释放上搜索阻尼，并报告留出反弹高度的误差及默认接触参数的对照结果。 |
 | 单摆 | 独立记录自由摆动装置，每条含秒和角度弧度。每次释放至少记录四个完整周期，留出整次独立释放用于验证。 | 系统对摆幅修正后，以周期估计有效摆长，可用 `reference_length_m` 记录单独实测的几何长度并比较。此结果属于该单摆装置。 |
 
+留出轨迹的前 `initialization_samples` 个位置应覆盖约 50 毫秒。覆盖时间过短时，跟踪噪声会使初速估计出错，正确的摩擦系数也可能被拒绝。帧率提高时，请在 `configs/simulation/worlds.json` 中相应增大 `slide_fit.initialization_samples`。例如，默认的 3 个位置在每秒 30 帧时覆盖 67 毫秒，在每秒 240 帧时只覆盖 8 毫秒，此时 13 个位置覆盖 50 毫秒。每条轨迹的位置数至少要比该值多 3 个。
+
 [模拟接触数据](/docs/examples/world-transfer/contact-tracks.json) 与[真实旋转传感器测量](/docs/examples/world-transfer/pendulum-tracks.json) 提供了完整的输入示例。导入时记录来源，并指明属于实测还是仿真。[数据出处](/docs/examples/world-transfer/provenance.txt) 包含引用和处理方式。原始轨迹和结果持久化在当前工作区。接触与单摆检查入口分别是 `POST /api/scenes/worlds/physics-fit` 和 `POST /api/scenes/worlds/pendulum-fit`。可通过 `GET /api/scenes/worlds/physics-fits` 查询列表，路径后加校准 ID 可取得原始数据和结果。
 
 通过留出验证的接触参数可以应用在变体的目标和指定支撑面上。MuJoCo 使用接触对阻尼模拟反弹，Isaac 在目标和支撑碰撞体上应用法向恢复系数。用于真机迁移时，需要用同一真实观测分别验证各引擎的动力学。相机图像提供几何和外观信息，物体运动轨迹提供接触参数的依据。[公开实测单摆实验](https://github.com/EnzeXu/Damped_Pendulum_Dataset/tree/cbf82673641ecd65e902ad5c38a048387649a2a0)
@@ -110,7 +112,7 @@ World transfer 借鉴 Real2Worlds2Real 对观测、世界变体、冻结策略�
 
 1. 打开 **World transfer → Reconstruct from camera observations**。点 **Reconstruct simulator example** 可以使用六个原生仿真机位重建抓取场景，保留已登记的机器人底座位姿。使用自己的照片或视频时，在上传区下载标定板和设置样例，打印后实测方格边长，让标定板、物体保持固定，从多个不同位置拍摄。一起上传设置和媒体，已有相机标定也可以直接导入观测包。结果记录哪些画面用于拟合、哪些用于独立验证，并给出轮廓重合度和可用时的深度误差。保存 OBJ 或 USD，打开编辑器检查场景。
 2. 从参考场景新建实验，选择 **Tabletop cousins**。用分开的拟合与留出滑动、跌落轨迹估计接触参数。在 **Physics measurements** 中可以重新查看每次标定和原始输入。抓取研究允许选择通过独立检查的接触标定，来源保留实测或仿真标记。
-3. 打开 **Policy improvement studies → Run a new policy study**，选一条已完成的 MuJoCo 黄色方块示范。选择一个有已登记 RoArm 和目标方块的重建场景及一条通过的接触标定，可额外测试重建场景的变体。想复用经验时，先选一项已验证技能的研究，再勾选复用。点 **Start policy study** 后，后台预留 GPU 0，运行代理和学习器，冻结三组权重，在相同的未见布局和重置上评测。可以关掉网页，稍后回来查看。
+3. 打开 **Policy improvement studies → Run a new policy study**，选一条已完成的 MuJoCo 黄色方块示范。选择一个有已登记 RoArm 和目标方块的重建场景及一条通过的接触标定，可额外测试重建场景的变体。想复用经验时，先选一项已验证技能的研究，再勾选复用。想测量这项经验的效果时，再选一项 **Matched control study**，即使用同一条示范、没有复用经验的研究。新研究会沿用它的随机种子、布局和设置。点 **Start policy study** 后，后台预留仿真 GPU（`configs/simulation/workbench.json` 的 `execution.gpu_index`，默认 0），运行代理和学习器，冻结三组权重，在相同的未见布局和重置上评测。可以关掉网页，稍后回来查看。运行时间超过 `configs/simulation/world_transfer.json` 的 `campaign_timeout_s`（默认 3600 秒）时会停止。
 4. 查看各组的通过次数。在同一布局、同一次重置下，对比基线失败回放和改进策略回放，检查保持期间最低抬升、双指持续接触和桌面接触。可以下载逐步关节及接触轨迹、原生场景、模型、代理选样理由和图像。[学习流程、参数和技能复用](world-learning.zh-CN.md)
 
 技能检索调用借鉴自 Real2Worlds2Real 的策略库。网页实验使用 DOZO 的 RoArm 后端和 RGB 学习策略。[借鉴版本的公开范围](https://github.com/real2worlds2real/real2worlds2real/blob/b329d852320776aadfd41ad806c0f7075c2d2f7f/README.md#scope-and-limits)
@@ -144,14 +146,14 @@ World transfer 工具固定于 `configs/simulation/world_transfer.json` 里的�
 
 ## 配对评估与技能复用
 
-在交接页的 **Paired native evaluations** 中预登记已物化的世界、检查点摘要、引擎和重置种子。选择尚未评测过的世界与权重组合。两种引擎使用同一种子的确定性初始关节偏移。逐格启动并记录原生判定，启动失败也保留预约。JSON 导出包含全部计划格、尝试、中断、可评分及成功数，无法评分的格子保留原状态。历史一次性预约沿用原协议。
+在交接页的 **Paired native evaluations** 中预登记已物化的世界、检查点摘要、引擎和重置种子。选择尚未评测过的世界与权重组合。两种引擎使用同一种子的确定性初始关节偏移。逐格启动并记录原生判定，启动失败也保留预约。矩阵还会固定评分代码、相机和两个引擎程序及其机器人与接触模型。升级改动了其中任何一个时，剩余的格子会被拒绝。在此版本之前冻结的矩阵沿用原来较短的文件清单。JSON 导出包含全部计划格、尝试、中断、可评分及成功数，无法评分的格子保留原状态。历史一次性预约沿用原协议。
 
-在 **Policy improvement studies** 中打开使用了技能卡的研究，选择匹配的无卡研究。系统核对预登记协议、基础示范及实际示范数，逐布局展示有卡、无卡、随机纠正选样的留出成功率，并计算按布局平均的配对差异。开发集达标记录单独保存。Scene editor 展示检查点任务、观测、动作与控制时钟；轨迹策略使用专用 MuJoCo 研究执行器，预测模型要进入闭环还需要控制器。
+在 **Policy improvement studies** 中打开使用了技能卡的研究，选择匹配的无卡研究。请先运行无卡研究，再在启动有卡研究时把它选为 **Matched control study**。列表只列出使用同一条示范和同一测试场景的对照研究，接触标定也必须相同。启动时没有选择它的研究会使用不同的布局，无法比较。系统核对预登记协议、基础示范及实际示范数，逐布局展示有卡、无卡、随机纠正选样的留出成功率，并计算按布局平均的配对差异。开发集达标记录单独保存。Scene editor 展示检查点任务、观测、动作与控制时钟；轨迹策略使用专用 MuJoCo 研究执行器，预测模型要进入闭环还需要控制器。
 
 工位交接采用家族内该权重最早登记的独立预约或矩阵。矩阵须在开跑前填写最低成功比例，该检查点在所有非参考布局的格子都须有评分。交接包保存计划 ID、分母、成功数及全部报告摘要，有中断或缺失时不能单选一个成功格来获得资格。
 
 ### 上报工位接收程序版本
 
-在工位接收程序安装目录（默认 `/opt/dozo/current/workcell-policy`），使用现有 commissioning 配置运行 `python -m dozo.hardware.deployment.station_protocol --commissioning /path/to/station.local.json > station-capability.json`。命令可离线执行。在实测实验族的 **Evaluation & handover → Physical handover → Commissioning capability report** 导入 JSON。回执记录最高及支持的可执行版本、设备和标定标识、配置摘要，导入操作也会记录操作员。
+在工位接收程序安装目录（默认 `/opt/dozo/current/workcell-policy`），使用现有 commissioning 配置运行 `python -m dozo.hardware.deployment.station_protocol --commissioning /path/to/station.local.json > station-capability.json`。命令可离线执行。在实测实验族的 **Evaluation & handover → Physical handover → Commissioning capability report** 导入 JSON。回执记录最高及支持的可执行版本、设备和标定标识、现场标定的夹爪张开与闭合角度（弧度）、配置摘要，导入操作也会记录操作员。真机示范的夹爪标签按这两个角度计算。旧版接收程序的报告没有夹爪角度，仍然有效。这类片段的学习视图会假设使用仿真器的夹爪角度，并在 `gripper_endpoints` 中注明。请先更新研究主机，再更新工作站，因为旧版研究主机会拒绝带夹爪角度的报告。交接包中包含该工作站的最新报告。如果把工作站退回旧版接收程序，请从旧版程序重新导出并导入一份报告，再生成新的交接包，因为旧版程序会拒绝报告中带夹爪角度的交接包。
 
 从未上报的工位显示 **Unknown**。只支持 v1 的工位会显示需升级接收程序才能执行 v2。两种情况都能继续仿真并导出待核验交接包。v2 回执只核验协议兼容性。执行时工位再次核对当前接收程序和本地配置摘要。更新程序能力或 commissioning 配置后应重新出包，历史 v1 包仍可复核。

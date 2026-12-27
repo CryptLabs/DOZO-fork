@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
@@ -36,6 +37,34 @@ def save_workspace_key(root, workspace, barrier):
     barrier.wait(timeout=15)
     for i in range(6):
         store.set_key(root, "ana", workspace, "anthropic", f"fixture-key-{i}")
+
+
+class ProfileTest(unittest.TestCase):
+    def test_a_worker_number_that_is_missing_or_out_of_range_stops_the_start(self):
+        shipped = json.loads((config.CONFIG_DIR / "assistant/assistant.json").read_text())
+        self.addCleanup(config.profile.cache_clear)
+        for name, value in (("turn_timeout_s", 0), ("approval_timeout_s", "1800"), ("text_artifact_bytes", 24576.0),
+                            ("catalog_scan_s", True), ("catalog_retry_s", None)):
+            with self.subTest(name=name, value=value), TemporaryDirectory() as folder:
+                changed = copy.deepcopy(shipped)
+                changed["worker"][name] = value
+                (Path(folder) / "assistant").mkdir()
+                (Path(folder) / "assistant/assistant.json").write_text(json.dumps(changed))
+                config.profile.cache_clear()
+                with patch.object(config, "CONFIG_DIR", Path(folder)), self.assertRaisesRegex(ValueError, "worker." + name):
+                    config.profile()
+
+    def test_both_manuals_give_the_shipped_values_and_ranges(self):
+        shipped = json.loads((config.CONFIG_DIR / "assistant/assistant.json").read_text())
+        numbers = {f"worker.{name}": (shipped["worker"][name], *limits) for name, limits in config.WORKER_LIMITS.items()}
+        for name, low, high in (("max_steps", 1, 200), ("spend_per_day_usd", 0, 1000), ("tasks_at_once", 1, 8)):
+            numbers[f"workspace_defaults.limits.{name}"] = shipped["workspace_defaults"]["limits"][name], low, high
+        numbers["personal_defaults.max_output_tokens"] = shipped["personal_defaults"]["max_output_tokens"], 256, 64000
+        for edition in ("en", "zh-CN"):
+            manual = (Path(__file__).resolve().parents[1] / f"docs/configuration.{edition}.md").read_text()
+            for name, (value, low, high) in numbers.items():
+                with self.subTest(edition=edition, name=name):
+                    self.assertRegex(manual, rf"\| `{re.escape(name)}` \| {value} \| {low} \S+ {high} \|")
 
 
 class SettingsTest(unittest.TestCase):
@@ -276,6 +305,14 @@ class SettingsTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     registry.check(broken)
 
+    def test_a_hosted_provider_without_its_catalog_is_refused(self):
+        for name, value in (("models_url", None), ("catalog_format", None), ("catalog_format", "xml"), ("base_url", None)):
+            with self.subTest(name=name, value=value):
+                broken = copy.deepcopy(config.profile())
+                broken["providers"]["anthropic"][name] = value
+                with self.assertRaisesRegex(ValueError, "how to reach anthropic"):
+                    registry.check(broken)
+
     def test_thinking_carries_over_only_where_the_model_lists_a_level(self):
         cases = ((("openai", "gpt-6.1-terra"), "off", "none"), (("anthropic", "claude-sonnet-4-6"), "off", "low"),
                  (("anthropic", "claude-sonnet-4-6"), "high", "high"), (("flock", "kimi-k3"), "off", None),
@@ -398,7 +435,9 @@ class SettingsTest(unittest.TestCase):
                 self.assertEqual(reread.call_count, 1)
             self.assertEqual(conversations.sessions(root, "viewer", "workspace", 0), [])
             self.assertEqual(conversations.sessions(root, "user", "other", 0), [])
-            self.assertEqual(conversations.sessions(*args, 1), [])
+            later = conversations.time.time() + 2 * 86400
+            with patch.object(conversations.time, "time", return_value=later):
+                self.assertEqual(conversations.sessions(*args, 1), [])
             self.assertFalse(path.exists())
 
     def test_conversations_are_private_and_branch(self):
@@ -417,6 +456,19 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual([e["text"] for e in conversations.read(self.root, "alex", "lab", branch["id"])[1] if e["type"] == "user"], ["first"])
         self.assertEqual({s["id"] for s in conversations.sessions(self.root, "alex", "lab", 180)}, {mine["id"], branch["id"]})
         self.assertEqual(conversations.sessions(self.root, "ana", "lab", 180), [])
+
+    def test_a_branch_of_an_old_conversation_outlives_retention(self):
+        args = self.root, "alex", "lab"
+        now = conversations.time.time()
+        with patch.object(conversations.time, "time", return_value=now - 40 * 86400):
+            old = conversations.create(*args, "Old study", "page")
+            conversations.append(*args, old["id"], [{"type": "user", "text": "first"}, {"type": "user", "text": "second"}])
+        conversations.rename(*args, old["id"], pinned=True)
+        branch, _ = conversations.fork(*args, old["id"], 2)
+        self.assertGreaterEqual(branch["updated_at"], branch["created_at"])
+        self.assertEqual([s["id"] for s in conversations.sessions(*args, 30)], [branch["id"], old["id"]])
+        # The copied events keep their own time.
+        self.assertLess(conversations.read(*args, branch["id"])[1][0]["at"], now - 39 * 86400)
 
 
 @unittest.skipUnless(shutil.which("node") and runner.source_dependencies_ready(WORKER.parent), "Node.js and the assistant runtime packages are required")

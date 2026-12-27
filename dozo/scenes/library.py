@@ -1,9 +1,11 @@
 """Editable file names and history, independent of immutable simulator inputs."""
+from contextlib import nullcontext
 import json
 import re
 import time
 
-from .assets import digest, locked
+from dozo.core.records import digest_json as digest
+from .assets import locked
 from .store import SCENE, publish, text_value
 
 
@@ -92,7 +94,42 @@ class SceneLibrary:
         if type(expected) is not int or file['version'] != expected:
             raise FileConflict('This scene file changed. Reopen its latest version or save your edits as a copy.')
 
-    def save(self, body, *, workspace=None, on_create=None, reconstructed=None):
+    def _content(self, body, workspace, reconstructed):
+        payload = {k:body[k] for k in ('name', 'objects', 'environment') if k in body}
+        base = body.get('base_scene') or body.get('copy_from')
+        if base:
+            payload['base_scene'] = base
+        content = self.store.snapshot_content(payload)
+        # Bind optics through the trusted importer. Untrusted client edits can only inherit
+        # a previously owned mesh while the same object ID and asset remain in this revision.
+        if reconstructed:
+            content['reconstructed'] = reconstructed
+        if workspace:
+            # Identical new scenes in different workspaces must have independent file histories.
+            content["workspace"] = workspace
+        return content
+
+    def _repeated(self, file, body, workspace, reconstructed):
+        """The latest revision of ``file`` if this same edit created it, else None.
+
+        A client whose reply was lost sends its edit again. The base is no longer the latest revision then.
+        """
+        head = self.store.get(file['revisions'][-1]['id'])
+        if file['trashed'] or head.get('parent_scene') != body['base_scene']:
+            return None
+        try:
+            content = self._content(body, workspace, reconstructed)
+        except (ValueError, FileNotFoundError):
+            return None
+        content['parent_scene'] = body['base_scene']
+        return head if 'scene-' + digest(content) == head['id'] else None
+
+    def save(self, body, *, workspace=None, on_create=None, reconstructed=None, ownership=nullcontext()):
+        """Save a new file, a copy or the next revision of a file, and return ``(revision, file)``.
+
+        ``on_create`` reserves the grant of a new file, which checks the author's access. ``ownership`` does
+        that check for a revision, inside the file lock as in ``update``.
+        """
         if not isinstance(body, dict) or not {'name', 'objects'} <= body.keys() <= {
                 'name', 'objects', 'base_scene', 'file_version', 'copy_from', 'environment'}:
             raise ValueError('A scene requires a name and an object list.')
@@ -107,20 +144,13 @@ class SceneLibrary:
             parent = self._owner(files, base or fork) if base or fork else None
             if base:
                 if parent['trashed'] or parent['revisions'][-1]['id'] != base:
+                    saved = self._repeated(parent, body, workspace, reconstructed)
+                    if saved:
+                        return saved, public_file(parent)
                     raise FileConflict('This revision is archived or a newer revision exists. Open the current file or save a copy.')
                 if 'file_version' in body:
                     self._check(parent, body['file_version'])
-            payload = {k:body[k] for k in ('name', 'objects', 'environment') if k in body}
-            if base or fork:
-                payload['base_scene'] = base or fork
-            content = self.store.snapshot_content(payload)
-            # Bind optics through the trusted importer. Untrusted client edits can only inherit
-            # a previously owned mesh while the same object ID and asset remain in this revision.
-            if reconstructed:
-                content['reconstructed'] = reconstructed
-            if workspace:
-                # Identical new scenes in different workspaces must have independent file histories.
-                content["workspace"] = workspace
+            content = self._content(body, workspace, reconstructed)
             if base:
                 previous = self.store.get(base)
                 if all(previous.get(k) == value for k, value in content.items()):
@@ -137,24 +167,29 @@ class SceneLibrary:
             if on_create is not None and not base:
                 on_create(identity)
             row = dict(content, id=identity, created_at=time.time())
-            # Publish bytes before atomically exposing their file head. An interrupted
-            # writer leaves at most an unlisted snapshot; retry reuses its original timestamp.
-            publish(self.store.definitions / (identity + '.json'), row, immutable=True)
-            row = self.store.get(identity)
-            if base:
-                parent['revisions'].append(revision_info(row))
-                # Legacy callers may submit the old snapshot name after a file rename.
-                if 'file_version' in body or previous['name'] != row['name']:
-                    parent['name'] = row['name']
-                parent.update(version=parent['version'] + 1, updated_at=time.time())
-                file = parent
-            else:
-                file = files[identity] = new_file(row)
-            publish(self.path, files)
+            with ownership if base else nullcontext():
+                # Publish bytes before atomically exposing their file head. An interrupted
+                # writer leaves at most an unlisted snapshot; retry reuses its original timestamp.
+                publish(self.store.definitions / (identity + '.json'), row, immutable=True)
+                row = self.store.get(identity)
+                if base:
+                    parent['revisions'].append(revision_info(row))
+                    # Legacy callers may submit the old snapshot name after a file rename.
+                    if 'file_version' in body or previous['name'] != row['name']:
+                        parent['name'] = row['name']
+                    parent.update(version=parent['version'] + 1, updated_at=time.time())
+                    file = parent
+                else:
+                    file = files[identity] = new_file(row)
+                publish(self.path, files)
             return row, public_file(file)
 
-    def update(self, identity, body):
-        with locked(self.lock):
+    def update(self, identity, body, *, ownership=nullcontext()):
+        """Edit, trash or restore one file. ``ownership`` rechecks the author's access.
+
+        It is entered inside the file lock, the order in which ``save`` reserves the grant of a new file.
+        """
+        with locked(self.lock), ownership:
             files = self._under_lock()
             if identity not in files:
                 raise FileNotFoundError('Unknown scene file.')

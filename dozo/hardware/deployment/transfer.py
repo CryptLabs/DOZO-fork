@@ -23,9 +23,13 @@ def profile():
     return cfg
 
 
-def make_package(family, receipt, plan, model, arm, camera, calibration, *, initial_joints=None, independent=None):
+def make_package(family, receipt, plan, model, arm, camera, calibration, *, target_blocker, initial_joints=None, independent=None):
+    """Bind one evaluation to a station, with every reason that still blocks its execution.
+
+    ``target_blocker`` is the result of ``world_study_transfer.handover_blocker`` for the evaluated scene.
+    """
     capture = family["capture"]
-    blockers = []
+    blockers = [target_blocker] if target_blocker else []
     if not (model.get("execution_contract") or {}).get("station", family["task_id"] == "roarm.grasp-yellow-cube-hold.v1"):
         blockers.append("This task and runtime have no qualified station scorer.")
     if "robot_policy" in model and "deploy" not in model["robot_policy"]["capabilities"]:

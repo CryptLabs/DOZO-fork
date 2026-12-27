@@ -7,9 +7,9 @@
 // disables the controls and names the missing access.
 // Source: design/prototype/ArenaSources.dc.html.
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Banner, Icon, Time, useTimeFormat, useToast } from "../../ui";
+import { PageTabs, Banner, Icon, Time, useTimeFormat, useToast } from "../../ui";
 import ArenaNav from "./ArenaNav";
-import { arenaWrite, type Arena, type ArenaSources, type SampleCounts, type Pull, type Source, type SourceState } from "./arenaApi";
+import { arenaWrite, type ArenaSources, type SampleCounts, type Pull, type Source, type SourceState } from "./arenaApi";
 import { arenaHref, arenaParams, setArenaParams, sourceScore, suiteUnit } from "./arenaModel";
 import { FamilyMark, SourceId, StateChip } from "./parts";
 import "./pages.css";
@@ -182,19 +182,15 @@ export default function ArenaSourcesPage({ arena, refresh, pending }: { arena: A
 
       {error && <Banner tone="danger">{error}</Banner>}
 
-      <div className="line-tabs" role="tablist" aria-label="Sources">
-        {TABS.map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} aria-controls={"arsrc-" + t} onClick={() => setTab(t)}>
+      <PageTabs label="Sources" value={tab} onChange={setTab} options={TABS.map(t => [t, <>
             {t === "pull" ? "Pull" : t === "review" ? "Review" : t === "log" ? "Change log" : "All sources"}
             {t === "pull" && running && <span className="ar-chip st-reading arsrc-count">{done} of {total}</span>}
             {t === "review" && changeCount > 0 && <span className="ar-chip st-changed arsrc-count">{changeCount} change{changeCount === 1 ? "" : "s"}</span>}
             {t === "review" && missingEvidence > 0 && <span className="ar-chip st-unconfirmed arsrc-count">{missingEvidence} missing evidence</span>}
             {t === "all" && <span className="mono label">{arena?.sources.length ?? "—"}</span>}
-          </button>
-        ))}
-      </div>
+      </>] as const)} />
 
-      <div id={"arsrc-" + tab} role="tabpanel" className="arsrc-panel">
+      <div className="arsrc-panel">
         {!arena && (tab === "pull" || tab === "review") && <section className="card ar-pending">{pending}</section>}
         {!arena && tab === "pull" && <section className="card arp-card"><div className="arp-head"><h2 className="h2">Source health</h2></div></section>}
         {arena && tab === "pull" && <PullTab arena={arena} pull={pull} pullOne={running || !arena.operator || busy === "pull" ? null : (id) => startPull([id])} />}
@@ -234,7 +230,7 @@ export default function ArenaSourcesPage({ arena, refresh, pending }: { arena: A
                   </table>
                 </div>
                 <div className="arsrc-foot">
-                  <span className="label">The arena keeps the earlier values until you decide.</span>
+                  <span className="label arsrc-note">The arena keeps the earlier values until you decide.</span>
                   <button type="button" className="btn" disabled={!arena.can_review || !selected.size || !!busy}
                     onClick={() => decide("keep", [...selected].map((id) => ({ id, accept: false })), "Kept the earlier values")}>Keep as it was</button>
                   <button type="button" className="btn primary" disabled={!arena.can_review || !selected.size || !!busy}
@@ -288,7 +284,7 @@ export default function ArenaSourcesPage({ arena, refresh, pending }: { arena: A
                     </table>
                   </div>
                   <div className="arsrc-foot">
-                    <span className="label">A lab attestation records who reviewed these scores and when.</span>
+                    <span className="label arsrc-note">A lab attestation records who reviewed these scores and when.</span>
                     <button type="button" className="btn" onClick={() => setKept(new Set(kept).add(s.id))} title="Leave these values marked as not yet confirmed and hide them until the page is reloaded">Keep unconfirmed</button>
                     <button type="button" className="btn primary" disabled={!arena.can_review || !verified || !!busy}
                       title={!verified ? "Verified source evidence is required" : !arena.can_review ? "Requires administrator access" : undefined}
@@ -367,7 +363,7 @@ function SourceCell({ s }: { s: Source }) {
       <SourceId id={s.id} />
       <span className="arsrc-title">
         <a href={s.url} target="_blank" rel="noreferrer" title={s.title}>{s.title}</a>
-        <span className="mono label">{host(s.url)}</span>
+        <span className="mono label arsrc-host">{host(s.url)}</span>
       </span>
     </span>
   );
@@ -453,7 +449,7 @@ function PullTab({ arena, pull, pullOne }: { arena: ArenaSources; pull: Pull | n
                 );
               })}
             </div>
-            <div className="arsrc-health labels">{arena.history.map((h, i) => <span key={i} className="mono label"><Time at={h.at || null} ago /></span>)}</div>
+            <div className="arsrc-health labels">{arena.history.map((h, i) => <span key={i} className="mono label arsrc-time"><Time at={h.at || null} ago /></span>)}</div>
             <span className="arsrc-legend label">
               {(["current", "changed", "unreachable"] as const).map((k) => <span key={k}><i style={{ background: STATE_COLOR[k] }} />{k[0].toUpperCase() + k.slice(1)}</span>)}
             </span>

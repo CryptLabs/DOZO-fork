@@ -26,7 +26,7 @@ from threading import Event
 import time
 
 from site_config import listen_address, read_site
-from workbench_http import WorkbenchHTTPServer
+from workbench_http import SYSTEM_FAILURES, fault_reply, WorkbenchHTTPServer
 
 
 log = logging.getLogger(__name__)
@@ -117,11 +117,12 @@ def _store(path, host, default):
         os.close(directory)
 
 
-def _change(server, expected, body, apply):
+def _change(server, expected, body, apply, ownership):
     """Save or apply the listener address under the settings lock and return the new view.
 
     ``expected`` is the revision from ``X-Dozo-Config``. A save validates and stores ``listen_host``;
-    an apply (empty body) moves the running listener to the saved address when they differ. Raises
+    an apply (empty body) moves the running listener to the saved address when they differ. ``ownership``
+    rechecks the administrator, who may have lost that role while the body arrived. Raises PermissionError,
     RevisionChanged, ValueError (bad body or unbindable address) or BindFailed.
     """
     if apply:
@@ -140,28 +141,34 @@ def _change(server, expected, body, apply):
         _check_local(host)
         if apply:
             if state["restart_required"]:
+                with ownership:
+                    pass  # The switch waits for the server loop, so it must not hold the account authority.
                 server.listener_control.apply(host)
         # Saving the default address again removes a leftover override file.
         elif host != state["listen_host"] or (state["source"] == "local" and host == state["default_listen_host"]):
-            _store(folder / "listener.local.json", host, state["default_listen_host"])
+            with ownership:
+                _store(folder / "listener.local.json", host, state["default_listen_host"])
         return _state(server)
 
 
-def serve_listener(handler, path):
+def serve_listener(handler, path, actor):
     """Serve the listener routes; the gateway has already required a platform administrator.
 
     Replies 200 with the listener view, 405 for another method, 428 without a revision, 409 for a stale
     revision, 400 for an invalid address, 422 when the live switch fails and 503 when the settings
     cannot be read or the service was started without live apply support.
     """
-    from auth_routes import _body
+    from session import _body
+    from workspace_scope import administrator_write
     server = handler.server
     apply = path.endswith("/apply")
     if handler.command in ("GET", "HEAD") and not apply:
         try:
             state = _state(server)
-        except (ValueError, OSError):
+        except ValueError:
             return handler.json_reply(503, {"error": "Unable to read the research listener configuration."})
+        except SYSTEM_FAILURES as exc:
+            return fault_reply(handler, exc, "Unable to read the research listener configuration.")
         return handler.json_reply(200, state)
     if handler.command != "POST":
         return handler.json_reply(405, {"error": "Use POST for this operation."})
@@ -171,20 +178,20 @@ def serve_listener(handler, path):
     if not revision:
         return handler.json_reply(428, {"error": "Submit the current listener revision in X-Dozo-Config."})
     try:
-        state = _change(server, revision, _body(handler), apply)
+        state = _change(server, revision, _body(handler), apply, administrator_write(handler))
     except RevisionChanged as error:
         return handler.json_reply(409, {"error": str(error)})
     except ValueError as error:
         return handler.json_reply(400, {"error": str(error)})
     except BindFailed as error:
         return handler.json_reply(422, {"error": str(error)})
-    except OSError:
-        return handler.json_reply(503, {"error": "Unable to access the research listener configuration."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "Unable to access the research listener configuration.")
     return handler.json_reply(200, state)
 
 
 class ListenerControl:
-    """Pause accepting connections while switching sockets. Accepted connections stay open."""
+    """Pause accepts while switching sockets. Already admitted requests may finish."""
 
     def __init__(self, server, active_host):
         """Wrap ``server`` (already bound to ``active_host``) and remember its TLS context for new sockets."""
@@ -240,10 +247,11 @@ class ListenerControl:
         except BaseException:
             new.server_close()
             raise
-        old.socket.close()
-        old.socket, old.dual_stack, old.address_family = new.socket, new.dual_stack, new.address_family
-        old.server_address, old.server_name = new.server_address, new.server_name
-        self.active_host = host
+        with old.listener_lock:
+            old.socket.close()
+            old.socket, old.dual_stack, old.address_family = new.socket, new.dual_stack, new.address_family
+            old.server_address, old.server_name = new.server_address, new.server_name
+            self.active_host = host
 
     def _overlaps(self, host):
         """Whether ``host`` and the active address could hold the same port, so the old socket must close first."""
@@ -274,7 +282,8 @@ class ListenerControl:
                     raise
                 # A wildcard and a single interface can cover the same port.
                 previous = self.active_host
-                self.server.socket.close()
+                with self.server.listener_lock:
+                    self.server.socket.close()
                 try:
                     self._open(host)
                 except OSError as second:

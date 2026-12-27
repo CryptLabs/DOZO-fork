@@ -4,6 +4,7 @@ GET  /api/home/layout   {"layout": {"sections": [...]} | null, "revision": n}; n
 POST /api/home/layout   {"layout", "revision"}; 409 when another window saved first
 Every POST needs a same-origin request and X-Workcell-Action: home.
 """
+from workbench_http import SYSTEM_FAILURES, fault_reply
 from contextlib import closing
 import json
 import re
@@ -131,5 +132,5 @@ def serve(h, path, actor):
         return h.json_reply(409, {"error": str(error)})
     except (ValueError, TypeError) as error:
         return h.json_reply(400, {"error": str(error)})
-    except (OSError, sqlite3.Error):
-        return h.json_reply(503, {"error": "Home layouts are unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(h, exc, "Home layouts are unavailable.")

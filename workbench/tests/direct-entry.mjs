@@ -72,6 +72,18 @@ try {
   await page.getByLabel("Password",{exact:true}).fill(process.env.DOZO_TEST_ACCOUNT_PASSWORD);
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
   await page.getByRole("heading",{name:"Research assistant",exact:true}).waitFor();
+  // Rejected sign-out leaves the account menu available for retry.
+  await page.route("**/api/auth/logout", route => route.fulfill({status:503, json:{error:"Sign-out unavailable"}}), {times:1});
+  await openAccountItem(page, "Sign out");
+  await page.getByRole("alert").filter({hasText:"Sign-out unavailable"}).waitFor();
+  await page.getByRole("button", {name:"Sign out", exact:true}).click();
+  await page.getByRole("form",{name:"Sign in"}).waitFor();
+  // A warm preload must not capture the login URL in place of the actual destination.
+  await page.goto(research+"/login?next="+encodeURIComponent("/workbench/#settings"));
+  await page.getByLabel("Account ID").fill("admin");
+  await page.getByLabel("Password",{exact:true}).fill(process.env.DOZO_TEST_ACCOUNT_PASSWORD);
+  await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  await page.getByRole("dialog", {name:"Settings", exact:true}).waitFor();
   await page.goto(research+"/login?next="+encodeURIComponent("https://invalid.example/steal"));
   await page.waitForURL(research+"/workbench/");
   assert.deepEqual(errors,[]);

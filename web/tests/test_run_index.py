@@ -142,6 +142,9 @@ class RunIndexTest(unittest.TestCase):
                     self.assertEqual(archived.data["counts"], {"runs": size - 1, "trash": 0})
                     self.assertEqual(archived.data["page"], 1)
                     self.assertEqual(channel.call_count, 3)
+                    self.assertIn(archived.data["records"][0]["state"], archived.data["states"])
+                    self.assertEqual(page(a, "?view=history&state=missing").data["total"], 0)
+                    self.assertEqual(page(a, "?view=history&state=" + "x" * 65).status, 400)
                     hidden = page(b, "?view=history&limit=3&q=" + keys[0])
                     self.assertEqual((hidden.data["total"], hidden.data["counts"]["runs"]), (0, 1))
                     self.assertEqual(channel.call_count, 3)
@@ -158,10 +161,15 @@ class RunIndexTest(unittest.TestCase):
                     start = time.monotonic()
                     self.assertEqual(page(a).tag, first.tag)
                     return 1000 * (time.monotonic() - start)
-                # Allow queued create notifications from watcher initialization to settle.
-                time.sleep(0.1)
-                page(a)
-                before = read.call_count
+                # Create notifications from the start of the watcher can still arrive. Wait until they stay away.
+                limit = time.monotonic() + 30
+                before, quiet = None, 0
+                while time.monotonic() < quiet or before is None:
+                    self.assertLess(time.monotonic(), limit, "The watcher never came to rest.")
+                    page(a)
+                    if read.call_count != before:
+                        before, quiet = read.call_count, time.monotonic() + 0.5
+                    time.sleep(0.02)
                 with ThreadPoolExecutor(max_workers=8) as pool:
                     durations = list(pool.map(timed, range(40)))
                 self.assertEqual(read.call_count, before)

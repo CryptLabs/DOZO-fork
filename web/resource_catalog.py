@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from functools import lru_cache
 import fcntl
 import json
+import logging
 from pathlib import Path
 import re
 import sqlite3
@@ -14,6 +15,7 @@ from urllib.parse import quote
 import uuid
 
 from dozo.core.paths import CONFIG_DIR
+from dozo.data.integrity import IntegrityError
 
 
 @lru_cache(maxsize=1)
@@ -63,14 +65,14 @@ def display_name(value):
 
 def native_published(root, category, key):
     try:
-        if category in ("dataset", "training"):
-            relative, table = (("datasets/catalog.sqlite3", "versions") if category == "dataset"
-                               else ("training/queue.sqlite3", "jobs"))
-            path = Path(root) / "var/dozo" / relative
-            if path.is_file():
-                with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as native:
-                    return native.execute(f"SELECT 1 FROM {table} WHERE id=?", (key,)).fetchone() is not None
-            return False
+        if category == "dataset":
+            from dozo.data.store import has_version
+
+            return has_version(root, key)
+        if category == "training":
+            from dozo.training.queue import has_job
+
+            return has_job(root, key)
         if category == "scene" and re.fullmatch(r"scene-[0-9a-f]{64}", key):
             # SceneLibrary publishes the file head last. Reading the atomic index
             # directly avoids both the scene writer lock and legacy index creation.
@@ -95,33 +97,20 @@ def native_published(root, category, key):
 
 def _workspace_records(root, workspace):
     """Check the stores whose records carry their own workspace instead of a catalog grant."""
-    from dozo.robot_learning.evaluation import study_registry, study_runs
+    from dozo.robot_learning.evaluation import study_records, study_registry
     from dozo.robot_learning.rsi import store as rsi
 
     if any((root / "var/dozo/foundation/bindings" / workspace).glob("*/*/*.json")):
         return True
     if study_registry.workspace_studies(root, workspace) or rsi.has_lines(root, workspace):
         return True
-    for relative, tables in (
-        ("arena/leaderboards.sqlite3", ("boards", "papers", "agent_submissions", "agent_artifacts", "import_jobs")),
-        ("scenes/worlds/families.sqlite3", ("families", "physics_fits")),
-        ("world-studies/registry.sqlite3", ("studies",)),
-        ("settings/versions.sqlite3", ("versions",)),
-    ):
-        path = root / "var/dozo" / relative
-        if not path.is_file():
-            continue
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            existing = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            for table in tables:
-                if table not in existing:
-                    continue
-                # Ignore finished preview history and training preferences.
-                condition = {"import_jobs": " AND state IN ('queued','reading')",
-                             "versions": " AND kind='simulation'"}.get(table, "")
-                if db.execute(f"SELECT 1 FROM {table} WHERE workspace=?{condition} LIMIT 1", (workspace,)).fetchone():
-                    return True
-    return study_runs.has_records(root, workspace)
+    from dozo.core import workspace_settings
+    from dozo.model_arena import imports as arena
+    from dozo.scenes import worlds, world_studies
+
+    if any(store.has_workspace_records(root, workspace) for store in (arena, worlds, world_studies, workspace_settings)):
+        return True
+    return study_records.has_records(root, workspace)
 
 
 class ResourceCatalog:
@@ -154,6 +143,18 @@ class ResourceCatalog:
             db.execute("""CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, at REAL NOT NULL, actor TEXT NOT NULL,
                         action TEXT NOT NULL, kind TEXT NOT NULL, object_id TEXT NOT NULL, workspace TEXT NOT NULL)""")
             db.execute("CREATE INDEX IF NOT EXISTS events_time ON events(at)")
+
+    @contextmanager
+    def keep_open(self):
+        """Keep WAL sidecars open for the research gateway without pinning a read transaction.
+
+        Each request still opens its own connection, rechecks access and closes it on completion.
+        The serving thread owns this idle handle through listener changes and closes it on shutdown.
+        """
+        with closing(sqlite3.connect(self.file, timeout=10)) as idle:
+            idle.execute("PRAGMA query_only=ON")
+            idle.execute("SELECT 1 FROM resources LIMIT 1").fetchall()
+            yield
 
     @contextmanager
     def db(self, write=False):
@@ -194,10 +195,10 @@ class ResourceCatalog:
         return (directory / (kind + "-" + identity + ".lock")).open("a")
 
     @contextmanager
-    def publishing(self, kind, identity, workspace, user):
+    def publishing(self, kind, identity, workspace, user, inputs=()):
         with self._publication_lock(kind, identity) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.record(kind, identity, workspace, user, preparing=True)
+            self.record(kind, identity, workspace, user, preparing=True, inputs=inputs)
             try:
                 yield
             finally:
@@ -259,11 +260,14 @@ class ResourceCatalog:
             return {}
         self.reconcile_publications()
         with self.db() as db:
-            rows = db.execute("SELECT r.*,p.state AS publication_state FROM json_each(?) k "
-                              "JOIN resources r ON r.kind=json_extract(k.value,'$[0]') "
-                              "AND r.id=json_extract(k.value,'$[1]') LEFT JOIN pending_resources p USING(kind,id)",
-                              (json.dumps(sorted(keys)),))
-            return {(r["kind"], r["id"]): self._grant(r) for r in rows}
+            return self._selected_grants(db, keys)
+
+    def _selected_grants(self, db, keys):
+        rows = db.execute("SELECT r.*,p.state AS publication_state FROM json_each(?) k "
+                          "JOIN resources r ON r.kind=json_extract(k.value,'$[0]') "
+                          "AND r.id=json_extract(k.value,'$[1]') LEFT JOIN pending_resources p USING(kind,id)",
+                          (json.dumps(sorted(keys)),))
+        return {(r["kind"], r["id"]): self._grant(r) for r in rows}
 
     def entry(self, kind, identity):
         self.reconcile_publications(kind, identity)
@@ -273,8 +277,15 @@ class ResourceCatalog:
                              (kind, identity)).fetchone()
             return self._grant(row) if row else None
 
-    def record(self, kind, identity, workspace, user, *, preparing=False):
+    def record(self, kind, identity, workspace, user, *, preparing=False, inputs=()):
         with self.ownership_write(workspace, user, user), self.db(True) as db:
+            if inputs:
+                # Input preparation can be slow. A source archived or reassigned meanwhile
+                # must not enter a new record. Only the reserved legacy workspace sees unowned inputs.
+                grants = self._selected_grants(db, inputs)
+                if ((workspace != "legacy" and len(grants) != len(inputs))
+                        or any(g["archived"] or g["workspace"] != workspace for g in grants.values())):
+                    raise ScopeDenied("Resource unavailable in the selected workspace.")
             db.execute(
                 "INSERT OR IGNORE INTO resources(kind,id,workspace,owner) VALUES(?,?,?,?)",
                 (kind, identity, workspace, user),
@@ -462,6 +473,22 @@ def sql_inventory_page(catalog, kind, workspace, owner, search, offset, limit):
     return total, rows
 
 
+def run_item(kind, folder, describe):
+    """The resource of a run folder, or None for a run that is not listed.
+
+    ``describe`` reads the record and returns the item. A record that cannot be read keeps its ID in the state
+    ``unreadable``, so one damaged run never hides the other resources of the list.
+    """
+    try:
+        return describe(folder)
+    except FileNotFoundError:
+        return None  # Removed while the list was read.
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IntegrityError):
+        # The text of some errors quotes the record, so the service log gets only the type and the place.
+        logging.warning("Resource %s has an unreadable record.", folder.name, exc_info=True)
+        return item(kind, folder.name, folder.name, state="unreadable")
+
+
 def native_inventory(catalog, kinds, selected=None, *, visible_vla_parent=None):
     """Use the exact native indices the experiment pages and workers write; include archived CLI runs."""
     root = catalog.root
@@ -498,13 +525,8 @@ def native_inventory(catalog, kinds, selected=None, *, visible_vla_parent=None):
             if selected is not None
             else directory.glob("scene-run-*")
         )
-        for folder in folders:
-            if (
-                not RUN_ID.fullmatch(folder.name)
-                or folder.is_symlink()
-                or not (folder / "job.json").is_file()
-            ):
-                continue
+
+        def scene_run(folder):
             row = read(folder / "job.json")
             if row.get("id") != folder.name:
                 raise ValueError("Invalid scene run record.")
@@ -516,7 +538,18 @@ def native_inventory(catalog, kinds, selected=None, *, visible_vla_parent=None):
                 + quote(row["id"], safe="")
                 + "#simulation"
             )
-            yield result
+            return result
+
+        for folder in folders:
+            if (
+                not RUN_ID.fullmatch(folder.name)
+                or folder.is_symlink()
+                or not (folder / "job.json").is_file()
+            ):
+                continue
+            row = run_item("scene-run", folder, scene_run)
+            if row:
+                yield row
     if "run" in kinds:
         from workbench_runs import library, current_job, record, RECORD_ID
 
@@ -538,17 +571,10 @@ def native_inventory(catalog, kinds, selected=None, *, visible_vla_parent=None):
         for row in rows:
             yield item("dataset", row["id"], row["name"])
     if "training" in kinds:
-        path = root / "var/dozo/training/queue.sqlite3"
-        if path.is_file():
-            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-                if db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'"
-                ).fetchone():
-                    clause, bindings = sql_filter("training")
-                    for key, recipe in db.execute(
-                        "SELECT id,recipe FROM jobs" + clause + " ORDER BY created_at DESC", bindings
-                    ):
-                        yield item("training", key, recipe)
+        from dozo.training.queue import job_names
+
+        for key, recipe in job_names(root, None if selected is None else selected["training"]):
+            yield item("training", key, recipe)
     if "vla" in kinds:
         from dozo.training.vla_runs import RUN_ID, record
 
@@ -556,13 +582,19 @@ def native_inventory(catalog, kinds, selected=None, *, visible_vla_parent=None):
         folders = (
             (directory / k for k in selected["vla"]) if selected is not None else directory.glob("vla-*")
         )
+
+        def vla_run(folder):
+            row = record(folder)
+            if row.get("kind") == "benchmark" and visible_vla_parent and not visible_vla_parent(row.get("parent_id")):
+                return None
+            return item("vla", row["id"], row.get("label") or row["id"])
+
         for folder in folders:
             if (
                 RUN_ID.fullmatch(folder.name)
                 and not folder.is_symlink()
                 and (folder / "job.json").is_file()
             ):
-                row = record(folder)
-                if row.get("kind") == "benchmark" and visible_vla_parent and not visible_vla_parent(row.get("parent_id")):
-                    continue
-                yield item("vla", row["id"], row.get("label") or row["id"])
+                row = run_item("vla", folder, vla_run)
+                if row:
+                    yield row

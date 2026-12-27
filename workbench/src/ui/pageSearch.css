@@ -1,14 +1,14 @@
 .page-search {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 0 9px;
   height: var(--control-md);
   width: min(196px, 20vw);
   background: var(--surface);
   border: 1px solid var(--stroke);
   border-radius: var(--radius-element);
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--muted);
 }
 .page-search:hover { background: var(--surface-raised); color: var(--text); }
@@ -26,25 +26,25 @@
 .page-finder::backdrop { background: var(--overlay); }
 .finder-input {
   display: flex;
-  gap: 12px;
+  gap: var(--space-3);
   align-items: center;
   padding: 12px 14px 12px 20px;
   color: var(--muted);
   border-bottom: 1px solid var(--rule);
 }
-.finder-input input { flex: 1; min-width: 0; border: 0; background: transparent; font-size: 16px; color: var(--text); outline: none; }
+.finder-input input { flex: 1; min-width: 0; border: 0; background: transparent; font-size: var(--fs-16); color: var(--text); outline: none; }
 .finder-input:focus-within > .icon { color: var(--accent); }
 .page-finder ul { margin: 0; padding: 8px; list-style: none; overflow-y: auto; max-height: min(50dvh, 400px); }
-.page-finder li { display: flex; gap: 12px; align-items: center; min-height: 42px; padding: 6px 12px; cursor: pointer; border-radius: var(--radius-inner); }
+.page-finder li { display: flex; gap: var(--space-3); align-items: center; min-height: 42px; padding: 6px 12px; cursor: pointer; border-radius: var(--radius-inner); }
 .page-finder li[data-highlighted] { background: var(--accent-dim); color: var(--accent-hover); }
 .page-finder li > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-finder small { margin-left: auto; flex: none; }
 .page-finder p { margin: 0; padding: 10px 16px 26px; text-align: center; color: var(--muted); }
-.page-finder p.finder-note { padding: 0 16px 12px; font-size: 12px; }
-@media (max-width: 940px) {
+.page-finder p.finder-note { padding: 0 16px 12px; font-size: var(--fs-12); }
+@media (width < 960px) {
   .page-search { width: 36px; padding: 0; border: 0; background: transparent; }
   .page-search :is(span, kbd) { display: none; }
 }
-@media (max-width: 719px) {
+@media (width < 720px) {
   .page-search { width: 44px; height: 44px; }
 }

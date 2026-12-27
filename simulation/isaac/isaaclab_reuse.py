@@ -20,7 +20,7 @@ def replay(folder, destination, job, plan, native_report):
     from isaaclab.sim.utils.stage import get_current_stage, open_stage
     from isaaclab.actuators import ImplicitActuatorCfg
     from isaaclab.assets import Articulation, ArticulationCfg
-    from dozo.training.vla_runs import file_digest, write
+    from dozo.core.records import file_hash, write_json as write
 
     usd = folder / "scene.usdc"
     if not open_stage(str(usd)):
@@ -130,8 +130,8 @@ def replay(folder, destination, job, plan, native_report):
             schema_version=1,
             scene_id=job["scene_id"],
             scene_run_id=job["id"],
-            native_stage_sha256=file_digest(usd),
-            trace_sha256=file_digest(folder / "trace.jsonl"),
+            native_stage_sha256=file_hash(usd),
+            trace_sha256=file_hash(folder / "trace.jsonl"),
             isaaclab_version=version("isaaclab"),
             engine="Isaac Lab SimulationContext / PhysX",
             device=sim.device,
@@ -156,7 +156,8 @@ def replay(folder, destination, job, plan, native_report):
 
 if __name__ == "__main__":
     from dozo.scenes import SceneStore
-    from dozo.scenes.runtime import run_folder, status, read, digest, file_digest
+    from dozo.core.records import digest_json as digest, file_hash
+    from dozo.scenes.runtime import run_folder, status, read
 
     folder = run_folder(ROOT, sys.argv[1])
     result = Path(sys.argv[2])
@@ -174,7 +175,7 @@ if __name__ == "__main__":
     plan = read(folder / "plan.json")
     if (
         digest(plan) != job["plan_digest"]
-        or file_digest(folder / "report.json") != job["report_sha256"]
+        or file_hash(folder / "report.json") != job["report_sha256"]
     ):
         raise ValueError("The run plan or its native report has changed")
     store = SceneStore(ROOT)

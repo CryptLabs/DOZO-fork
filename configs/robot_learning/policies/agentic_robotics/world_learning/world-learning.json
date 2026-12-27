@@ -1,5 +1,5 @@
 {
-  "schema":"dozo.world-learning.protocol.v1",
+  "schema":"dozo.world-learning.protocol.v2",
   "task":"roarm.grasp-yellow-cube-hold.v1",
   "engine":"mujoco",
   "seed":261132,

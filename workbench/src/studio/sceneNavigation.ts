@@ -1,4 +1,4 @@
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
 
 const sameSceneEditor = (next: URL, current: URL) =>
   next.hash === current.hash && next.searchParams.get("studio") === "scene" &&

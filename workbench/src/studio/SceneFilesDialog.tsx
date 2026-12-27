@@ -4,14 +4,13 @@
 // GET /api/scenes/files/{id} (one file with its version history); writes POST /api/scenes/files/{id}.
 // The server scopes files to the active workspace. SceneStudio opens it from the Open scene button.
 import { temporaryReadFailure } from "../catalogReads";
-import { SuggestionInput } from "../ui/SuggestionInput";
 import { Select } from "../ui/Select";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useToast, Banner, Dialog, Icon, Time } from "../ui";
 import { sceneApi, sceneRequest, type Catalog, type SceneFile } from "./sceneApi";
 import "./sceneFiles.css";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
-import { useWorkbenchPrompt } from "../ui/useWorkbenchPrompt";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
+import { useWorkbenchPrompt } from "../useWorkbenchPrompt";
 import { plural } from "../ui/plural";
 
 const base = sceneApi + "/files";
@@ -36,6 +35,7 @@ export function SceneFilesDialog({ catalog, close, openRevision, updated }: {
   openRevision: (id: string) => void;
   updated: (row: SceneFile) => void;
 }) {
+  const folderList = useId();
   const [files, setFiles] = useState<SceneFile[]>([]), [loading, setLoading] = useState(true);
   const [active, setActive] = useState<SceneFile | null>(null);
   const [query, search] = useState(""), [tab, setTab] = useState("files"), [folder, setFolder] = useState("");
@@ -125,7 +125,11 @@ export function SceneFilesDialog({ catalog, close, openRevision, updated }: {
       <form onSubmit={e => { e.preventDefault(); mutate("edit"); }}>
         <fieldset disabled={busy || !catalog.operator || active.trashed}>
           <label className="field">File name<input value={name} onChange={e => setName(e.target.value)} maxLength={catalog.limits.max_name_length} /></label>
-          <label className="field">Folder<SuggestionInput aria-label="Folder" value={group} onValueChange={setGroup} suggestions={folders} placeholder="Unfiled" maxLength={catalog.limits.max_name_length} /></label>
+          <label className="field">Folder
+            <input aria-label="Folder" list={folderList} value={group} onChange={event => setGroup(event.target.value)}
+              placeholder="Unfiled" maxLength={catalog.limits.max_name_length} />
+            <datalist id={folderList}>{folders.map(folder => <option key={folder} value={folder} />)}</datalist>
+          </label>
           <label className="sf-favorite"><input type="checkbox" checked={favorite} onChange={e => setFavorite(e.target.checked)} /> Favorite</label>
         </fieldset>
         {catalog.operator && <div className="sf-actions">

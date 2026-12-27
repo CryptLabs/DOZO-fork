@@ -1,4 +1,5 @@
 // Research assistant API. Server: web/ra_api.py and dozo/assistant/. Design: design/prototype/RAFlow.dc.html.
+import { writeJson } from "../write";
 import { readJson, unavailableRead } from "../access/api";
 import { site } from "../site";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -84,6 +85,7 @@ export type Part = { kind: string; title?: string | null; data: Record<string, u
 export type RAEvent =
   | { seq: number; at: number; type: "user"; text: string; context?: { label: string; items: string[] } | null }
   | { seq: number; at: number; type: "turn"; state: TurnState; error?: string; model?: ModelChoice }
+  // `stop` is "aborted" for the text a turn had written when it was stopped or failed. `usage` may then be missing.
   | { seq: number; at: number; type: "assistant"; text: string; thinking: string; model?: string; provider?: string;
       stop?: string; error?: string | null; usage?: { input: number; output: number; usd: number | null } }
   | { seq: number; at: number; type: "tool"; id: string; name: string; label: string; args: Record<string, unknown>; describe: string;
@@ -106,16 +108,14 @@ export function usageTotals(events: RAEvent[]) {
 export type Poll = {
   session: SessionSummary; events: RAEvent[]; cursor: number; state: TurnState | "idle";
   active_user_seq: number | null;
-  partial: { text: string; thinking: string } | null;
+  partial: { text: string; thinking: string; seq?: number; text_from?: number; thinking_from?: number } | null;
   revision: number | null;
 };
-export type PageContext = { label: string; items: string[]; url?: string; tables?: { caption: string; columns: string[]; rows: string[][] }[]; selection?: string };
+export type PageContext = { label: string; items: string[]; url?: string; tables?: { caption: string; columns: string[]; rows: string[][]; rows_total?: number }[]; selection?: string };
 
 async function call<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
-  const init: RequestInit = body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json", "X-Workcell-Action": "assistant" }, body: JSON.stringify(body),
-  };
-  return readJson<T>("/api/ra/" + path, { ...init, signal });
+  const route = "/api/ra/" + path;
+  return body === undefined ? readJson<T>(route, {signal}) : writeJson<T>(route, {action:"assistant", body, signal});
 }
 
 export const ra = {
@@ -129,9 +129,12 @@ export const ra = {
   planAccess: (engine: string, accounts: string[], revision: string) => call<Settings>("plan-access", { engine, accounts, revision }),
   sessions: () => call<{ sessions: SessionSummary[]; running: string[] }>("sessions"),
   create: (title: string, origin: "page" | "window", signal: AbortSignal) => call<SessionSummary>("sessions", { title, origin }, signal),
-  poll: async (id: string, after: number, wait: number, signal: AbortSignal, revision: number | null) => {
+  poll: async (id: string, after: number, wait: number, signal: AbortSignal, revision: number | null, previous?: Poll["partial"]) => {
+    // Python counts Unicode code points. JS string.length counts UTF-16 units.
+    const suffix = previous?.seq == null ? "" :
+      `&partial=${previous.seq}:${Array.from(previous.text).length}:${Array.from(previous.thinking).length}`;
     const since = revision == null ? "" : `&since=${revision}`;
-    const data = await readJson<Poll>(`/api/ra/sessions/${encodeURIComponent(id)}?after=${after}&wait=${wait}${since}`, {
+    const data = await readJson<Poll>(`/api/ra/sessions/${encodeURIComponent(id)}?after=${after}&wait=${wait}${since}${suffix}`, {
       signal,
     }, wait * 1000 + site.ui.request_timeout_ms);
     if (data.session?.id !== id || !Array.isArray(data.events) || !Number.isInteger(data.cursor) || data.cursor < after ||
@@ -186,10 +189,26 @@ export function useConversation(id: string | null) {
     let stopped = false;
     (async () => {
       let revision: number | null = null;
+      let previous: Poll["partial"] = null;
+      let turn: Poll["active_user_seq"] = null;
       while (!stopped) {
         try {
-          const data = await ra.poll(id, cursor.current, revision === null ? 0 : 15, abort.signal, revision);
+          const data = await ra.poll(id, cursor.current, revision === null ? 0 : 15, abort.signal, revision, previous);
           if (stopped) return;
+          const part = data.partial;
+          if (part && (part.text_from || part.thinking_from)) {
+            if (!previous || data.active_user_seq !== turn || previous.seq !== part.seq ||
+                Array.from(previous.text).length !== part.text_from ||
+                Array.from(previous.thinking).length !== part.thinking_from) {
+              previous = null;
+              revision = null;
+              continue;
+            }
+            part.text = previous.text + part.text;
+            part.thinking = previous.thinking + part.thinking;
+          }
+          previous = part;
+          turn = data.active_user_seq;
           revision = data.revision;
           if (data.events.length) setEvents(prev => [...prev, ...data.events]);
           cursor.current = data.cursor;

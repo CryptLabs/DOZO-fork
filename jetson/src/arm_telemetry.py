@@ -4,6 +4,7 @@ import json
 import math
 import os
 import sys
+import termios
 import threading
 import time
 from pathlib import Path
@@ -111,7 +112,7 @@ def serial_worker(name, port):
                         ARMS[name]["silent_reopens"] += 1
                         ARMS[name]["error"] = "Reopening USB port after missing six-joint feedback"
                     break
-        except (OSError, serial.SerialException) as error:
+        except (OSError, serial.SerialException, termios.error) as error:
             with LOCK:
                 ARMS[name]["error"] = str(error)
         finally:

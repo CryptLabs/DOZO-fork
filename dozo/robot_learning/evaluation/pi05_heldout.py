@@ -136,7 +136,7 @@ def evaluate(cfg, parent, output, cache):
             row = table.slice(frame, 1).to_pylist()[0]
             if row["episode_index"] != cfg["episode"]["id"] or row["frame_index"] != frame:
                 raise ValueError("Observation does not match its registered episode and frame.")
-            def rgb(key):
+            def rgb(key, row=row):
                 with Image.open(io.BytesIO(row[key]["bytes"])) as im:
                     return np.asarray(im.convert("RGB"))
             obs = {"observation/image": rgb("image"), "observation/wrist_image": rgb("wrist_image"),

@@ -2,6 +2,7 @@
 // experiment, paged client side, with links back into the Scene editor to replay or watch each run.
 // Reads GET /api/scenes/runs (the server lists only the workspace's runs) and GET /api/scenes for scene
 // names. RunHistoryPage renders it for Run history with `scope=scene` in the address.
+import { editorCan } from "../ui/copy";
 import { Select } from "../ui/Select";
 import { useState } from "react";
 import { useAuth } from "../auth";
@@ -120,7 +121,7 @@ export function SceneRecordings() {
           <EmptyState icon="video" title="No scene recordings yet"
             action={editor && <a className="btn sm" href={demonstrationHref()}>Set up a demonstration</a>}>
             {editor ? "Save a scene with a robot, choose Demonstrations under Scene simulation, then select Run simulation."
-              : "A workspace editor can run a saved scene. Its recording will appear here."}
+              : editorCan("run a saved scene") + " Its recording will appear here."}
           </EmptyState>
         ) : data && !rows.length ? (
           <EmptyState icon="search" title="No matching scene recordings."
@@ -147,16 +148,16 @@ export function SceneRecordings() {
                 {rows.slice(current * size, (current + 1) * size).map((r) => (
                   <tr key={r.id}>
                     <th scope="row">
-                      <a href={studioHref(r.scene_id, r.id)} target="_top">
+                      {r.state === "unreadable" ? "Scene unknown" : <a href={studioHref(r.scene_id, r.id)} target="_top">
                         {titles.get(r.scene_id) || r.scene_id.slice(0, 18)}
-                      </a>
+                      </a>}
                       <small className="label" style={{ display: "block" }}>
                         {r.id.slice(-12)}
                       </small>
                     </th>
-                    <td>{r.engine === "isaac" ? "Isaac Sim" : "MuJoCo"}</td>
+                    <td>{r.engine === "isaac" ? "Isaac Sim" : r.engine === "mujoco" ? "MuJoCo" : "—"}</td>
                     <td>
-                      {experimentNames[r.mode]}
+                      {experimentNames[r.mode] ?? "—"}
                       {r.checkpoint_id && <small className="label" style={{display: "block"}}>
                         <a href={recordHref("training", {job: r.checkpoint_id})} target="_top">Checkpoint {r.checkpoint_id.slice(-6)}</a>
                       </small>}
@@ -169,7 +170,7 @@ export function SceneRecordings() {
                       <Time at={r.created_at} />
                     </td>
                     <td>
-                      <a
+                      {r.state === "unreadable" ? r.error : <a
                         className="btn sm"
                         href={studioHref(r.scene_id, r.id)}
                         target="_top"
@@ -179,7 +180,7 @@ export function SceneRecordings() {
                           : liveRun(r)
                             ? "Watch live"
                             : "Open run"}
-                      </a>
+                      </a>}
                     </td>
                   </tr>
                 ))}

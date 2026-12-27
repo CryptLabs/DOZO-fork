@@ -49,6 +49,60 @@ class AssistantReadTest(unittest.TestCase):
             self.assertEqual([r["run"] for r in data["lab"]], ["visible"])
             self.assertTrue(json.loads(tools.arena_models(caller)["text"]))
 
+    def results(self, lab=(), checkpoints=(), **filters):
+        """Call arena_results on the shipped published rows and the given lab rows."""
+        snapshot = ArenaSnapshot(self.root)
+        snapshot.lab = {"lab_suites": [], "lab_attempts": [], "checkpoints": list(checkpoints), "lab": list(lab)}
+        caller = tools.Caller(self.root, "a", "lab", False, arena_view=snapshot.view)
+        result = tools.arena_results(caller, **filters)
+        return result, json.loads(result["text"])
+
+    def test_cut_arena_results_name_what_is_missing_and_how_to_read_it(self):
+        result, data = self.results(benchmark="robodojo-sim")
+        total = data["published_total"]
+        self.assertGreater(total, 60)
+        self.assertEqual(len(data["published"]), 60)
+        shown = {row["suite"] for row in data["published"]}
+        hidden = data["not_shown"]["published"]["robodojo-sim"]
+        self.assertEqual(sum(hidden.values()), total - 60)
+        missing = next(suite for suite in hidden if suite not in shown)
+        self.assertIn("suite", data["note"])
+        self.assertIn(f"60 of {total} published values", result["summary"])
+        self.assertIn(f"robodojo-sim {missing}", result["summary"])
+        self.assertIn(f"60 of {total}", result["parts"][0]["title"])
+        result, data = self.results(benchmark="robodojo-sim", suite=missing.upper())
+        self.assertEqual({row["suite"] for row in data["published"]}, {missing})
+        self.assertEqual(data["published_total"], hidden[missing])
+        self.assertNotIn("not_shown", data)
+        self.assertEqual(result["summary"], f"{hidden[missing]} published values")
+        with self.assertRaisesRegex(tools.ToolError, "Unknown suite. Known: .*" + missing):
+            self.results(benchmark="robodojo-sim", suite="no-such-suite")
+        limit = tools.TOOLS["arena_results"].parameters["properties"]["limit"]
+        self.assertEqual(limit["default"], 60)
+
+    def test_largest_arena_answer_is_whole_json_that_counts_the_rest(self):
+        result, data = self.results(limit=200)
+        self.assertLessEqual(len(result["text"]), tools.LIMIT)
+        hidden = sum(sum(suites.values()) for suites in data["not_shown"]["published"].values())
+        self.assertEqual(len(data["published"]) + hidden, data["published_total"])
+        self.assertLess(len(data["published"]), 200)
+        self.assertNotIn("limit", data["note"], "a larger limit does not help a full answer")
+        self.assertIn("robodojo-sim", data["benchmarks"])
+        self.assertEqual(len(result["parts"][0]["data"]["rows"]), len(data["published"]))
+
+    def test_lab_rows_follow_the_model_filter_and_report_their_cut(self):
+        lab = [{"run_id": f"run-{i}", "checkpoint": "tuned" if i % 2 else "other", "suite": "bench-a" if i < 100 else "bench-b",
+                "value": i, "episodes": 10, "comparable": True, "at": i} for i in range(130)]
+        checkpoints = [{"id": "tuned", "label": "Cube policy", "base_model": "openvla"}, {"id": "other", "label": "Other", "base_model": None}]
+        result, data = self.results(lab, checkpoints, model="openvla")
+        self.assertEqual({row["checkpoint"] for row in data["lab"]}, {"tuned"})
+        self.assertEqual((len(data["lab"]), data["lab_total"]), (60, 65))
+        self.assertEqual(data["not_shown"]["lab"], {"bench-b": 5})
+        self.assertIn("60 of 65 lab values", result["summary"])
+        self.assertEqual(self.results(lab, checkpoints, model="cube")[1]["lab_total"], 65)
+        self.assertEqual(self.results(lab, checkpoints, model="no-such-model")[1]["lab"], [])
+        self.assertEqual(self.results(lab, checkpoints, model="tuned", suite="bench-b")[1]["lab_total"], 15)
+
     def test_listed_runs_skip_device_inventory_and_private_parents(self):
         ids = ["vla-" + ch * 32 for ch in "abc"]
         for i, rid in enumerate(ids):
@@ -62,6 +116,25 @@ class AssistantReadTest(unittest.TestCase):
             result = json.loads(tools.runs_list(caller)["text"])
         self.assertEqual([r["id"] for r in result], ids[:1])
         self.assertFalse(result[0]["has_checkpoint"])
+
+    def test_a_cut_run_list_and_history_say_how_much_is_left_out(self):
+        for i in range(25):
+            rid = f"vla-{i:032x}"
+            folder = self.root / "var/dozo/vla/runs" / rid
+            folder.mkdir(parents=True)
+            (folder / "job.json").write_text(json.dumps(dict(id=rid, kind="finetune", state="done", created_at=i, has_checkpoint=False)))
+        caller = tools.Caller(self.root, "a", "lab", False)
+        answer = tools.runs_list(caller)
+        listed = json.loads(answer["text"])
+        self.assertEqual((listed["total"], len(listed["runs"])), (25, 20))
+        self.assertEqual(listed["runs"][0]["id"], f"vla-{24:032x}")
+        self.assertIn("20 newest of 25", listed["note"])
+        self.assertEqual(answer["summary"], "20 newest of 25 runs")
+        whole = tools.runs_list(caller, limit=100)
+        self.assertEqual((len(json.loads(whole["text"])), whole["summary"]), (25, "25 runs"))
+        with patch("dozo.training.vla_runs.detail", return_value={"id": rid, "state": "done", "history": [{"step": i} for i in range(50)]}):
+            detail = json.loads(tools.run_detail(caller, rid)["text"])
+        self.assertEqual((detail["history_rows"], len(detail["history_tail"]), detail["history_tail"][-1]), (50, 20, {"step": 49}))
 
     def test_transcript_flush_does_not_block_another_folder(self):
         args = self.root, "alice", "lab"

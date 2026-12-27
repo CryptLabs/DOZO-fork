@@ -3,7 +3,7 @@
 import json
 import re
 
-from .assets import digest
+from dozo.core.records import digest_json as digest
 
 
 def geometry(store, scene, object_id):

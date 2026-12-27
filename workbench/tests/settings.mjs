@@ -21,7 +21,7 @@ try {
   const openShared = async p => {await show(p);await button(p,"Site defaults").click();};
   const saved = async p => {
     const response=p.waitForResponse(r=>r.request().method()==="PUT"&&r.url().endsWith("/api/research/config"));
-    await button(p,"Save changes").click();return (await response).status();
+    await button(p,"Save all changes").click();return (await response).status();
   };
   const initial = await get();
   const workspace=hosts.research+"/workbench/?studio=scene#simulation";
@@ -51,11 +51,89 @@ try {
   await dialog(page).getByLabel("Studio idle timeout (s)").fill("2");
   await dialog(page).getByRole("button",{name:"Save node policy"}).click();
   await dialog(page).getByText("Node policy saved.",{exact:true}).waitFor();
+  // The node policy is part of the dialog's draft: the footer counts it, another tab keeps it and Escape asks.
+  const idle = dialog(page).getByLabel("Studio idle timeout (s)");
+  await idle.fill("777");
+  await dialog(page).getByText("Unsaved changes in Gateway & nodes",{exact:true}).waitFor();
+  assert.equal((await idle.boundingBox()).height, 32);
+  await button(page,"Site defaults").click();
+  await button(page,"Gateway & nodes").click();
+  assert.equal(await idle.inputValue(),"777");
+  await page.keyboard.press("Escape");
+  await page.getByRole("alertdialog").getByRole("button",{name:"Keep editing"}).click();
+  // Site defaults saved elsewhere refuse the policy's write. The dialog offers its reload and the draft survives it.
+  const putDefaults = async epochs => {
+    const now = await get();
+    const response = await context.request.put(hosts.research+"/api/research/config", {
+      headers:{Origin:hosts.research, "X-Workcell-Action":"settings", "X-Dozo-Config":now.revision}, data:{training:{default_epochs:epochs}}});
+    assert.equal(response.status(),200,await response.text());
+  };
+  await putDefaults(initial.training.default_epochs+1);
+  await button(page,"Save node policy").click();
+  await dialog(page).getByText(/Research settings changed/).waitFor();
+  await button(page,"Reload shared defaults").click();
+  await button(page,"Reload shared defaults").waitFor({state:"detached"});
+  assert.equal(await idle.inputValue(),"777");
+  await button(page,"Save all changes").click();
+  await dialog(page).getByText("All changes saved",{exact:true}).waitFor();
+  const nodePolicy = async () => (await context.request.get(hosts.research+"/api/research/node-reclamation")).json();
+  assert.equal((await nodePolicy()).values.studio_idle_s,777);
+  // Another administrator's policy is a conflict of the policy alone, which discarding the node edits resolves.
+  await idle.fill("778");
+  const {revision:policyRevision, values:policyValues} = await nodePolicy();
+  const other = await context.request.put(hosts.research+"/api/research/node-reclamation", {
+    headers:{Origin:hosts.research, "X-Workcell-Action":"settings", "X-Dozo-Config":(await get()).revision},
+    data:{expected:policyRevision, values:{...policyValues, studio_idle_s:90}}});
+  assert.equal(other.status(),200,await other.text());
+  await button(page,"Save node policy").click();
+  await dialog(page).getByText(/The node policy changed while you were editing/).waitFor();
+  assert.equal(await idle.inputValue(),"778");
+  assert.equal(await button(page,"Reload shared defaults").count(),0);
+  await button(page,"Discard node edits").click();
+  const stored = () => page.waitForFunction(()=>[...document.querySelectorAll("dialog[open] input[type=number]")].some(n=>n.value==="90"));
+  await stored();
+  assert.equal(await button(page,"Gateway & nodes").getAttribute("aria-describedby"), null);
+  // A write without an answer ends at its deadline. The draft stays and the dialog can be used again.
+  const policyRoute = url => url.pathname === "/api/research/node-reclamation";
+  await page.route(policyRoute, route => route.request().method() === "PUT" ? undefined : route.continue());
+  const deadline = await page.evaluate(() => { const {ui} = window.dozoSite, previous = ui.action_timeout_ms; ui.action_timeout_ms = 300; return previous; });
+  await idle.fill("781");
+  await button(page,"Save node policy").click();
+  await dialog(page).getByText("The server did not answer. Check whether the change was saved before trying again.").waitFor();
+  assert.equal(await idle.inputValue(),"781");
+  assert.ok(await button(page,"Close").last().isEnabled());
+  await page.evaluate(ms => { window.dozoSite.ui.action_timeout_ms = ms; }, deadline);
+  await page.unroute(policyRoute);
+  // Close asks before it drops a typed value.
+  await putDefaults(initial.training.default_epochs);
+  await idle.fill("779");
+  await button(page,"Close").last().click();
+  await page.getByRole("alertdialog").getByRole("button",{name:"Discard changes"}).click();
+  await dialog(page).waitFor({state:"hidden"});
+  await show(page);
+  await button(page,"Gateway & nodes").click();
+  await stored();
   await button(page,"Research defaults").click();
   const defaultsUrl = hosts.research+"/api/research/workspace-defaults";
   const workspaceEpochs = dialog(page).getByLabel("Workspace Epochs");
   await workspaceEpochs.fill("3");
-  await dialog(page).getByText("Unsaved changes",{exact:true}).waitFor();
+  await dialog(page).getByText("Unsaved changes in Research defaults",{exact:true}).waitFor();
+  assert.equal((await workspaceEpochs.boundingBox()).height, 32);
+  await button(page,"Gateway & nodes").click();
+  await idle.fill("780");
+  await dialog(page).getByText("Unsaved changes in 2 sections",{exact:true}).waitFor();
+  for (const name of ["Gateway & nodes", "Research defaults"]) {
+    const section = button(page,name);
+    const marker = section.locator('[aria-label="Unsaved changes"]');
+    await marker.waitFor();
+    assert.ok(await marker.getAttribute("id"));
+    assert.equal(await section.getAttribute("aria-describedby"), await marker.getAttribute("id"));
+  }
+  await page.keyboard.press("Escape");
+  await page.getByRole("alertdialog").getByText(/Unsaved changes in 2 sections/).waitFor();
+  await page.getByRole("alertdialog").getByRole("button",{name:"Keep editing"}).click();
+  await button(page,"Discard node edits").click();
+  await button(page,"Research defaults").click();
   const resize = button(page, "Resize window");
   const normal = await dialog(page).boundingBox();
   const grip = await resize.boundingBox();
@@ -80,7 +158,7 @@ try {
   assert.equal((await dialog(page).boundingBox()).width, normal.width);
   assert.equal(await workspaceEpochs.inputValue(), "3", "A resize does not replace a draft");
   await button(page,"Components").click();
-  assert.equal(await button(page,"Save changes").isEnabled(),true);
+  assert.equal(await button(page,"Save all changes").isEnabled(),true);
   await page.evaluate(()=>history.back());
   await page.getByRole("alertdialog").getByRole("button",{name:"Keep editing"}).click();
   await button(page,"Research defaults").click();
@@ -97,7 +175,7 @@ try {
   try {
     await Promise.all([
       page.waitForRequest(r => r.url() === defaultsUrl && r.method() === "PUT", { timeout: 10000 }),
-      button(page,"Save changes").click(),
+      button(page,"Save all changes").click(),
     ]);
     assert.ok(await button(page,"Close").last().isDisabled());
     assert.ok(await workspaceEpochs.isDisabled());
@@ -123,7 +201,7 @@ try {
   assert.equal((await stale).status(),409);
   await dialog(page).getByText(/Defaults changed while you were editing/).waitFor();
   assert.equal(await workspaceEpochs.inputValue(),"5");
-  assert.ok(await button(page,"Save changes").isDisabled());
+  assert.ok(await button(page,"Save all changes").isDisabled());
   await button(page,"Discard workspace edits").click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="Workspace Epochs"]')?.value==="4");
   // Clearing the field resumes inheritance for the site settings checks below.
@@ -140,7 +218,7 @@ try {
   // A disabled component names the deploy command that adds it to what is installed.
   await dialog(page).getByLabel("Command that enables RSI").getByText("--research-components usd,rsi").waitFor();
   // Components is read-only, so it offers no Save while nothing else is edited.
-  assert.equal(await dialog(page).getByRole("button",{name:"Save changes"}).count(),0);
+  assert.equal(await dialog(page).getByRole("button",{name:"Save all changes"}).count(),0);
   await button(page,"Preferences").click();
   assert.equal(await dialog(page).getByRole("button", { name: /^(Paper|Ink|Match system|Comfortable|Compact)$/ }).count(), 0);
   const appearance = () => page.evaluate(() => {
@@ -180,7 +258,7 @@ try {
   await page.getByRole("alertdialog").getByRole("button",{name:"Keep editing"}).click();
   await page.evaluate(()=>history.back());
   await page.getByRole("alertdialog").getByRole("button",{name:"Keep editing"}).click();
-  await button(page,"Save changes").click();
+  await button(page,"Save all changes").click();
   await page.waitForFunction(()=>JSON.parse(localStorage.getItem("dozo.preferences")).clock==="local");
   assert.equal(await page.evaluate(() => "theme" in JSON.parse(localStorage.getItem("dozo.preferences"))), false);
   await button(page,"Close").last().click();
@@ -221,11 +299,11 @@ try {
   await button(page,"UTC").click();
   // Browser notices apply at once on the Notifications page, which makes this tab's staged clock stale.
   const notices=await context.newPage();
-  await notices.goto(hosts.research+"/workbench/#notifications");
+  await notices.goto(hosts.research+"/workbench/?view=preferences#notifications");
   await notices.getByRole("region",{name:"This browser"}).getByRole("switch",{name:"Checkpoint saved"}).click();
   await notices.close();
   await dialog(page).getByText("Saved preferences changed in another tab.",{exact:false}).waitFor();
-  assert.equal(await button(page,"Save changes").isEnabled(),false);
+  assert.equal(await button(page,"Save all changes").isEnabled(),false);
   await button(page,"Use current preferences").click();
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem("dozo.preferences")).notices.checkpoints),true);
   assert.equal(await button(page,"Local").getAttribute("aria-pressed"),"true");
@@ -245,7 +323,7 @@ try {
   await button(localPeer, "UTC").click();
   await dialog(localPeer).getByRole("link", { name: "Notification preferences" }).click();
   await decideDraft(localPeer, "Discard unsaved settings?", "Discard changes");
-  await localPeer.waitForURL("**/#notifications");
+  await localPeer.waitForURL("**/?view=preferences#notifications");
   await dialog(localPeer).waitFor({ state: "hidden" });
   assert.equal(await localPeer.evaluate(() => performance.timeOrigin), sameDocument);
   await localPeer.goBack();

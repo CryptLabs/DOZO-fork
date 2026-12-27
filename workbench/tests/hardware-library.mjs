@@ -6,6 +6,7 @@
 // and DOZO_HARDWARE_ARCHIVE naming a zip of the shipped RoArm-M3 description; the fixture serves a pinned, offline
 // Menagerie in place of GitHub. The suite signs in as the fixture administrator and stubs single reads of the
 // Menagerie catalog (one failure, one without categories), holds one package upload, and fails one package read.
+import { previewKeys } from "./keyboard.mjs";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { verifyHardwarePackageAppearance } from "./hardware-package-appearance.mjs";
@@ -21,32 +22,34 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
+  // Start before the first live workcell reading so the empty library has no online devices either.
+  const telemetry = hosts.research + "/api/telemetry?seconds=4";
+  await page.route(telemetry, route => route.fulfill({json:{now:Date.now() / 1000, stale_s:2, interval_s:1, samples:[], devices:{}}}));
   // A lab with a workcell opens Hardware on its status. The library keeps its own tab.
   await page.goto(hosts.research + "/workbench/#hardware");
   await page.getByRole("heading", {name:"Hardware", exact:true}).waitFor();
-  await page.getByRole("tab", {name:"Status", selected:true}).waitFor();
+  await page.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:"Status"}).and(page.locator('[aria-current="page"]')).waitFor();
   await page.getByRole("heading", {name:"Machines", exact:true}).waitFor();
-  await page.getByRole("tab", {name:/^Library/}).click();
-  await page.locator(".hw-page > .stat-grid").waitFor();
-  // The Library's four metrics fill one row on a desktop and two equal rows at tablet width.
-  const columns = () => page.locator(".hw-page > .stat-grid").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length);
-  assert.equal(await columns(), 4);
-  await page.setViewportSize({width:820, height:1024});
-  assert.equal(await columns(), 2, "Tablet width keeps four metrics in two equal rows");
+  await page.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:/^Library/}).click();
+  await page.getByText("No hardware yet", {exact:true}).waitFor();
+  assert.equal(await page.locator(".hw-page > .stat-grid").count(), 0);
+  assert.equal(await page.getByRole("button", {name:"Add to library"}).count(), 1);
+  assert.doesNotMatch(await page.getByRole("navigation", {name:"Hardware", exact:true}).innerText(), /—/);
+  await page.unroute(telemetry);
   // Page search opens each Hardware tab from the operator's words for it.
   const finder = page.getByRole("dialog", {name:"Search pages"});
   for (const [query, tab, option = tab] of [["my devices", "Devices"], ["hardware sources", "Sources"], ["device status", "Status", "Hardware status"], ["library", "Library"]]) {
     await page.getByRole("button", {name:"Search pages"}).click();
     await finder.getByRole("combobox").fill(query);
     await finder.getByRole("option", {name:new RegExp(option + ".*Hardware")}).click();
-    await page.getByRole("tab", {name:new RegExp("^" + tab), selected:true}).waitFor();
+    await page.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:new RegExp("^" + tab)}).and(page.locator('[aria-current="page"]')).waitFor();
   }
   await page.setViewportSize({width:1440, height:900});
 
   // A new model starts from a public library: link the pinned Menagerie, search it and take a model, prefilled.
   await page.getByRole("button", {name:"Add to library"}).first().click();
   let dialog = page.getByRole("dialog", {name:"Add to the library"});
-  await dialog.getByRole("tab", {name:"From a public library", selected:true}).waitFor();
+  await dialog.getByRole("button", {name:"From a public library", pressed:true}).waitFor();
   // A failed catalog read offers Retry. A model without a category cannot be added until one is chosen.
   await page.route("**/api/hardware/library/sources/*/catalog",
     route => route.fulfill({status:503, json:{error:"Catalog unavailable."}}), {times:1});
@@ -75,10 +78,18 @@ try {
   await dialog.waitFor({state:"detached"});
   await page.locator(".hw-card", {hasText:"UR5e"}).locator("img").waitFor();
 
+  await page.locator(".hw-page > .stat-grid").waitFor();
+  // The Library's four metrics fill one row on a desktop and two equal rows at tablet width.
+  const columns = () => page.locator(".hw-page > .stat-grid").evaluate(el => getComputedStyle(el).gridTemplateColumns.split(" ").length);
+  assert.equal(await columns(), 4);
+  await page.setViewportSize({width:820, height:1024});
+  assert.equal(await columns(), 2, "Tablet width keeps four metrics in two equal rows");
+  await page.setViewportSize({width:1440, height:900});
+
   // A lab model comes from an uploaded archive. Optional details stay folded until needed.
   await page.getByRole("button", {name:"Add to library"}).first().click();
   dialog = page.getByRole("dialog", {name:"Add to the library"});
-  await dialog.getByRole("tab", {name:"Upload files"}).click();
+  await dialog.getByRole("button", {name:"Upload files"}).click();
   // While the archive is checked the public library tab is disabled. The checks then describe the archive,
   // and the name fills the model ID.
   const upload = Promise.withResolvers();
@@ -86,16 +97,20 @@ try {
   await dialog.locator('input[type="file"]').setInputFiles(archive);
   try {
     await dialog.getByRole("button", {name:"Checking…"}).waitFor();
-    assert.ok(await dialog.getByRole("tab", {name:"From a public library"}).isDisabled());
+    assert.ok(await dialog.getByRole("button", {name:"From a public library"}).isDisabled());
   } finally { upload.resolve(); }
   await dialog.getByText("Meshes resolve").waitFor();
-  await dialog.getByRole("tab", {name:"Upload files"}).click();
+  await dialog.getByRole("button", {name:"Upload files"}).click();
   assert.match(await dialog.getByText(/URDF · roarm\.urdf · 8 files/).textContent(), /8 files/);
   assert.equal(await dialog.getByLabel("Name").inputValue(), "roarm_m3");
   await dialog.getByLabel("Name").fill("RoArm-M3");
   assert.equal(await dialog.getByLabel("Model ID").inputValue(), "roarm-m3");
   assert.equal(await dialog.getByLabel("Maker").isVisible(), false);
-  await dialog.getByText("Optional details").click();
+  const disclosure = dialog.getByText("Optional details");
+  await disclosure.press("Enter");
+  await page.keyboard.press("Tab");
+  assert.ok(await dialog.getByLabel("Maker").evaluate(el => document.activeElement === el),
+    "Tab from the disclosure reaches its first field");
   await dialog.getByLabel("Maker").fill("Waveshare");
   await dialog.getByRole("combobox", {name:"Type", exact:true}).click();
   await page.getByRole("option", {name:"Arm", exact:true}).click();
@@ -127,6 +142,7 @@ try {
   const canvas = page.getByRole("img", {name:/3D model of roarm_m3/});
   await canvas.waitFor();
   await page.waitForFunction(() => !document.querySelector(".hwv-status"), null, {timeout:20000});
+  await previewKeys(canvas);
   // The viewer fits a phone. A joint slider moves by keyboard without adding a canvas, and the summary shows the total mass.
   const slider = page.getByRole("slider").first();
   await page.setViewportSize({width:320, height:720});
@@ -138,14 +154,44 @@ try {
   assert.equal(await page.getByRole("img", {name:/3D model/}).count(), 1);
   assert.ok(await page.getByText("Total mass 0.449 kg.").isVisible());
 
+  // Another administrator saves after this editor opens. Keep the draft, review and save against that revision.
+  await page.getByRole("button", {name:"Edit", exact:true}).click();
+  dialog = page.getByRole("dialog", {name:"Edit RoArm-M3"});
+  await dialog.getByLabel("Name").fill("RoArm-M3 revision");
+  await dialog.getByRole("combobox", {name:"Type", exact:true}).click();
+  await page.getByRole("option", {name:"Collaborative arm", exact:true}).click();
+  await dialog.getByRole("button", {name:"Remove files"}).waitFor();
+  const peer = await browser.newContext();
+  await signInFixture(peer, hosts.research);
+  const libraryUrl = hosts.research + "/api/hardware/library";
+  const item = (await (await peer.request.get(libraryUrl)).json()).entries.find(row => row.id === "roarm-m3");
+  const alternate = await peer.request.post(libraryUrl, {headers:{Origin:hosts.research, "X-Workcell-Action":"hardware-library"},
+    data:{action:"save_entry", id:item.id, revision:item.revision, name:item.name,
+      manufacturer:item.manufacturer, category:"Camera", kind:"Depth camera", package:null, description:"Peer description"}});
+  assert.equal(alternate.status(), 200, await alternate.text());
+  await peer.close();
+  await dialog.getByRole("button", {name:"Save", exact:true}).click();
+  await dialog.getByText(/Your edits are kept/).waitFor();
+  assert.equal(await dialog.getByLabel("Name").inputValue(), "RoArm-M3 revision");
+  assert.equal(await dialog.getByRole("combobox", {name:"Category"}).getAttribute("value"), item.category);
+  assert.equal(await dialog.getByRole("combobox", {name:"Type", exact:true}).getAttribute("value"), "Collaborative arm");
+  assert.equal(await dialog.getByRole("button", {name:"Remove files"}).count(), 0);
+  await dialog.getByRole("button", {name:"Upload .zip"}).waitFor();
+  await dialog.locator('input[type="file"]').setInputFiles(archive);
+  await dialog.getByText("Meshes resolve").waitFor();
+  await dialog.getByRole("button", {name:"Save", exact:true}).click();
+  await dialog.waitFor({state:"detached"});
+  await page.getByRole("heading", {name:"RoArm-M3 revision"}).waitFor();
+  await page.getByText("Peer description", {exact:true}).waitFor();
+
   // Back to the library, then Devices links to the Monitor switches on Status, and Sources lists lab uploads.
   await page.getByRole("link", {name:"Back to the library"}).click();
-  await page.getByRole("tab", {name:/^Library/, selected:true}).waitFor();
-  await page.getByRole("tab", {name:/^Devices/}).click();
+  await page.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:/^Library/}).and(page.locator('[aria-current="page"]')).waitFor();
+  await page.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:/^Devices/}).click();
   await page.getByRole("button", {name:"Register device", exact:true}).waitFor();
   await page.getByRole("link", {name:"Open status", exact:true}).click();
   assert.ok(await page.getByRole("switch", {name:"Monitor Depth camera", exact:true}).isVisible());
-  await page.getByRole("tab", {name:/Sources/}).click();
+  await page.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:/Sources/}).click();
   await page.getByText("Lab uploads").waitFor();
   // Linked from the dialog above, so the Menagerie is listed as a pinned source once the tab's own read answers.
   await page.getByRole("button", {name:/MuJoCo Menagerie GitHub/}).waitFor();

@@ -5,7 +5,7 @@ Exact registry measurements carry versioned publisher evidence. New measurements
 source revisions wait for operator review. Decisions, pulls and versions are kept in var/dozo/arena/state.json on the Simulation
 Computer. Lab results are read from completed benchmark runs in var/dozo/vla/runs.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 from http.client import HTTPException
@@ -205,9 +205,10 @@ def overview(root, operator=False, *, include=None):
     return dict(data, operator=operator, **lab.overview(root, data["models"], include))
 
 
-def start_pull(root, by, fetch=fetch_bytes, background=True, sources=None):
+def start_pull(root, by, fetch=fetch_bytes, background=True, sources=None, *, ownership=nullcontext()):
     """Read every registered source, or only the listed source ids. A partial pull keeps the
-    last readings of the sources it skips, so the board still shows all of them."""
+    last readings of the sources it skips, so the board still shows all of them. ``ownership`` rechecks
+    the caller's access and is held while the pull is recorded."""
     reg = registry()
     known = [s["id"] for s in reg["sources"]]
     if sources is not None and (not isinstance(sources, list) or not sources
@@ -226,7 +227,8 @@ def start_pull(root, by, fetch=fetch_bytes, background=True, sources=None):
             pull["only"] = [i for i in known if i in sources]
         try:
             state["pull"] = pull
-            save_state(root, state)
+            with ownership:
+                save_state(root, state)
         except BaseException:
             lease.close()
             raise
@@ -240,8 +242,8 @@ def start_pull(root, by, fetch=fetch_bytes, background=True, sources=None):
     return pull
 
 
-def stop_pull(root, *, expected_id=None):
-    with _locked(root):
+def stop_pull(root, *, expected_id=None, ownership=nullcontext()):
+    with _locked(root), ownership:
         state = load_state(root)
         if expected_id is not None and (state["pull"] or {}).get("id") != expected_id:
             raise RuntimeError("The selected source refresh has changed. Reload before stopping it.")
@@ -402,11 +404,13 @@ def _run_pull(root, reg, pull_id, fetch, only=None):
             save_state(root, state)
 
 
-def review(root, decisions, by, *, operator=False, include=None):
-    """Apply operator decisions: confirm seed values of a source, accept or keep pending changes."""
+def review(root, decisions, by, *, operator=False, include=None, ownership=nullcontext()):
+    """Apply operator decisions: confirm seed values of a source, accept or keep pending changes.
+
+    ``ownership`` rechecks the reviewer's access and is held until the decisions are stored."""
     if not isinstance(decisions, list) or not decisions:
         raise ValueError("Send at least one decision.")
-    with _locked(root):
+    with _locked(root), ownership:
         state = load_state(root)
         reg = robodojo.catalog(registry(), state)
         now = time.time()

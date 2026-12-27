@@ -221,6 +221,7 @@ try {
   // cannot start.
   await page.goto(origin + "/workbench/?view=runs#training");
   await page.getByRole("group", {name:"Compute status"}).getByText(/CUDA GPU available.*manifest missing/).waitFor();
+  await page.getByRole("button", {name:"More", exact:true}).click();
   await page.getByRole("button", {name:"Recipes", exact:true}).click();
   const catalog = page.getByRole("dialog", {name:"Recipe catalog"});
   await catalog.getByText(missingLibero.message, {exact:true}).waitFor();
@@ -528,6 +529,13 @@ try {
   runs[comparison].report.dataset_sha256 = runs[parent].report.dataset_sha256;
   await page.reload();
   await mae.getByTitle("Better than the first checkpoint").waitFor();
+  const tableButton = page.getByRole("button", {name:"Show data table"}).first();
+  await tableButton.press("Enter");
+  const chartData = page.getByRole("dialog", {name:"Chart data"});
+  await chartData.getByRole("columnheader", {name:"Task", exact:true}).waitFor();
+  assert.ok(await chartData.locator("tbody tr").count());
+  await page.keyboard.press("Escape");
+  await chartData.waitFor({state:"hidden"});
   runs[comparison].report.evaluation.adapted.valid_samples = 2;
   await page.reload();
   await raw.getByText("0.125", {exact:true}).waitFor();
@@ -619,6 +627,14 @@ try {
   await page.goto(nativeCompare);
   await nativeSummary.getByText("0", {exact:true}).waitFor();
   assert.equal(await nativeSummary.locator(".delta, .best").count(), 0);
+  // The paired change is written with the digits of the score beside it, and equal scores show no arrow.
+  for (const [base, change] of [[0.5204, "▼4.000e-4"], [0.52, "No change"]]) {
+    Object.assign(runs[active], {updated_at:runs[active].updated_at + 1, benchmark:{...header, ...nativeTask, status:"completed",
+      tasks:[nativeTask], metrics:{translation_rmse:0.52}, base_metrics:{translation_rmse:base}}});
+    await page.goto(nativeUrl);
+    await page.reload();
+    await suiteSummary.getByText(change, {exact:true}).waitFor();
+  }
   assert.deepEqual(errors, []);
   console.log(
     "Passed training overview, metric comparison and permalinks, desktop/mobile navigation, live simulator camera, episode replay, benchmark suites, run submission and cancellation.",

@@ -48,8 +48,8 @@ if [[ ! -x "$envdir/bin/python" ]]; then "$uv_bin" venv --python "$python_bin" "
 # Triton compiles a small CUDA/Python C extension on the first optimizer or policy call.
 python3 "$repo/dozo/robot_learning/training/publisher/setup/python_headers.py" "$envdir/bin/python" "$cache"
 install() { "$uv_bin" pip install --python "$envdir/bin/python" "$@"; }
-# On this 3090 the user already cached the matching 1 GiB cuDNN wheel in uv's
-# default cache. A cache miss simply delegates dependency selection to PyTorch.
+# Reuse the matching 1 GiB cuDNN wheel when the user's default uv cache already
+# holds it. A cache miss simply delegates dependency selection to PyTorch.
 user_cache="${XDG_CACHE_HOME:-$HOME/.cache}/uv"
 if [[ -d "$user_cache/wheels-v6/pypi/nvidia-cudnn-cu12" && ! -d "$envdir/lib/python3.12/site-packages/nvidia/cudnn" ]]; then
     "$uv_bin" --cache-dir "$user_cache" pip install --offline --no-deps --python "$envdir/bin/python" 'nvidia-cudnn-cu12==9.10.2.21' ||

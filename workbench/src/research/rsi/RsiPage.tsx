@@ -133,7 +133,7 @@ function NeedsCard({ row, revision, onChanged }: { row: RsiLine; revision: strin
         ? (row.pending?.kind === "promote" ? "The gate promoted a candidate. It becomes the current revision once an editor approves it."
           : `The rollback check found that a provisional promotion did worse than its parent${decision?.rollback.probability != null ? ` (probability ${formatNumber(decision.rollback.probability)})` : ""}. Approve restores the parent.`)
         : reasonText(row.reason) || (row.state === "paused" ? "An editor paused the line. Resume admits the next generation." : "")}</p>}
-      {problem && <span className="label danger" role="alert">{problem}</span>}
+      {problem && <span className="label" role="alert">{problem}</span>}
       <div className="rsi-row">
         {failed && revision && <button type="button" className="btn sm" disabled={busy} onClick={() => void retry()}><Icon name="retry" size={14} />Retry</button>}
         <a className={"btn sm" + (awaiting ? " warn" : "")} href={lineHref(row.id)}>{awaiting ? (row.pending?.kind === "promote" ? "Review promotion" : "Review rollback") : "Open line"}</a>
@@ -185,15 +185,11 @@ export default function RsiPage() {
   const lineId = lineParam();
   // Bumping `refresh` makes both polls read again at once (after a write, Reload or a stale revision).
   const [refresh, bump] = useState(0);
-  const [fast, setFast] = useState(false);
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const catalog = usePoll<RsiCatalog>(catalogPath, site.ui.catalog_poll_ms, refresh);
-  const listing = usePoll<{ lines: RsiLine[] }>(lineId ? null : linesPath, fast ? site.ui.run_poll_ms : site.ui.library_poll_ms, refresh);
+  const listing = usePoll<{ lines: RsiLine[] }>(lineId ? null : linesPath, site.ui.run_poll_ms, refresh, true, {active: value => value.lines.some(row => row.state === "running" || !!row.active_run)});
   const lines = listing.data?.lines;
-  // Poll at the run cadence while any line runs, so its track and state keep up; otherwise at the library cadence.
-  const moving = !!lines?.some((row) => row.state === "running");
-  useEffect(() => setFast(moving), [moving]);
   // A stale or failed catalog read cannot authorize a write.
   const catalogFresh = !!catalog.data && !catalog.error && !catalog.delayed && !catalog.accessDenied;
   const canEdit = !!catalog.data?.can_edit;
@@ -297,7 +293,7 @@ export default function RsiPage() {
                   {!lines && !listing.error && <LoadingTableRow columns={6} label="Reading the lines…" />}
                   {!lines && listing.error && <tr><td colSpan={6}>{listing.error}</td></tr>}
                   {lines && lines.length === 0 && (
-                    <tr><td colSpan={6}><span className="rsi-empty">No line has been started in this workspace.{canEdit ? " Start one with New line." : ""}</span></td></tr>
+                    <tr><td colSpan={6}><span className="empty-note">No line has been started in this workspace.{canEdit ? " Start one with New line." : ""}</span></td></tr>
                   )}
                   {lines && lines.length > 0 && shown.length === 0 && <tr><td colSpan={6}><span className="label">No line matches this filter.</span></td></tr>}
                   {shown.map((row) => <LineRow key={row.id} row={row} pluginTitle={pluginTitle} />)}

@@ -1,4 +1,4 @@
-"""Verify a deployed Scene Studio recording, its OpenVLA adapter and its paired benchmark through the workbench gateway."""
+"""Verify a deployed Scene editor recording, its OpenVLA adapter and its paired benchmark through the workbench gateway."""
 import argparse
 import hashlib
 import io
@@ -9,8 +9,9 @@ import sys
 import numpy as np
 from PIL import Image
 
+# Installed verifiers live in deploy/, with the Python packages in the sibling runtime/.
 project = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(project if (project / "evaluation").is_dir() else project / "runtime"))
+sys.path.insert(0, str(project if (project / "dozo").is_dir() else project / "runtime"))
 from dozo.robot_learning.evaluation.heldout_actions import frame_metrics
 from dozo.scenes.tasks import recorded_task
 from dozo.scenes.verification_client import evidence_reader, options

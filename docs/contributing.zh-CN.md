@@ -41,6 +41,8 @@ make test-python PYTHON=python
 
 Python 检查固定使用 `.python-version` 中的 3.12，换成其他小版本会提示并停止。不指定 `PYTHON` 时，使用 `make setup` 创建的 `.venv`。
 
+缺少可选的原生库时，相应的测试会报告跳过。要包含 MuJoCo 测试，在同一环境中安装 `simulation/mujoco/requirements.lock.txt`，没有显示器的 Linux 还要设置 `MUJOCO_GL=egl`。GitHub 上有一项单独的 MuJoCo 检查，运行所有导入 `mujoco` 或用 `find_spec` 查找它的测试文件，其中有测试被跳过就算失败。
+
 前端修改还需运行 `make setup` 和 `make test-browser`。双角色安装检查需要相应的上游源码、模型资源与构建产物。[运维指南](project-operations.zh-CN.md)说明了所需环境。提交说明应分开列出实际执行的检查、本机跳过的项目和已有的真机证据。
 
 开源准备还包括核对[第三方声明](../THIRD_PARTY.md)与实验材料公开范围。DOZO 自研部分采用 [Apache License 2.0](../LICENSE)。请把现场凭据、私有采集和本机设置保存在私有位置。
@@ -60,6 +62,10 @@ python3 dozo/assistant/runtime/upstream.py --prepare-upgrade /tmp/dozo-pi-packag
 
 第一条拉取核验过的源码，第二条在独立目录生成候选依赖清单和锁文件。比较版本、引擎要求和许可证，再把审核后的文件引入 DOZO 分支。若 Pi 调整了公开 API，在适配器中处理，并用多轮对话、审批、取消和部署包测试验证。[升级与验收步骤](../dozo/assistant/runtime/README.md)
 
-新增工具时，在[工具表](../dozo/assistant/tools.py)定义名称、参数和处理函数，在[助手配置](../configs/assistant/assistant.json)设置默认权限。文件和场景工具省略本地处理函数，[网关](../web/ra_resources.py)按同一工具名称分派，并绑定已认证工作区。修改契约时同步更新网关、浏览器及其测试。设置接口接收一个 `changes` 对象，每个变更作用域都须提供完整值和修订号。现有托管提供商的新模型可直接通过目录启用。新增提供商需声明目录格式、工作区默认设置和兼容的推理接口。仅本地服务允许由工作区覆盖地址。
+新增工具时，在[工具表](../dozo/assistant/tools.py)定义名称、参数和处理函数，在[助手配置](../configs/assistant/assistant.json)设置默认权限。文件和场景工具省略本地处理函数，[网关](../web/ra_resources.py)按同一工具名称分派，并绑定已认证工作区。修改契约时同步更新网关、浏览器及其测试。设置接口接收一个 `changes` 对象，每个变更作用域都须提供完整值和修订号。
+
+现有托管提供商的新模型可直接通过目录启用。新增托管提供商需要一条含 `kind`、`base_url`、`run_api`、`key_header`、`models_url` 和 `catalog_format`（`anthropic`、`google` 或 `bearer`）的配置，以及一项工作区默认设置。`models_url` 按该格式返回提供商的模型列表。[注册表](../dozo/assistant/registry.py)校验这些字段和 `known` 中的模型信息。只记录提供商公布的推理级别、默认值和上下文窗口，其余填 `null` 或留空。工作区只能修改 Local 服务的地址，且须是 `worker.local_endpoints` 列出的地址。
+
+工作进程不接触密钥和提供商地址。[routes.py](../dozo/assistant/routes.py)为每一轮对话确定路由，[relay](../dozo/assistant/relay.py)加上密钥，把工作进程的请求转发给提供商。订阅套餐通过 [plans](../dozo/assistant/plans) 运行，本地服务由 [local_servers.py](../dozo/assistant/local_servers.py) 检测。测试使用本机回环上的模拟服务，以及 `DOZO_RA_TOOL_PATH` 中的模拟命令行工具，不使用真实密钥，也不使用操作者的 Claude Code 或 Codex 登录。
 
 修改界面行为时，更新中英文[助手手册](research-assistant.zh-CN.md)。工作台手册、公开文档和独立导出共用这些章节。运行 `make refresh-guide` 同步汇编，再运行助手与文档的浏览器测试。

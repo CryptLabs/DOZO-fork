@@ -6,6 +6,7 @@ from threading import Event
 from types import SimpleNamespace
 from contextlib import closing
 from unittest.mock import patch
+import fcntl
 import json
 from pathlib import Path
 import sys
@@ -35,8 +36,8 @@ class LedgerTest(unittest.TestCase):
         self.reg = Registry(self.root)
 
     def test_compute_counts_linked_storage_but_never_a_linked_job(self):
-        from dozo.robot_learning.evaluation import study_runs
-        base = study_runs.directory(self.root)
+        from dozo.robot_learning.evaluation import study_records
+        base = study_records.directory(self.root)
         base.parent.mkdir(parents=True, exist_ok=True)
         storage = self.root / "storage"
         folder = storage / ("study-run-" + "a" * 32)
@@ -48,7 +49,7 @@ class LedgerTest(unittest.TestCase):
             "id": folder.name, "study_id": "test", "phase": "pilot", "workspace": "lab",
             "state": "succeeded", "created_at": now - 60, "finished_at": now,
         }))
-        self.assertEqual(list(study_runs.run_records(self.root)), [])
+        self.assertEqual(list(study_records.run_records(self.root)), [])
         server = SimpleNamespace(launch_root=self.root)
         visible, unavailable = compute_api.dashboard_jobs(server, self.reg.config)
         self.assertFalse(unavailable)
@@ -113,6 +114,107 @@ class LedgerTest(unittest.TestCase):
         # Retention removes a run that ended before it.
         restarted.account([], T0 + 401 * 86400)
         self.assertEqual(restarted.usage(0), [])
+
+    def test_a_run_whose_worker_was_killed_keeps_the_time_it_was_seen_running(self):
+        now = time.time()
+        folder = self.root / "var/dozo/vla/runs" / ("vla-" + "a" * 32)
+        folder.mkdir(parents=True)
+        # The worker writes the record at its start and at its end only.
+        (folder / "job.json").write_text(json.dumps({
+            "id": folder.name, "kind": "finetune", "state": "running", "has_checkpoint": False, "gpu_index": 0,
+            "created_at": now - 10805, "started_at": now - 10800, "updated_at": now - 10800}))
+        with (folder / "owner.lock").open("a") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            running = compute_api.jobs(self.root, self.reg.config)
+            self.reg.account(running, now)
+        for later in (60, 120):
+            [ended] = compute_api.jobs(self.root, self.reg.config)
+            self.assertEqual((ended["state"], ended["started_at"], ended["finished_at"]), ("interrupted", now - 10800, None))
+            self.reg.account([ended], now + later)
+            [row] = self.reg.usage(0)
+            self.assertEqual((row["start"], row["end"], row["terminal"]), (now - 10800, now, 1))
+        self.reg.account(running, now + 180)  # A competing pass with an older scan does not reopen it.
+        self.assertEqual(self.reg.usage(0)[0]["end"], now)
+        # A run that no pass saw running has no known end and adds nothing.
+        self.reg.account([run("vla-unseen", state="interrupted")], now)
+        self.assertEqual(len(self.reg.usage(0)), 1)
+
+    def test_agent_lease_replaces_preparation_and_delayed_delivery_time(self):
+        from dozo.robot_learning.evaluation import study_records, study_runs
+        from dozo.core.research_config import ConfigChanged
+
+        now = time.time()
+        deadline = now - 3600
+        folder = study_records.directory(self.root) / ("study-run-" + "b" * 32)
+        folder.mkdir(parents=True)
+        job = dict(id=folder.name, study_id="test", phase="pilot", workspace="lab", needs_gpu=True, state="running",
+                   remote=dict(machine="m-1", delivery_claim="held", reported_at=now, silence_s=120, gpu_lease={}),
+                   created_at=deadline - 80, started_at=deadline - 60, deadline=deadline)
+        (folder / "job.json").write_text(json.dumps(job))
+
+        def account():
+            self.reg.account(compute_api.jobs(self.root, self.reg.config), now)
+            return [(r["start"], r["end"]) for r in self.reg.usage(0)]
+
+        def report(**timing):
+            study_runs.remote_report(self.root, "m-1", folder.name, gpu_lease=timing)
+
+        self.assertEqual(account(), [])  # There is no reservation during preparation or the wait for a card.
+        report(remaining_s=20)
+        self.assertEqual(account(), [(deadline - 20, deadline)])
+        for invalid in (dict(remaining_s=65), dict(remaining_s=20, held_s=-1), dict(remaining_s=float("nan"))):
+            with self.assertRaises(ValueError):
+                report(**invalid)
+        report(remaining_s=20, held_s=22)  # Graceful cleanup extended the lease beyond the deadline.
+        self.assertEqual(account(), [(deadline - 20, deadline + 2)])
+        report(remaining_s=20, held_s=22)
+        with self.assertRaises(ConfigChanged):
+            report(remaining_s=20, held_s=23)
+        self.assertEqual(account(), [(deadline - 20, deadline + 2)])
+
+    def test_usage_stops_at_the_deadline(self):
+        from dozo.robot_learning.evaluation import study_records
+        now = time.time()
+        deadline = now - 72 * 3600
+        folder = study_records.directory(self.root) / ("study-run-" + "a" * 32)
+        folder.mkdir(parents=True)
+        job = dict(id=folder.name, study_id="test", phase="pilot", workspace="lab", needs_gpu=True, state="running",
+                   remote=dict(machine="m-1", delivery_claim="held", reported_at=deadline, silence_s=120),
+                   created_at=deadline - 60, started_at=deadline - 60, deadline=deadline)
+        for state in ("running", "completed"):
+            if state == "completed":
+                job.update(state=state, finished_at=now)
+            (folder / "job.json").write_text(json.dumps(job))
+            rows = compute_api.jobs(self.root, self.reg.config)
+            self.assertEqual(rows[0]["state"], state)
+            self.reg.account(rows, now)
+            [row] = self.reg.usage(0)
+            self.assertEqual((row["start"], row["end"]), (deadline - 60, deadline))
+
+    def test_a_run_that_ended_before_it_started_names_no_machine(self):
+        from dozo.robot_learning.evaluation import study_records, study_runs
+        now = time.time()
+
+        def add(letter, state, **fields):
+            folder = study_records.directory(self.root) / ("study-run-" + letter * 32)
+            folder.mkdir(parents=True)
+            (folder / "worker.lock").touch()
+            (folder / "job.json").write_text(json.dumps({"id": folder.name, "study_id": "test", "phase": "pilot", "workspace": "lab",
+                                                         "needs_gpu": True, "state": state, "created_at": now - 60, **fields}))
+            return folder
+
+        waiting = add("a", study_records.WAITING)
+        study_runs._cancel_run(waiting, study_records._read(waiting), "Cancelled.")
+        add("b", "cancelled", finished_at=now, remote={"machine": "m-1"})
+        add("c", "completed", started_at=now - 30, finished_at=now)
+        queued = add("d", "queued")
+        with (queued / "worker.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            rows = compute_api.jobs(self.root, self.reg.config)
+        self.assertEqual({r["id"][-1]: (r["state"], r["machine"]) for r in rows},
+                         {"a": ("cancelled", ""), "b": ("cancelled", "m-1"), "c": ("completed", LOCAL), "d": ("queued", LOCAL)})
+        self.reg.account(rows, now)
+        self.assertEqual([r["job"][-1] for r in self.reg.usage(0)], ["c"])
 
     def test_closed_minutes_intersections_late_samples_and_concurrent_replays(self):
         def point(t, values):

@@ -12,8 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from dozo.core import research_components
-from dozo.core.records import write_json
-from dozo.robot_learning.evaluation import study_runs
+from dozo.core.records import digest_json, write_json
+from dozo.robot_learning.evaluation import study_records, study_runs
 from dozo.robot_learning.rsi import loop, plugins, recipe, records
 from tests.test_rsi_profile import EXAMPLE_ENTRY as ENTRY
 
@@ -41,7 +41,7 @@ improver.Environment.handle = handle
 
 def wait_for_supervisor(root, run_id, deadline):
     """The terminal job record precedes the notification. Wait for both before removing the test root."""
-    worker = study_runs.run_folder(root, run_id) / "worker.lock"
+    worker = study_records.run_folder(root, run_id) / "worker.lock"
     if worker.is_file():
         with worker.open() as lock:
             while True:
@@ -85,7 +85,7 @@ class RecipeTests(unittest.TestCase):
         receipt = self.root / research_components.RECEIPT
         receipt.parent.mkdir(parents=True)
         write_json(receipt, {"schema_version": 1, "enabled": ["rsi"]})
-        started = patch.dict(os.environ, {study_runs.INTERPRETER_ENV: sys.executable})
+        started = patch.dict(os.environ, {study_records.INTERPRETER_ENV: sys.executable})
         started.start()
         self.addCleanup(started.stop)
 
@@ -97,7 +97,7 @@ class RecipeTests(unittest.TestCase):
         digest = input_sha256 or hashlib.sha256(files["input.json"]).hexdigest()
         write_json(folder / "request.json", {"study_id": "rsi-generation", "phase": "generation", "parents": {},
                                              "params": {"line": LINE, "generation": generation, "input_sha256": digest},
-                                             "seed_note": study_runs.SEED_NOTE})
+                                             "seed_note": study_records.SEED_NOTE})
         return folder
 
     def run_recipe(self, folder):
@@ -115,8 +115,8 @@ class RecipeTests(unittest.TestCase):
     def wait(self, job):
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
-            _, current = study_runs.get(self.root, "alpha", job["id"])
-            if current["state"] in study_runs.ENDED:
+            _, current = study_records.get(self.root, "alpha", job["id"])
+            if current["state"] in study_records.ENDED:
                 wait_for_supervisor(self.root, job["id"], deadline)
                 return current
             time.sleep(0.1)
@@ -129,13 +129,13 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(set(document), INPUT_KEYS)
         self.assertEqual(set(document["settings"]), set(recipe.SETTINGS))
         self.assertEqual((document["schema"], document["replay"]), ("dozo.rsi.input.v1", records.REPLAY))
-        self.assertEqual(document["plugin_digest"], records.digest(ENTRY))
+        self.assertEqual(document["plugin_digest"], digest_json(ENTRY))
         jobs = [self.wait(self.launch(files, request_id)) for request_id in ("rsi-first-" + "0" * 16, "rsi-again-" + "0" * 16)]
         same = expected()
         decisions = []
         for job in jobs:
             self.assertEqual((job["state"], job["reason"]), ("completed", "completed"), job.get("message"))
-            folder = study_runs.run_folder(self.root, job["id"])
+            folder = study_records.run_folder(self.root, job["id"])
             pinned = job["artifact_sha256"]
             self.assertTrue({"input.json", "decision.json", "next-carried.json", "cases.jsonl", "initial.json",
                              "progress.json", "report.json"} <= set(pinned))
@@ -149,7 +149,7 @@ class RecipeTests(unittest.TestCase):
                              b"".join(records.canonical(case) + b"\n" for case in same.cases))
             self.assertEqual(json.loads((folder / "initial.json").read_bytes()), same.initial)
             self.assertEqual((folder / "candidate.json").is_file(), same.candidate is not None)
-            view = study_runs.detail(self.root, "alpha", job["id"])
+            view = study_records.detail(self.root, "alpha", job["id"])
             self.assertIsNone(view["report_error"])
             report = view["report"]
             self.assertIn(same.decision["outcome"], report["headline"])
@@ -172,7 +172,7 @@ class RecipeTests(unittest.TestCase):
         output.decision["credit"] = dict(scores)
         with patch.object(loop, "run_generation", return_value=output):
             recipe.run("generation", folder, request)
-        report, problem = study_runs.read_report(folder, {**request, "limits": {"max_report_bytes": 4194304}})
+        report, problem = study_records.read_report(folder, {**request, "limits": {"max_report_bytes": 4194304}})
         self.assertIsNone(problem)
         rows = report["tables"][0]["rows"]
         self.assertEqual(len(rows), 2000)
@@ -186,7 +186,7 @@ class RecipeTests(unittest.TestCase):
         self.assertIn("decision.json", report["limitations"][-1])
         decision = json.loads((folder / "decision.json").read_bytes())
         self.assertEqual(decision["credit"], scores)
-        self.assertEqual(report["pins"]["decision_sha256"], records.digest(decision))
+        self.assertEqual(report["pins"]["decision_sha256"], digest_json(decision))
 
     def test_credit_table_bounds_escaped_bytes_and_control_characters(self):
         scores = {"\U00010000" * 395 + f"{i:05d}": 1.0 for i in range(2000)}
@@ -205,9 +205,9 @@ class RecipeTests(unittest.TestCase):
         files = inputs(1, incumbent=(REVISION, incumbent), carried=first.carried, previous=previous)
         self.assertEqual(set(files), {"input.json", "incumbent.json", "carried.json", "previous-decision.json"})
         document = json.loads(files["input.json"])
-        self.assertEqual(document["incumbent"], {"revision": REVISION, "sha256": records.digest(incumbent)})
+        self.assertEqual(document["incumbent"], {"revision": REVISION, "sha256": digest_json(incumbent)})
         self.assertEqual(document["carried"], {"sha256": hashlib.sha256(files["carried.json"]).hexdigest()})
-        self.assertEqual(document["previous"], {"decision_sha256": records.digest(first.decision), "verdict": "auto"})
+        self.assertEqual(document["previous"], {"decision_sha256": digest_json(first.decision), "verdict": "auto"})
         folder = self.folder(files, 1)
         result = self.run_recipe(folder)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -254,8 +254,8 @@ class RecipeTests(unittest.TestCase):
             job = self.wait(self.launch(inputs(), "rsi-failing-" + "0" * 16))
         self.assertEqual((job["state"], job["reason"]), ("failed", "exit_code"))
         self.assertNotEqual(job["exit_code"], 0)
-        self.assertIn("handle failed on purpose", study_runs.detail(self.root, "alpha", job["id"])["log_tail"])
-        self.assertFalse((study_runs.run_folder(self.root, job["id"]) / "decision.json").exists())
+        self.assertIn("handle failed on purpose", study_records.detail(self.root, "alpha", job["id"])["log_tail"])
+        self.assertFalse((study_records.run_folder(self.root, job["id"]) / "decision.json").exists())
 
 
 if __name__ == "__main__":

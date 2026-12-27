@@ -37,6 +37,7 @@ export type Checkpoint = {
   inference_available?: boolean;
   /** The training run's state, such as "running" or "completed". */
   state: string;
+  error?: string;
   created_at: number;
   /** When the run last updated its record; the catalog is sorted by this, newest first. */
   saved_at: number;
@@ -114,14 +115,7 @@ export function datasetLabel(r: Checkpoint, versions?: { id: string; name: strin
   return v ? v.name + " · v" + v.version : r.dataset;
 }
 
-/** A byte count in binary units (B, KiB, MiB, GiB). Null reads "Unavailable". */
-export function bytes(n: number | null) {
-  if (n === null) return "Unavailable";
-  if (n < 1024) return n + " B";
-  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KiB";
-  if (n < 2 ** 30) return (n / 2 ** 20).toFixed(1) + " MiB";
-  return (n / 2 ** 30).toFixed(2) + " GiB";
-}
+export { formatBytes as bytes } from "../../ui/format";
 /**
  * The input for Test predictions, or null when the checkpoint cannot run inference: only a completed dynamics
  * model with a registered predictor, outside Trash and with a recorded dataset version qualifies.
@@ -179,7 +173,7 @@ export function evaluationText(e: Checkpoint["benchmarks"][number]) {
 export function performance(r: Checkpoint) {
   const latest = r.benchmarks[0];
   if (latest) {
-    const { spec, value } = evaluationHeadline(latest);
+    const { spec } = evaluationHeadline(latest);
     return { value: evaluationText(latest), metric: spec.label, unit: spec.fraction ? "" : scoreUnit(spec.key, latest.suite),
       source: latest.suite_label ?? latest.suite, when: latest.saved_at, evaluation: latest };
   }

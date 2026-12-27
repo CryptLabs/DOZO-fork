@@ -77,16 +77,18 @@ def serve(h, actor, authorize, delete_digest=None):
             authorize(h, actor, "workspace_view"),
             catalog.store(h.server.launch_root) as db,
         ):
-            return h.json_reply(200, {"installations": wheels.inventory(db, workspace)})
+            installations = wheels.inventory(db, workspace)
+        return h.json_reply(200, {"installations": installations})
     if h.command != "POST":
         return h.json_reply(405, {"error": "Unsupported wheel operation."})
     if h.headers.get("X-Workcell-Action") != "adapter":
         raise PermissionError("Choose an authenticated workspace wheel action.")
     if delete_digest is None:
         return upload(h, actor, authorize)
+    # ``authorize`` holds the account authority, so a slow body must arrive first.
+    if request_body(h, 256) != {"digest": delete_digest}:
+        raise ValueError("Confirm the installed wheel digest.")
     with authorize(h, actor, "workspace_edit") as auth:
-        if request_body(h, 256) != {"digest": delete_digest}:
-            raise ValueError("Confirm the installed wheel digest.")
         with catalog.store(h.server.launch_root, True) as db:
             wheels.remove(db, workspace, delete_digest)
             h.server.accounts._audit(

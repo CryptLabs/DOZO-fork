@@ -9,6 +9,7 @@ import re
 from dozo.data.integrity import IntegrityError, digest_json
 from dozo.data.native import open_native, plain_directory
 from dozo.training import vla_runs
+from dozo.training.registry_index import stamp
 
 SHA = re.compile(r"[0-9a-f]{64}")
 READ_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, IntegrityError)
@@ -52,9 +53,13 @@ def measurements(report, key):
     return {k: v for k, v in values.items() if type(v) in (int, float) and math.isfinite(v)}
 
 
-@lru_cache(maxsize=128)
+def _coverage(frames):
+    return digest_json(sorted(frames)), len(frames), len({(t, e) for t, e, _ in frames})
+
+
+@lru_cache(maxsize=None)
 def action_summary(path, signature, continuous):
-    # Stream the sealed trace once; only frame IDs and headline totals survive across reads.
+    # Store a fixed-size digest and counts. Discard frame IDs and token vectors after validation.
     hasher = hashlib.sha256()
     frames = {"base": {}, "adapted": {}}
     totals = {"base": 0.0, "adapted": 0.0}
@@ -83,7 +88,7 @@ def action_summary(path, signature, continuous):
     if not n or (not continuous and frames["adapted"] != frames["base"]):
         raise ValueError("Paired checkpoint predictions must cover identical frames and target tokens.")
     value = math.sqrt(totals["adapted"] / (3 * n)) if continuous else totals["adapted"] / (7 * n)
-    return hasher.hexdigest(), set(frames["adapted"]), value, totals["base"] / (7 * n)
+    return hasher.hexdigest(), _coverage(frames["adapted"]), value, totals["base"] / (7 * n)
 
 
 def offline_components(run, folder, parent_files, manifest, protocol, report):
@@ -111,8 +116,8 @@ def offline_components(run, folder, parent_files, manifest, protocol, report):
         expected = {(task["task"], ep["episode"], frame) for task in dataset
                     for ep in task.get("episodes", [task]) if ep["split"] == "validation" for frame in ep["frames"]}
         components, metric = [digest, norm], "token_accuracy"
-    if (observed != expected or len(observed) != count(report.get("samples"))
-            or len({(t, e) for t, e, _ in observed}) != count(report.get("episodes"))):
+    if (observed != _coverage(expected) or observed[1] != count(report.get("samples"))
+            or observed[2] != count(report.get("episodes"))):
         return None, "The predictions do not cover every pinned held-out frame and episode."
     baseline = report.get("base_metrics", {}).get(metric)
     if not continuous and baseline is not None and not math.isclose(baseline, base_value, rel_tol=1e-8, abs_tol=1e-12):
@@ -215,7 +220,36 @@ def task_scores(report):
     return tasks
 
 
-def overview(root, models, include=None):
+def evidence(run, source):
+    """The identity of every file that decides the score of one benchmark run and its checkpoint."""
+    return (*(stamp(run / name) for name in ("artifacts.json", "config.json", "benchmark.json", "actions.jsonl")),
+            *(stamp(source / name) for name in ("artifacts.json", "dataset.json")))
+
+
+def score(run, job, parent, base):
+    report, report_sha = document(run / "benchmark.json")
+    if report.get("suite", base["suite"]) != base["suite"]:
+        raise IntegrityError("The benchmark report identifies another suite.")
+    kind = {"simulation": "simulation", "native": "simulation", "offline": "offline"}.get(report.get("kind"))
+    if not kind:
+        raise ValueError("The benchmark report has no recognized evaluator.")
+    continuous = kind == "offline" and report.get("headline_metric") == "translation_rmse"
+    metric = "translation_rmse" if continuous else "success_rate" if kind == "simulation" else "token_accuracy"
+    metrics = measurements(report, "metrics")
+    rate = metrics.get(metric)
+    if rate is None or rate < 0 or (not continuous and rate > 1):
+        raise ValueError("The evaluator did not record a finite headline score.")
+    group, reason = protocol_identity(run, job, parent, report, report_sha)
+    return dict(**base, suite_kind=kind, metric=metric, value=rate if continuous else rate * 100, metrics=metrics,
+                unit="controller units" if continuous else "%", higher_is_better=not continuous,
+                tasks=task_scores(report), base_metrics=measurements(report, "base_metrics"), protocol_id=group,
+                comparable=group is not None, reason=reason,
+                **{k: count(report.get(k)) for k in ("planned_episodes", "episodes", "successes", "samples", "errors")},
+                evidence_url=f"/api/training/vla/runs/{run.name}/files/benchmark" if job.get("artifact_digest") else None)
+
+
+def overview(root, models, include=None, scores=None):
+    """Scan the runs. ``scores`` keeps the verified score of each run between the scans of one caller."""
     runs = Path(root) / "var/dozo/vla/runs"
     bases = {m["foundation_id"]: m["id"] for m in models if m.get("foundation_id")}
     suites = vla_runs.catalog()[0]["suites"]
@@ -238,7 +272,7 @@ def overview(root, models, include=None):
             continue
     checkpoints = [checkpoint_card(runs / key, job, bases, suites) for key, job in jobs.items()
                    if job.get("kind") in ("finetune", "foundation") and job.get("state") == "completed"]
-    results, attempts = [], []
+    results, attempts, seen = [], [], {}
     for key, job in jobs.items():
         parent = jobs.get(job.get("parent_id"))
         if job.get("kind") != "benchmark" or not parent or parent.get("kind") not in ("foundation", "finetune"):
@@ -248,27 +282,25 @@ def overview(root, models, include=None):
             attempts.append(dict(**base, state=job.get("state"), reason=job.get("error")))
             continue
         try:
-            report, report_sha = document(runs / key / "benchmark.json")
-            if report.get("suite", base["suite"]) != base["suite"]:
-                raise IntegrityError("The benchmark report identifies another suite.")
-            kind = {"simulation": "simulation", "native": "simulation", "offline": "offline"}.get(report.get("kind"))
-            if not kind:
-                raise ValueError("The benchmark report has no recognized evaluator.")
-            continuous = kind == "offline" and report.get("headline_metric") == "translation_rmse"
-            metric = "translation_rmse" if continuous else "success_rate" if kind == "simulation" else "token_accuracy"
-            metrics = measurements(report, "metrics")
-            rate = metrics.get(metric)
-            if rate is None or rate < 0 or (not continuous and rate > 1):
-                raise ValueError("The evaluator did not record a finite headline score.")
-            group, reason = protocol_identity(runs / key, job, parent, report, report_sha)
-            results.append(dict(**base, suite_kind=kind, metric=metric, value=rate if continuous else rate * 100, metrics=metrics,
-                                unit="controller units" if continuous else "%", higher_is_better=not continuous,
-                                tasks=task_scores(report), base_metrics=measurements(report, "base_metrics"), protocol_id=group,
-                                comparable=group is not None, reason=reason,
-                                **{k: count(report.get(k)) for k in ("planned_episodes", "episodes", "successes", "samples", "errors")},
-                                evidence_url=f"/api/training/vla/runs/{key}/files/benchmark" if job.get("artifact_digest") else None))
-        except READ_ERRORS as exc:
-            attempts.append(dict(**base, state="unverified", reason=str(exc) if isinstance(exc, (IntegrityError, ValueError)) else "The native report could not be verified."))
+            identity = (job, parent.get("artifact_digest"), evidence(runs / key, runs / parent["id"]))
+        except OSError:
+            identity = None  # One folder that cannot be read does not end the scan. The next scan looks again.
+        known = (scores or {}).get(key)
+        if known and identity is not None and known[0] == identity:
+            scored, row = known[1:]
+        else:
+            try:
+                scored, row = True, score(runs / key, job, parent, base)
+            except READ_ERRORS as exc:
+                scored = False
+                row = dict(**base, state="unverified", reason=str(exc) if isinstance(exc, (IntegrityError, ValueError)) else "The native report could not be verified.")
+                if isinstance(exc, OSError):
+                    identity = None  # The next scan may be able to read the file.
+        seen[key] = identity, scored, row
+        (results if scored else attempts).append(row)
+    if scores is not None:
+        scores.clear()
+        scores.update(seen)
     for rows in (results, attempts):
         rows.sort(key=lambda r: (r["at"] or 0, r["run_id"]), reverse=True)
     checkpoints.sort(key=lambda c: (c["created_at"] or 0, c["id"]), reverse=True)

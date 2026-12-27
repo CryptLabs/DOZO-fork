@@ -12,13 +12,13 @@ import { navigateInApp } from "../../appNavigation";
 import { EmptyState, Icon, Time, formatAgo } from "../../ui";
 import type { ArenaProps } from "./ArenaPage";
 import ArenaNav from "./ArenaNav";
-import type { Arena, LabResult, Memory, Model, Published } from "./arenaApi";
+import type { Arena, Memory, Model, Published } from "./arenaApi";
 import {
   arenaHref, benchmarkId, aggregateSuite, sourceScore, suiteUnit, eligible, needsReview, familyById, fit, metricLabel, labValue, nativeStageHref, memoryText, paramsText, publishedIndex, rankWithTies, scoreColor, sourceById,
 
 } from "./arenaModel";
 import { ChartMark } from "../ChartReading";
-import { FamilyMark, FitChip, InputIcons, MemoryBar, Prov, RankBadge, ScoreCell, SourceId } from "./parts";
+import { FamilyMark, FitChip, InputIcons, MemoryBar, Prov, ScoreCell, SourceId } from "./parts";
 import { runHref } from "./labResults";
 import "./pages.css";
 
@@ -243,7 +243,7 @@ export default function ArenaModelPage({ arena, refresh }: ArenaProps) {
                 const mem = model.memory[r.key];
                 return (
                   <div key={r.key} className="arp-hw-row">
-                    <span className="arp-hw-k"><span>{r.label}</span><span className="label">{provText(mem)}</span></span>
+                    <span className="arp-hw-k"><span>{r.label}</span><span className="label arp-provenance">{provText(mem)}</span></span>
                     <MemoryBar need={mem?.gb ?? null} capacity={arena.computers[c].gb} label={memoryText(mem)} />
                     <FitChip fit={fit(mem, arena.computers[c].gb)} />
                   </div>
@@ -282,7 +282,7 @@ export default function ArenaModelPage({ arena, refresh }: ArenaProps) {
                 const src = p ? sources.get(p.source) : undefined;
                 return (
                   <div key={s.id} className={"arp-res-row" + (s.id === "average" ? " avg" : "")} role="row">
-                    <span role="cell" className="arp-suite"><span>{s.label} · {suiteUnit(s)}</span><span className="label">{p?.episodes ? p.episodes.toLocaleString("en-US") + " reported episodes" : "Reported score"}</span></span>
+                    <span role="cell" className="arp-suite"><span>{s.label} · {suiteUnit(s)}</span><span className="label arp-suite-note">{p?.episodes ? p.episodes.toLocaleString("en-US") + " reported episodes" : "Reported score"}</span></span>
                     <span role="cell" className="arp-track">{p ? <Dot value={p.value} ci={null} lo={0} title={s.label + " · " + sourceScore(p.value,p.metric_unit ?? suiteUnit(s))} /> : null}</span>
                     <span role="cell">
                       <ScoreCell value={p?.value} marks={{ pending: !!p && needsReview(p), thirdParty: p?.third_party, deviation: p?.deviation,
@@ -345,7 +345,7 @@ export default function ArenaModelPage({ arena, refresh }: ArenaProps) {
               <div key={c.id} className="arp-lab">
                 <div className="arp-lab-head">
                   <Icon name="checkpoint" size={16} />
-                  <span className="arp-lab-name"><b>{c.label}</b><span className="mono label" title={c.id}>{c.id}</span></span>
+                  <span className="arp-lab-name"><b>{c.label}</b><span className="mono label arp-checkpoint-id" title={c.id}>{c.id}</span></span>
                   <span className="label">{c.created_at ? <>Trained <Time at={c.created_at} ago /></> : ""}</span>
                 </div>
                 {!!c.compatible_suites?.length && <a className="arp-link" href={arenaHref("board",{tab:"lab:" + c.compatible_suites[0], checkpoint:c.id})}>Open local benchmark</a>}
@@ -356,7 +356,7 @@ export default function ArenaModelPage({ arena, refresh }: ArenaProps) {
                         // A percent result gets the score tile; any other unit is shown as text with its unit.
                         return (
                           <div key={r.run_id} className="arp-lab-row">
-                            <span className="arp-suite"><span>{suiteLabel(arena, r.suite)}</span><span className="label">Lab suite · {r.suite_kind ?? "benchmark"}</span></span>
+                            <span className="arp-suite"><span>{suiteLabel(arena, r.suite)}</span><span className="label arp-suite-note">Lab suite · {r.suite_kind ?? "benchmark"}</span></span>
                             {r.unit && r.unit !== "%" ? <span className="mono">{labValue(r.value,r.unit)}</span> : <ScoreCell value={r.value} marks={{ours:true, title:metricLabel(r.metric) + " · " + r.value + "%"}}/>}
                             <span className="mono label">{metricLabel(r.metric)} · {r.metric !== "success_rate" ? (r.samples ?? "—") + " samples" : (r.episodes ?? "—") + " episodes"}</span>
                             <span className="label"><Time at={r.at || null} ago /></span>
@@ -404,7 +404,7 @@ function Stat({ k, v, u, d, accent, warn }: { k: string; v: string; u: string; d
 function Kv({ k, v, p }: { k: string; v: ReactNode; p: ReactNode }) {
   return (
     <div className="arp-kv">
-      <span className="label">{k}</span>
+      <span className="label arp-key">{k}</span>
       <span className="arp-kv-v">{v}</span>
       {p}
     </div>

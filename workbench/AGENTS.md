@@ -5,9 +5,9 @@ The [root guide](../AGENTS.md) applies throughout. These notes cover the signed-
 ## Place a UI change
 
 - [src/routes.ts](src/routes.ts) defines page identity and navigation. [src/main.tsx](src/main.tsx) composes the shell and signed-in pages. Keep a new page's data lifecycle and feature logic with its owner under [studio](src/studio), [research](src/research), [integrations](src/integrations), [access](src/access), [hardware](src/hardware), [spatial](src/spatial), [camera](src/camera), [simulation](src/simulation), [settings](src/settings) or [assistant](src/assistant). Put reusable interaction controls in [ui](src/ui).
-- Use the existing select, suggestion input, prompt, chart and media controls when they fit. Preserve keyboard, focus, narrow-layout, close/reopen and detached-panel behavior for the surfaces you change. Use the existing site profile for polling and timeouts. [Configuration](../docs/configuration.en.md)
-- Use the shared [Dialog](src/ui/index.tsx) for modal surfaces. It labels itself from its title, fades in, and starts focus on the first field or the first control of its body, never on Close. Only windows meant to be resized carry the [resize handle](src/ui/WindowResize.tsx): a wide Dialog without a footer gets it by default, `resizable` opts in or out, and forms, confirmations and the command palette go without. Keep action errors in [Toasts](src/ui/Toasts.tsx) and retry controls in the panel. Put validation under its field with `FieldError` and `invalidProps` from the shared UI: the message sits below the control, the control gets `aria-invalid` and `aria-describedby`, the submit button stays enabled, and focus moves to the first invalid field. Use [ConfirmAction](src/ui/ConfirmAction.tsx) or the workbench prompt for decisions. Await navigation and account changes before dismissing their source. Reserve the browser unload warning for leaving the document.
-- Keep the workspace bar, sidebar and [page search](src/ui/PageSearch.tsx) on the same filtered routes. Keep sibling destinations in the sidebar and phone menu. Use page tabs only for views inside a destination. Show the workspace switcher only when the user has multiple memberships. Search lists the visible page and section labels, groups and their keywords first, then records the user can open: each opening reads the list APIs of the pages in the current navigation once, through the shared response cache, and drops a source that is denied or fails. Each record links to its page's deep link, or to the page's list when the record has none. Keep Escape and blur free of navigation, and send selections through the shared navigation guard. The avatar menu holds the account destinations and Sign out; the sidebar footer keeps only the device status. Keep the shortcut list in [KeyboardShortcuts](src/ui/KeyboardShortcuts.tsx) in step with the handlers.
+- Use the existing select, prompt, chart and media controls when they fit. Use a native `datalist` for suggestions that allow free entry. Preserve keyboard, focus, narrow-layout, close/reopen and detached-panel behavior for the surfaces you change. Use the existing site profile for polling and timeouts. [Configuration](../docs/configuration.en.md)
+- Use the shared [Dialog](src/ui/index.tsx) for modal surfaces. It labels itself from its title, fades in, and starts focus on the first field or the first control of its body, never on Close. Only windows meant to be resized carry the [resize handle](src/ui/WindowResize.tsx): a wide Dialog without a footer gets it by default, `resizable` opts in or out, and forms, confirmations and the command palette go without. Keep action errors in [Toasts](src/shell/Toasts.tsx) and retry controls in the panel. Put validation under its field with `FieldError` and `invalidProps` from the shared UI: the message sits below the control, the control gets `aria-invalid` and `aria-describedby`, the submit button stays enabled, and focus moves to the first invalid field. Use [ConfirmAction](src/ui/ConfirmAction.tsx) or the workbench prompt for decisions. Await navigation and account changes before dismissing their source. Reserve the browser unload warning for leaving the document.
+- Keep the workspace bar, sidebar and [page search](src/shell/PageSearch.tsx) on the same filtered routes. Keep sibling destinations in the sidebar and phone menu. Use page tabs only for views inside a destination. Show the workspace switcher only when the user has multiple memberships. Search lists the visible page and section labels, groups and their keywords first, then records the user can open: each opening reads the list APIs of the pages in the current navigation once, through the shared response cache, leaves out a list the account cannot use, and names a list that could not be read. Each record links to its page's deep link, or to the page's list when the record has none. Keep Escape and blur free of navigation, and send selections through the shared navigation guard. The avatar menu holds the account destinations and Sign out; the sidebar footer keeps only the device status. Keep the shortcut list in [KeyboardShortcuts](src/ui/KeyboardShortcuts.tsx) in step with the handlers.
 - [theme.css](src/theme.css) defines the single Graphite palette. [Shared controls](src/ui/ui.css) own compact tables. Keep icon sizes in [Icon](src/ui/Icon.tsx) and chart dimensions in [useUiScale](src/ui/useUiScale.ts) aligned with the root font size. Check compact, standard and large windows as well as touch targets. Preserve the independent brand colors in [mark.css](src/ui/mark.css). Ignore legacy theme and density fields. Keep browser clock and notification choices independent of the account's Home layout. Verify a saved legacy preference, an OS color change, keyboard use, mobile width and a reopened panel.
 - Use [Charts.tsx](src/Charts.tsx) with uPlot for streaming telemetry. Use the [shared UI](src/ui/index.tsx) export of [ResearchPlot](src/ui/ResearchPlot.tsx) with lazy ECharts for study, comparison and assistant charts. Preserve missing samples, units, scale and accessible values. Reuse the chart instance across updates and release it on unmount. Provide pointer and keyboard access to readings. For compact plots, use [ChartInspector](src/ui/ChartInspector.tsx) with stable sample identities so that polling cannot move a pinned reading to another sample.
 - Preserve deep links and in-document navigation through [appNavigation.ts](src/appNavigation.ts). Keep shared readers mounted across sibling views. Test document identity and request counts when changing navigation. A dirty editor needs a discard decision before the draft can be lost through page navigation, account/workspace changes or closing the tab. Exercise each affected exit path and a stale-revision save.
@@ -24,7 +24,9 @@ UI copy, toasts, the server messages the workbench shows and the operator manual
 | World transfer | The capture, simulation and physical trial page | |
 | Import from Hugging Face, Hugging Face imports | Pinned downloads under Integrations | Import from Hub, Hub imports |
 | simulation run | A run listed under Run history; a Scene editor run is a scene recording | |
-| training run | A run under Training → Manage runs | training job |
+| training run | A run under Data & training → Manage runs | training job |
+| Completed | A run that finished normally | Finished |
+| Succeeded | A successful evaluation or individual operation | |
 | evaluation | A benchmark run of a checkpoint | training |
 | job | Any of the above on the Jobs page, and work a machine takes | |
 | device | A camera, arm or sensor (Hardware → Devices) | My devices |
@@ -39,12 +41,33 @@ Write American spelling: color, behavior, normalize, center, meter. Interpolate 
 [theme.css](src/theme.css) holds the tokens and [ui.css](src/ui/ui.css) the shared controls. Reuse them before adding a page rule.
 
 - A page opens with `PageHeader`: the title (28 px, 24 px on a phone) at one position, an optional description line under it and the page tools on the right. A detail page adds a back link. No eyebrow above the title and no icon block beside it.
-- Views of one page use underlined `PageTabs` (or `.line-tabs` links) under the header. `Segmented` is for filters and modes inside a view. A disabled option passes its reason through `reasons`.
+- Views of one page use underlined `PageTabs` (or `.line-tabs` links) under the header. `Segmented` is for filters and modes inside a view. A disabled option passes its reason through `reasons`. Links to other addresses use `aria-current`. Reserve ARIA tabs for a keyboard tablist with arrow keys, focus management and linked panels.
+- Use native checkboxes and radio buttons with text labels. Use a button with `role="switch"`, `aria-checked` and the shared `.switch` class for an immediate on/off setting.
+- Match input and button heights within a row with `.input.compact`. Keep stacked form fields at their default size.
 - Buttons are 32 px, or 28 px with `.sm` in dense rows and cards; a phone keeps 40 px for a page's main action (`.lg`). A disabled button shows muted text on an outline; give it a `title` that says why when nothing beside it does.
 - Text sizes come from 11, 12, 13, 14, 16, 20, 24 and 28 px: 24 px is for figures and the phone page title. Error and handbook titles share `--fs-display`, and the signed-out hero line has its own `--fs-hero`. Monospace is for IDs, numbers and code; a line that reads as words uses the text face, with `.tabular` when it carries counts.
 - `--success`, `--warn`, `--danger` and `--info` mean a state and always come with a label or icon. Data series take `--series-1` to `--series-6` in that order; the order passes the adjacent color-vision checks and holds no status color. Keep any new palette to the same checks: adjacent series stay apart for common color-vision deficiencies and from the status hues.
 - Each area keeps its own icon in [routes.ts](src/routes.ts); reuse the route's icon for links to that area. Disclosures use the interface chevron.
+- Use the spacing scale in theme.css. Use `--space-05` between adjacent marks, `--space-1` inside controls, `--space-2` between controls, `--space-3` between fields, `--space-4` for cards and phone margins, `--space-5` below headings, `--space-6` between blocks and `--space-8` between major sections.
+- Use `--z-raised`, `--z-sticky`, `--z-floating`, `--z-popover`, `--z-toast` and `--z-skip` for shared layers. Use `isolation: isolate` and 1–3 for order within a component. Place a scrim before its surface in the same layer.
+- Use font tokens and viewport queries of the form `(width < 720px)` or `(width >= 720px)` at 720, 960, 1280 and 1680 px. Use container queries for a component's own width. The public boot frame must work before the theme loads.
+- Checkpoint lists, lineage, Benchmarks and Compare checkpoints assign the six series colors by creation order across the whole checkpoint registry, independent of filters. In Compare checkpoints the first selection keeps its color when two collide. Later collisions use the first unused series color. Arena comparisons use selection order. Training uses the first two colors for Primary and Compare.
 - Transitions use `--dur-fast` or `--dur-slow` with `--ease`. Reduced motion turns them off.
+
+## Show the state of a read
+
+| State | Presentation |
+| --- | --- |
+| Initial load | Keep the expected frame with `PanelPending` or `Skeleton` and show a retry on timeout. |
+| Refresh | Keep the last authorized content visible in the same workspace. |
+| Empty list | Use `EmptyState` with the first action. Use `.empty-note` for an inline placeholder. |
+| Filtered list | Use `ListState` with `NO_MATCH` and `CLEAR_FILTERS`. |
+| Read failure | Place a `Banner` beside the affected area with Retry and the last successful reading time. |
+| Stale reading | Pair the value with a warning `StatusBadge`, Stale and the age. |
+| Unreadable item | Keep one Unreadable row, omit links and leave the other rows usable. |
+| Viewer | Keep write controls disabled and use `editorCan(action)` to explain who can act. |
+| Missing component | Use a page-level `EmptyState` naming the component and how to enable it. |
+| Lost connection | Keep the last data and use the shared Data updates delayed notice with a reconnecting state. |
 
 ## Handle session and data lifetime
 
@@ -61,7 +84,9 @@ Write American spelling: color, behavior, normalize, center, meter. Interpolate 
 
 ## Verify through the operator's entry point
 
-From the repository root, run `make build` for type checking and the sealed distribution. Run `make test-browser` for offline browser coverage. To iterate on integrations and cache handling, use the following checks.
+From the repository root, run `make build` for type checking and the sealed distribution. Run `make test-browser` for offline browser coverage. After a build, `.venv/bin/python workbench/tests/gateway_performance.py` measures three signed-in Home visits and reloads, then a minute of idle requests per page. It uses local Chrome with a disposable TLS gateway, a simulated 186 ms round trip and no workcell. Compare medians on the same host. A visible Home heading is the timing endpoint. Simulation includes its live chart.
+
+To iterate on integrations and cache handling, use the following checks.
 
 ```sh
 PYTHONPATH=. python3 workbench/tests/settings_fixture.py --integrations-only

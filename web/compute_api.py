@@ -17,9 +17,12 @@ Machine routes (no browser session; the machine key or a join code):
   PUT  /api/compute/agent/jobs/<run>/files/<name>            upload one file the recipe wrote (X-Content-SHA256)
   GET  /api/compute/agent/jobs/<run>/parents/<phase>/<name>  a pinned file of a parent run, verified
   GET  /api/compute/agent/code/<sha256>.tar.gz               the code bundle a run names
+
+A change or a join whose audit entry could not be written still answers 200, with ``audit_recorded: false``.
 """
 from collections import Counter
 from concurrent.futures import Future
+from contextlib import nullcontext
 import csv
 from datetime import date, timedelta
 import gzip
@@ -36,7 +39,7 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from auth_routes import session_token
+from session import session_token
 from json_request import request_body
 from resource_catalog import ResourceCatalog
 from site_config import site
@@ -44,9 +47,10 @@ from dozo.compute import agent
 from dozo.compute.registry import EDITABLE, LOCAL, PLACED, Conflict, Registry, save_settings
 from dozo.core.execution_revision import execution_manifest
 from dozo.core.paths import CONFIG_DIR, PACKAGE_ROOT
-from dozo.core.research_config import ConfigChanged, research_config
+from dozo.core.research_config import ConfigChanged, research_config, settings_revision
 from dozo.data.integrity import IntegrityError, verified_copy
-from workbench_http import send_file
+from workbench_http import UnfinishedLimit, anonymous_body, send_file, SYSTEM_FAILURES, fault_reply
+from workspace_scope import administrator_write
 
 ACTION = "compute"
 HISTORY = re.compile(r"/api/compute/machines/([a-z0-9][a-z0-9-]{0,47})/history\Z")
@@ -55,6 +59,7 @@ CODE = re.compile(r"/api/compute/agent/code/([0-9a-f]{64})\.tar\.gz\Z")
 JOBS_AGENT = (0, 2)  # Agents from this version run placed study phases.
 SECRET = re.compile(r"secret|credential|token|password|private|\.local\.", re.I)
 _bundles = {}
+_ended_vla = {}  # Old VLA run folders whose worker has ended, with the time of their record. A run never starts twice.
 _lock = threading.Lock()
 
 
@@ -133,18 +138,23 @@ def _scan_jobs(root, hours, numerical=None, *, dashboard=False):
     root, out = Path(root), []
     study_jobs_unavailable = False
     try:
-        from dozo.robot_learning.evaluation import study_runs
-        for folder, row in study_runs.run_records(root, include_linked_root=True):
-            waiting = row["state"] == study_runs.WAITING  # Admitted and pinned; starts when its sweep or study has room.
-            if row["state"] not in study_runs.ACTIVE and not waiting and not _recent(row.get("finished_at"), hours):
+        from dozo.robot_learning.evaluation import study_records
+        for folder, row in study_records.run_records(root, include_linked_root=True):
+            waiting = row["state"] == study_records.WAITING  # Admitted and pinned; starts when its sweep or study has room.
+            if row["state"] not in study_records.ACTIVE and not waiting and not _recent(row.get("finished_at"), hours):
                 continue
-            phase = study_runs.phase_title(row)
-            progress = study_runs.read_progress(folder) if row["state"] == "running" else None
+            phase = study_records.phase_title(row)
+            progress = study_records.read_progress(folder) if row["state"] == "running" else None
+            # A local run that was closed before it started ran nowhere.
+            local = LOCAL if row["state"] in study_records.ACTIVE or row.get("started_at") else ""
             out.append({"id": row["id"], "source": "study", "kind": "Study", "title": f'{row.get("title") or row["study_id"]} · {phase}',
                         "workspace": row["workspace"], "owner": row.get("actor"), "state": "queued" if waiting else row["state"], "created_at": row["created_at"],
                         "started_at": row.get("started_at"), "finished_at": row.get("finished_at"), "progress": progress,
                         "requests": {"gpus": 1 if row.get("needs_gpu") else 0, "note": "GPU" if row.get("needs_gpu") else "CPU only, GPU hidden"},
-                        "machine": "" if waiting else (row.get("remote") or {}).get("machine") or LOCAL, "gpu_index": None,
+                        "_remote_deadline": row.get("deadline") if row.get("remote") else None,
+                        "_gpu_lease": (row.get("remote") or {}).get("gpu_lease"),
+                        "_gpu_memory_gb": (row.get("study_entry") or {}).get("gpu_memory_gb") or 0,
+                        "machine": "" if waiting else (row.get("remote") or {}).get("machine") or local, "gpu_index": None,
                         "href": f"?run={row['id']}#studies"})
     except ImportError:
         pass  # Studies are not installed in this release.
@@ -158,17 +168,28 @@ def _scan_jobs(root, hours, numerical=None, *, dashboard=False):
         from dozo.training import vla_runs
         for folder in vla.iterdir():
             try:
+                written = os.stat(f"{folder}/job.json").st_mtime
+                if not _recent(written, hours):
+                    # Old history stays unread. A long run also has an old record, but its worker holds the lock.
+                    if _ended_vla.get(folder) == written:
+                        continue
+                    with (folder / "owner.lock").open("r+b") as lease:
+                        if not vla_runs.locked(lease):
+                            _ended_vla[folder] = written
+                            continue
                 item = vla_runs.record(folder)
             except Exception:  # An unreadable run must not hide the others.
                 continue
             if item["state"] not in vla_runs.ACTIVE and not _recent(item.get("updated_at"), hours):
                 continue
+            # The record of an interrupted run still holds the time of its start: no worker was left to write the end.
+            ended = item.get("updated_at") if item["state"] not in vla_runs.ACTIVE and item["state"] != "interrupted" else None
             indices = item.get("gpu_indices") or ([item["gpu_index"]] if item.get("gpu_index") is not None else [])
             out.append({"id": item["id"], "source": "vla", "kind": "Benchmark" if item.get("kind") == "benchmark" else "Training",
                         "title": item.get("label") or item["id"], "_parent": item.get("parent_id") if item.get("kind") == "benchmark" else None,
                         "workspace": None, "owner": None,
                         "state": "running" if item["state"] in vla_runs.ACTIVE else item["state"], "created_at": item.get("created_at"),
-                        "started_at": item.get("started_at"), "finished_at": item.get("updated_at") if item["state"] not in vla_runs.ACTIVE else None,
+                        "started_at": item.get("started_at"), "finished_at": ended,
                         "progress": None, "requests": {"gpus": max(1, len(indices)), "note": None}, "machine": LOCAL,
                         "gpu_indices": indices, "gpu_index": indices[0] if indices else None, "href": f"?view=runs&job={item['id']}#training"})
     try:
@@ -178,6 +199,7 @@ def _scan_jobs(root, hours, numerical=None, *, dashboard=False):
         for row in numerical:
             out.append({"id": row["id"], "source": "training", "kind": "Training", "title": f'Train {row.get("recipe") or "model"} · {row["epochs"]} epochs',
                         "workspace": None, "owner": None, "state": row["state"], "created_at": row["created_at"], "started_at": row.get("meter_start"),
+                        "start_unknown": bool(row.get("start_unknown")),
                         "_meter_id": row.get("meter_id"),
                         "finished_at": row.get("stop", row.get("updated_at")) if row["state"] not in ("queued", "running") else None,
                         "progress": {"stage": "Epoch", "done": row.get("epoch") or 0, "total": row["epochs"]} if row["state"] == "running" else None,
@@ -278,9 +300,40 @@ def placement_snapshot(server, job_rows=None):
     reg = registry(server)
     hold, config = reg.hold()["on"], reg.config
     rows = job_rows if job_rows is not None else jobs(server.launch_root, config)
-    active = Counter(j["machine"] for j in rows if j["state"] in ("queued", "running", "starting"))
+    running = [j for j in rows if j["state"] in ("queued", "running", "starting")]
+    active = Counter(j["machine"] for j in running)
+    gpu_runs = {}
+    for j in running:
+        if j["source"] == "study" and j["requests"]["gpus"]:
+            gpu_runs.setdefault(j["machine"], []).append(j)
     machine_rows = [(m, reg.latest(m["id"])) for m in reg.machines()]
-    return hold, config, active, machine_rows
+    return hold, config, active, gpu_runs, machine_rows
+
+
+def _free_cards(sample, runs, reserve):
+    """Free bytes of each card that can take another run, and whether placed runs reduced them.
+
+    A run needs time to load before a sample shows its memory, so its declared memory is reserved on the card with
+    the most free memory, which is the one the agent takes. An agent from 0.3.4 gives every run a card of its own
+    and reports which cards are held."""
+    gpus = (sample or {}).get("gpus") or []
+    free = [max(0, (g.get("memory_total") or 0) - (g.get("memory_used") or 0) - reserve) for g in gpus if not g.get("held")]
+    exclusive = any("held" in g for g in gpus)
+    pending = [j for j in runs if j["state"] == "queued" or (j["started_at"] or 0) > sample["time"]] if gpus else []
+    if exclusive:
+        # Of the runs the sample could show, the latest have no card yet. A held card may also belong to a helper
+        # of a closed run, so it never stands for a run that is still queued.
+        seen = sorted((j for j in runs if j not in pending), key=lambda j: j["started_at"] or 0)
+        pending += seen[len(gpus) - len(free):]
+    for run in sorted(pending, key=lambda j: j["_gpu_memory_gb"], reverse=True):
+        if not free:
+            break
+        card = free.index(max(free))
+        if exclusive:
+            del free[card]
+        else:
+            free[card] = max(0, free[card] - run["_gpu_memory_gb"] * 2**30)
+    return free, bool(pending)
 
 
 def candidates(server, workspace, needs_gpu, job_rows=None, gpu_memory_gb=None, now=None):
@@ -289,7 +342,7 @@ def candidates(server, workspace, needs_gpu, job_rows=None, gpu_memory_gb=None, 
 
 def placement_candidates(snapshot, workspace, needs_gpu, gpu_memory_gb=None, now=None):
     """Named and automatic placement eligibility for a study in this workspace."""
-    hold, config, active, machine_rows = snapshot
+    hold, config, active, gpu_runs, machine_rows = snapshot
     window = config["night_window"]
     out = []
     for m, sample in machine_rows:
@@ -297,8 +350,9 @@ def placement_candidates(snapshot, workspace, needs_gpu, gpu_memory_gb=None, now
         gpus = (sample or {}).get("gpus") or []
         status = _status(sample, config, m["paused"])
         reserve = rules["keep_free_gb"] * 2**30
-        free = [max(0, (g.get("memory_total") or 0) - (g.get("memory_used") or 0) - reserve) for g in gpus]
+        free, reserved = _free_cards(sample, gpu_runs.get(m["id"], []), reserve)
         best = max(free, default=0)
+        after = f"the {rules['keep_free_gb']:g} GB reserve" + (" and the runs already placed" if reserved else "")
         need = (gpu_memory_gb or 0) * 2**30
         reason = ("New jobs are held on every machine." if hold else
                   "Studies are not scheduled on registered machines." if "studies" not in config["scheduled"] else
@@ -312,9 +366,10 @@ def placement_candidates(snapshot, workspace, needs_gpu, gpu_memory_gb=None, now
                   (f"Available nights{' and weekends' if window['weekends'] else ''} "
                    f"({window['start_hour']:02d}:00–{window['end_hour']:02d}:00).")
                   if rules["availability"] == "nights" and not in_night_window(config, now) else
-                  f"Needs {gpu_memory_gb:g} GB free on one GPU; {best / 2**30:.1f} GB is free after the {rules['keep_free_gb']:g} GB reserve."
+                  "A study run holds every GPU." if needs_gpu and not free else
+                  f"Needs {gpu_memory_gb:g} GB free on one GPU; {best / 2**30:.1f} GB is free after {after}."
                   if needs_gpu and need and best < need else
-                  f"No GPU memory is free after the {rules['keep_free_gb']:g} GB reserve." if needs_gpu and best <= 0 else None)
+                  f"No GPU memory is free after {after}." if needs_gpu and best <= 0 else None)
         load = sum(g.get("util") or 0 for g in gpus) / len(gpus) if gpus else 0
         out.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "gpus": len(gpus), "active": active[m["id"]],
                     "max_jobs": rules["max_jobs"], "load": round(load, 1), "availability": rules["availability"],
@@ -345,48 +400,50 @@ def place(server, workspace, entry, choice):
 def bundle(root, module, expected_revision=None):
     """A deterministic archive of the code a study recipe runs: the dozo package, the recipe's package and configs.
 
-    Only Python sources and JSON travel; names that look like credentials or local overrides are left out.
-    Returns the SHA-256 and size of the archive, cached under var/dozo/compute/code.
+    It holds files the code revision covers. Only Python sources and JSON travel; names that look like
+    credentials are left out. Returns the SHA-256 and size of the archive, cached under var/dozo/compute/code,
+    and the revision of the settings the recipe reads from it.
     """
-    from dozo.robot_learning.evaluation import study_runs
+    from dozo.robot_learning.evaluation import study_records
     top = module.split(".")[0]
     revision, manifest = execution_manifest(PACKAGE_ROOT, module)
     if expected_revision and (revision or {}).get("revision") != expected_revision:
         raise ValueError("The recipe sources changed after this run was admitted.")
-    if not any(name.split("/", 1)[0] == top for name in manifest):
-        raise ValueError(f"The recipe module {module} is not installed on the gateway.")
     key = (top, revision["revision"]) if revision and not revision["dirty"] else None
     cache = Path(root) / "var/dozo/compute/code"
     if key in _bundles and (cache / f"{_bundles[key]['sha256']}.tar.gz").is_file():
         return _bundles[key]
-    buffer = io.BytesIO()
+    buffer, profile = io.BytesIO(), None
     with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as packed, tarfile.open(fileobj=packed, mode="w", format=tarfile.GNU_FORMAT) as tar:
         for name, (path, digest) in sorted(manifest.items()):
             # Single-file recipes are keyed by import name in the runtime manifest.
-            if "/" not in name:
+            if name == top:
                 name = path.name
             elif (path.suffix not in (".py", ".json") or SECRET.search(path.name)
-                    or path.name == "workbench.overrides.json" or name.startswith("configs/robot_learning/extensions/")
-                    or any(part.startswith(".") for part in name.split("/"))):
+                    or name.startswith("configs/robot_learning/extensions/")
+                    or not agent.CODE_NAME.fullmatch(name) or any(part.startswith(".") for part in name.split("/"))):
                 continue
             elif path.is_symlink():
                 # A deployed profile may name a curated example. Ship its bytes at the profile path.
                 path = path.resolve(strict=True)
                 if (not name.startswith("configs/") or not name.endswith(".json") or path.suffix != ".json"
                         or not path.is_relative_to((CONFIG_DIR.parent / "examples").resolve())
-                        or SECRET.search(path.name) or path.name == "workbench.overrides.json"):
+                        or SECRET.search(path.name)):
                     continue
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError(f"The recipe sources changed during packaging: {name}.")
+            if name == "configs/research/workbench.json":
+                profile = data
             info = tarfile.TarInfo(name)
             info.size, info.mode, info.mtime = len(data), 0o644, 0
             tar.addfile(info, io.BytesIO(data))
     # Recheck admission before publishing the archive to the cache.
-    if expected_revision and (study_runs.code_revision(module) or {}).get("revision") != expected_revision:
+    if expected_revision and (study_records.code_revision(module) or {}).get("revision") != expected_revision:
         raise ValueError("The recipe sources changed after this run was admitted.")
     data = buffer.getvalue()
-    result = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+    result = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
+              "settings_revision": settings_revision(profile) if profile else None}
     cache.mkdir(parents=True, exist_ok=True)
     target = cache / f"{result['sha256']}.tar.gz"
     if not target.is_file():
@@ -515,6 +572,21 @@ def _principal(h):
     return actor
 
 
+def _audit(h, user, action, target):
+    """Write the audit entry of a committed change. Returns the fields to add to its reply.
+
+    The entry is in another database than the change. When it cannot be written, the caller still has to learn
+    that the change is active, and a one-time code or machine key in the reply exists nowhere else.
+    """
+    try:
+        with h.server.accounts.transaction() as db:
+            h.server.accounts._audit(db, user, action, target)
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).exception("The audit entry of %s by %s for %s was not written", action, user, target)
+        return {"audit_recorded": False}
+    return {}
+
+
 def serve(h, path, actor):
     reg = registry(h.server)
     try:
@@ -578,10 +650,10 @@ def serve(h, path, actor):
             body = request_body(h, reg.config["max_request_bytes"])
             if not isinstance(body, dict) or "revision" not in body or set(body) - {"revision", *EDITABLE}:
                 raise ValueError("Send the revision you edited and the night window or scheduled kinds.")
-            saved = save_settings(h.server.launch_root, body["revision"], {k: body[k] for k in EDITABLE if k in body})
-            with h.server.accounts.transaction() as db:
-                h.server.accounts._audit(db, current["user"], "compute_settings", saved["revision"][:12])
-            return h.json_reply(200, {"config": {k: saved[k] for k in ("night_window", "scheduled", "revision")}})
+            with administrator_write(h):
+                saved = save_settings(h.server.launch_root, body["revision"], {k: body[k] for k in EDITABLE if k in body})
+            audit = _audit(h, current["user"], "compute_settings", saved["revision"][:12])
+            return h.json_reply(200, {**audit, "config": {k: saved[k] for k in ("night_window", "scheduled", "revision")}})
         match = HISTORY.fullmatch(path)
         if match and h.command in ("GET", "HEAD"):
             recent = parse_qs(urlsplit(h.path).query).get("window") == ["recent"]
@@ -596,7 +668,8 @@ def serve(h, path, actor):
             if action == "create_join":
                 if set(body) - {"action", "name", "kind", "rules"}:
                     raise ValueError("Unexpected fields.")
-                result = reg.create_join(current["user"], body.get("name"), body.get("kind"), body.get("rules", {}))
+                with administrator_write(h):
+                    result = reg.create_join(current["user"], body.get("name"), body.get("kind"), body.get("rules", {}))
             elif action in ("update", "pause"):
                 if body.get("id") == LOCAL:
                     raise ValueError(f"{site()['labels']['research']} is managed by its deployment.")
@@ -604,39 +677,41 @@ def serve(h, path, actor):
                     raise ValueError("Unexpected fields.")
                 if action == "pause" and (set(body) != {"action", "id", "revision", "paused"} or type(body["paused"]) is not bool):
                     raise ValueError("Send the machine, its revision and paused true or false.")
-                reg.change(body.get("id"), body.get("revision"), name=body.get("name"), rules=body.get("rules"), paused=body.get("paused"))
+                with administrator_write(h):
+                    reg.change(body.get("id"), body.get("revision"), name=body.get("name"), rules=body.get("rules"), paused=body.get("paused"))
                 result = {}
             elif action == "hold":
                 if set(body) != {"action", "hold"}:
                     raise ValueError("Send hold true or false.")
-                reg.set_hold(current["user"], body["hold"])
+                with administrator_write(h):
+                    reg.set_hold(current["user"], body["hold"])
                 result = {"hold": reg.hold()}
             elif action == "remove":
                 if set(body) != {"action", "id", "confirmation"}:
                     raise ValueError("Send the machine and its ID as confirmation.")
                 from dozo.robot_learning.evaluation import study_runs
-                reg.remove(body["id"], body["confirmation"])
+                with administrator_write(h):
+                    reg.remove(body["id"], body["confirmation"])
                 study_runs.remote_removed(h.server.launch_root, body["id"])
                 result = {}
             else:
                 raise ValueError("Unknown compute action.")
-            with h.server.accounts.transaction() as db:
-                h.server.accounts._audit(db, current["user"], "compute_" + action, str(body.get("id") or body.get("name") or body.get("hold")))
-            return h.json_reply(200, {**result, "machines": machines(reg, True)})
+            audit = _audit(h, current["user"], "compute_" + action, str(body.get("id") or body.get("name") or body.get("hold")))
+            if action == "remove" and not audit:
+                reg.finish_removal(body["id"])  # Until here, the same request completes a removal that stopped halfway.
+            return h.json_reply(200, {**result, **audit, "machines": machines(reg, True)})
         return h.json_reply(404 if h.command in ("GET", "HEAD") else 405, {"error": "Unknown compute route."})
     except KeyError:
         return h.json_reply(404, {"error": "This machine is not registered."})
-    except PermissionError as error:
-        return h.json_reply(403, {"error": str(error)})
     except Conflict as error:
         return h.json_reply(409, {"error": str(error)})
     except (ValueError, TypeError) as error:
         return h.json_reply(400, {"error": str(error)})
-    except (OSError, sqlite3.Error):
-        return h.json_reply(503, {"error": "Compute records are unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(h, exc, "Compute records are unavailable.")
 
 
-def serve_agent(h, path):
+def serve_agent(h, path, actor):
     """Requests from machines: never with a browser cookie or origin."""
     if h.headers.get("Origin") or h.headers.get("Cookie"):
         return h.json_reply(403, {"error": "Machine routes do not accept browser requests."})
@@ -658,28 +733,27 @@ def serve_agent(h, path):
             return _serve_job(h, reg, path)
         if h.command != "POST":
             return h.json_reply(405, {"error": "Use POST."})
-        body = request_body(h, reg.config["max_request_bytes"])
+        with nullcontext() if _known_machine(reg, h) else anonymous_body(h):
+            body = request_body(h, reg.config["max_request_bytes"])
         if path == "/api/compute/agent/join":
             if set(body) - {"code", "hardware"}:
                 raise ValueError("Send the join code and the hardware.")
             result = reg.join(body.get("code"), body.get("hardware"))
-            with h.server.accounts.transaction() as db:
-                h.server.accounts._audit(db, "machine", "compute_join", result["machine"])
-            return h.json_reply(200, result)
+            return h.json_reply(200, {**result, **_audit(h, "machine", "compute_join", result["machine"])})
         if path == "/api/compute/agent/heartbeat":
             reply = reg.heartbeat(_key(h), body)
             from dozo.robot_learning.evaluation import study_runs
             reply["jobs"] = study_runs.remote_assignments(h.server.launch_root, reply["machine"])
             return h.json_reply(200, reply)
         return h.json_reply(404, {"error": "Unknown machine route."})
-    except PermissionError as error:
-        return h.json_reply(401, {"error": str(error)})
+    except UnfinishedLimit as error:
+        return h.json_reply(503, {"error": str(error)})
     except Conflict as error:
         return h.json_reply(409, {"error": str(error)})
     except (ValueError, TypeError) as error:
         return h.json_reply(400, {"error": str(error)})
-    except (OSError, sqlite3.Error):
-        return h.json_reply(503, {"error": "Compute records are unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(h, exc, "Compute records are unavailable.", permission_status=401)
 
 
 def gateway_ca(root):
@@ -701,6 +775,16 @@ def gateway_ca(root):
 def _key(h):
     auth = h.headers.get("Authorization", "")
     return auth[7:] if auth.startswith("Bearer ") else None
+
+
+def _known_machine(reg, h):
+    """Whether the request shows the key of a registered machine, which may take its time for the body."""
+    try:
+        return bool(reg.authenticate(_key(h)))
+    except PermissionError as error:
+        if error.errno is not None:
+            raise
+        return False
 
 
 def _serve_job(h, reg, path):
@@ -731,24 +815,26 @@ def _serve_job(h, reg, path):
             return h.json_reply(405, {"error": "Use POST."})
         body = request_body(h, 2 << 20)
         if action == "start":
-            spec = study_runs.remote_start(root, machine, run, body.get("claim"))
+            spec = study_runs.remote_start(root, machine, run, body.get("claim"), body.get("gpu_timing"))
             try:
                 sha = spec.pop("pinned_bundle")
                 expected = spec.pop("admitted_code") or {}
                 if not sha:
                     revision = expected["revision"] if expected.get("source") in ("checkout-runtime", "installed-runtime") else None
                     candidate = bundle(root, spec["module"], revision)
-                    sha = study_runs.remote_code(root, machine, run, candidate["sha256"])
+                    sha = study_runs.remote_code(root, machine, run, candidate["sha256"], candidate["settings_revision"])
                 path = Path(root) / "var/dozo/compute/code" / f"{sha}.tar.gz"
                 spec["code"] = {"sha256": sha, "size": path.stat().st_size}
             except Exception as exc:  # Without code the run cannot start; say why on the run.
                 study_runs.remote_finish(root, machine, run, None, problem=f"The code bundle could not be built: {exc}")
                 raise ValueError(f"The code bundle could not be built: {exc}") from exc
+            # Building the bundle uses part of the original budget. Send only what remains.
+            spec["timeout_s"] = max(0., spec["deadline"] - time.time())
             return h.json_reply(200, spec)
         if action == "report":
-            if set(body) - {"progress", "log", "log_offset", "log_b64"}:
+            if set(body) - {"progress", "log", "log_offset", "log_b64", "gpu_lease"}:
                 raise ValueError("Send progress and log output.")
-            return h.json_reply(200, study_runs.remote_report(root, machine, run, body.get("progress"), body.get("log"), body.get("log_offset"), body.get("log_b64")))
+            return h.json_reply(200, study_runs.remote_report(root, machine, run, body.get("progress"), body.get("log"), body.get("log_offset"), body.get("log_b64"), body.get("gpu_lease")))
         problem = body.get("problem")
         if set(body) - {"exit_code", "stopped", "problem", "artifacts", "runtime", "log_bytes"} or body.get("stopped") not in (None, "cancelled", "timeout") \
                 or problem is not None and (not isinstance(problem, str) or len(problem) > 300):

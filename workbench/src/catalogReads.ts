@@ -1,7 +1,7 @@
 // Shared rules for the workbench's polled API reads ("catalogs"): which lists and detail records are tracked,
 // which writes make them stale, how often to poll, how failures back off, and the state of the "Data updates
 // delayed" notice. usePoll in data.ts and readSnapshot in responseCache.ts apply these rules to every read;
-// ui/Toasts.tsx renders the notice from `readDelay`; individual readers use `temporaryReadFailure`,
+// shell/Toasts.tsx renders the notice from `readDelay`; individual readers use `temporaryReadFailure`,
 // `retryDelay` and `relatedWrite` directly. Timing values come from the site profile (`site.ui`, in ms).
 import {site} from "./site";
 
@@ -70,7 +70,9 @@ const affects: Record<string, string[]> = {
   integrations:["integrations", "training", "scenes", "hub"], arena:["arena"],
   runs:["runs", "data", "sim", "training", "arena"], sim:["runs", "data", "sim", "training", "arena"],
   launch:["runs", "data", "sim", "training", "arena"], research:["research", "training", "data"],
-  studies:["studies"],
+  studies:["studies"], compute:["compute", "studies"],
+  notifications:["notifications"], home:["home"], calibrations:["calibrations"],
+  table:[], "workcell-controls":[],
   // An RSI write starts or cancels its generation runs, which Studies lists.
   rsi:["rsi", "studies"],
 };
@@ -92,12 +94,14 @@ export function relatedWrite(read: string, path?: string) {
   if (path.startsWith("/api/hardware/")) return target === "/api/hardware/instances" || target === "/api/hardware/observations";
   if (path === "/api/workcell/admission") return [path, "/api/launch"].includes(new URL(read, location.href).pathname);
   const group = path.split("/")[2];
-  const readGroup = new URL(read, location.href).pathname.split("/")[2];
-  if (group === "ra" && /^\/api\/ra\/(?:settings|keys|models(?:\/refresh)?|sessions(?:\/[^/]+(?:\/(?:rename|archive|pin))?)?)$/.test(path)) return readGroup === "ra";
+  const readGroup = target.split("/")[2];
+  // An approval can authorize an assistant tool to change a different workspace resource.
+  if (group === "ra") return readGroup === "ra" || path.endsWith("/approvals");
   return !affects[group] || affects[group].includes(readGroup);
 }
 
 /**
+ * A caller can supply a predicate for a domain-specific response shape.
  * The delay in ms before the next poll of `url` after it returned `value`. A list of training runs, checkpoints,
  * scene recordings, Hugging Face imports or assistant conversations, or a single training run, experiment
  * report, scene recording, import or simulation run, keeps the caller's `interval` while any entry is in an
@@ -105,19 +109,25 @@ export function relatedWrite(read: string, path?: string) {
  * to at least `site.ui.catalog_poll_ms`. Every other read, and every response with live readiness, keeps
  * `interval`.
  */
-export function readInterval(url: string, value: unknown, interval: number) {
+export function readInterval<T>(url: string, value: T, interval: number, active?: (value: T) => boolean) {
   const address = new URL(url, location.href);
   if (address.origin !== location.origin || !value || typeof value !== "object") return interval;
   const path = address.pathname;
   const payload = value as Record<string, unknown>;
+  if (active) return active(value) ? interval : Math.max(interval, site.ui.catalog_poll_ms);
   if (includesLiveReadiness(url)) return interval;
   const dynamic = ["/api/training/jobs","/api/training/vla","/api/scenes/runs","/api/hub/imports","/api/ra/sessions"].includes(path);
   const detail = /^\/api\/(?:training\/(?:jobs|vla\/runs)|scenes\/runs|hub\/imports|runs)\/[^/]+(?:\/status)?$/.test(path);
   if (!dynamic && !detail) return interval;
   const rows = dynamic ? payload.jobs ?? payload.runs ?? payload.imports ?? payload.sessions : [payload];
   if (!Array.isArray(rows)) return interval;
-  return rows.some(r => ["queued","starting","running","preparing","downloading","verifying","cancelling"].includes(r?.state))
+  return rows.some(r => isActive(r?.state))
     ? interval : Math.max(interval, site.ui.catalog_poll_ms);
+}
+
+const activeStates = new Set(["queued", "starting", "running", "preparing", "downloading", "verifying", "cancelling"]);
+export function isActive(state?: string) {
+  return !!state && activeStates.has(state);
 }
 
 // Responses without a validator can contain identical JSON in a new object.
@@ -254,7 +264,7 @@ export function reportCatalogRead(key: string, outcome: "success" | "temporary" 
   publish();
 }
 /**
- * The "Data updates delayed" notice as an external store for `useSyncExternalStore` (ui/Toasts.tsx).
+ * The "Data updates delayed" notice as an external store for `useSyncExternalStore` (shell/Toasts.tsx).
  * `current()` is null or `{labels, lastRead}` with `lastRead` in ms since the epoch or null. `dismiss` hides the
  * outages on screen until they recover; `retry` re-reads every resource in a visible outage at once.
  */

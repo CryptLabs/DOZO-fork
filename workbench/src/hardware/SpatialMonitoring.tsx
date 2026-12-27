@@ -86,16 +86,16 @@ export function DeviceSelect({catalog, value, label, onChange}: {
  */
 export function metricGroups(catalog:MonitoringCatalog, sourceId:string) {
   const source = catalog.sources.find(row => row.id === sourceId);
-  if (source) return [{name:source.label, metrics:source.metrics}];
+  if (source) return [{id:source.id, name:source.label, metrics:source.metrics}];
   const instanceMetrics = Object.keys(catalog.names).filter(id => instanceForMetric(id) !== null);
   const has = (id:string) => catalog.sources.some(row => row.id === id);
   const peripherals = catalog.sources.filter(row => row.id === "camera" || row.id === "arm_A" || row.id === "arm_B");
   return [
-    {name:siteLabels.research, metrics:researchMetrics},
-    ...(has("workcell") ? [{name:siteLabels.workcell + " telemetry", metrics:onboardMetrics}] : []),
-    ...peripherals.map(row => ({name:row.label, metrics:row.id === "camera" ? cameraMetrics : armMetrics(row.id)})),
-    ...(peripherals.length ? [{name:"Sensors & motion", metrics:combinedMetrics}] : []),
-    ...(instanceMetrics.length ? [{name:"Registered hardware", metrics:instanceMetrics}] : []),
+    {id:"research", name:siteLabels.research, metrics:researchMetrics},
+    ...(has("workcell") ? [{id:"workcell", name:siteLabels.workcell + " telemetry", metrics:onboardMetrics}] : []),
+    ...peripherals.map(row => ({id:row.id, name:row.label, metrics:row.id === "camera" ? cameraMetrics : armMetrics(row.id)})),
+    ...(peripherals.length ? [{id:"combined", name:"Sensors & motion", metrics:combinedMetrics}] : []),
+    ...(instanceMetrics.length ? [{id:"registered", name:"Registered hardware", metrics:instanceMetrics}] : []),
   ];
 }
 

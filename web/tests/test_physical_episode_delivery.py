@@ -236,7 +236,7 @@ class PhysicalDeliveryTest(unittest.TestCase):
             req.headers.update({"X-Dozo-Config":cfg.revision,"X-Dozo-VLA-Config":vla_runs.catalog()[2]})
             req.gpu_status = lambda **kwargs: {"ready":True}
             if authorize(req,path,caller,caller["workspace"]):
-                serve_research(req,path,writing=True)
+                serve_research(req,path)
             return req
         with patch.object(vla_runs,"readiness",return_value={"ready":True}), patch.object(vla_runs.gpu_devices,"inventory",return_value=cards), patch.object(vla_runs.subprocess,"Popen") as worker:
             self.assertEqual(launch([dict(sources[1],split="train"),sources[2]]).status,400)

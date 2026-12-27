@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from dozo.core.paths import CONFIG_DIR
-from dozo.core.records import write_json
+from dozo.core.records import digest_json, file_hash, write_json
 
 CONFIG_PATH = CONFIG_DIR / "simulation/grasp.json"
 
@@ -33,6 +33,70 @@ _SCHEMA = {
                "position_gains": "6p", "arm_max_force_nm": "p", "jaw_max_force_nm": "p",
                "joint_damping": "z", "joint_armature": "z"},
 }
+
+
+class TargetMissed(ValueError):
+    """The camera shows the cube and the selected pixel is not on it. The model failed, not the software."""
+
+
+def rejected_target(areas_px, accepted_px):
+    """Blame the model only if some surface in the image could be the cube. A blank frame is a fault of the run."""
+    low, high = accepted_px
+    return TargetMissed if any(low <= area <= high for area in areas_px) else ValueError
+
+
+def yellow_centroid(image, pick, settings, engine):
+    """Centroid in pixel coordinates of the eligible component containing the selected pixel.
+
+    Both built-in grasp launchers supply RGB uint8[height,width,3]. The scene editor's calibrated
+    selector projects the chosen pixel directly and must not inherit this color correction.
+    """
+    import numpy as np
+    from scipy.ndimage import label
+
+    width, height = settings["scene"]["image_size_px"]
+    mask = settings[engine]["yellow_mask"]
+    u, v = pick["u"], pick["v"]
+    red, green, blue = image.astype(float).transpose(2, 0, 1)
+    yellow = ((red > mask["min_red"]) & (green > mask["min_green_red_ratio"] * red)
+              & (blue < mask["max_blue_green_ratio"] * green))
+    if engine == "mujoco":
+        yellow &= green > mask["min_green"]
+        found = pick["found"]
+        absent, missed, size = ("Model did not select a visible grasp target", "Selected pixel missed the yellow surface",
+                                "Selected surface area outside the block-size range")
+    else:
+        # The multi-turn Isaac policy can select another point without a one-shot found flag.
+        found = pick.get("found", True)
+        absent, missed, size = ("The policy did not select a visible block", "The policy pixel missed the yellow block",
+                                "Selected region outside expected block size")
+    components, _ = label(yellow)
+    rejected = rejected_target(np.bincount(components.ravel())[1:], mask["area_px"])
+    if not found or not (0 <= u < width and 0 <= v < height):
+        raise rejected(absent)
+    hit = components[v, u]
+    if not hit:
+        raise rejected(missed)
+    ys, xs = np.where(components == hit)
+    if not mask["area_px"][0] <= len(xs) <= mask["area_px"][1]:
+        raise rejected(size)
+    return xs.mean(), ys.mean()
+
+
+def replay_command(directory, width, height, fps):
+    """Encode native RGB frames at the render cadence used by the simulation clock."""
+    return ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{width}x{height}", "-r", str(fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", str(directory / "replay.mp4")]
+
+
+def publish_replay(directory, public, prefix):
+    """Keep the last complete public replay until the replacement is ready."""
+    import shutil
+
+    tmp = public / f"{prefix}-replay.tmp"
+    shutil.copyfile(directory / "replay.mp4", tmp)
+    tmp.replace(public / f"{prefix}-replay.mp4")
 
 
 def _check(value, spec, key):
@@ -99,6 +163,13 @@ def grasp_revision(settings):
     return hashlib.sha256(json.dumps(settings, separators=(",", ":"), sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def simulator_revision(folder, *scripts):
+    """Digest the code that builds, steps and grades the scene: an engine's scripts and the modules both engines share."""
+    package = Path(__file__).resolve().parents[1]
+    sources = [*(folder / name for name in scripts), Path(__file__), package / "scenes/action_schema.py"]
+    return digest_json({source.name: file_hash(source) for source in sources})
+
+
 def archive_grasp_settings(directory, settings):
     """Publish the effective plan before initializing physics, also for failed runs."""
     revision = grasp_revision(settings)
@@ -109,3 +180,28 @@ def archive_grasp_settings(directory, settings):
 def passed_grasp(evaluation, minimum_mm, bilateral_fraction, table_steps):
     return (minimum_mm >= evaluation["min_lift_mm"] and bilateral_fraction >= evaluation["min_bilateral_fraction"]
             and table_steps <= evaluation["max_table_contact_steps"])
+
+
+def hold_metrics(evaluation, samples, seconds):
+    """Score a complete hold from per-physics-step (lift in mm, touching pad count, table contact).
+
+    Each caller owns its sampling window and duration. An incomplete or budget-censored trial
+    has no measured verdict and must be handled before this step.
+    """
+    steps = len(samples)
+    if not steps:
+        raise ValueError("A complete hold requires native measurements.")
+    minimum = min(height for height, _, _ in samples)
+    bilateral = sum(pads == 2 for _, pads, _ in samples) / steps
+    supports = sum(table for _, _, table in samples)
+    return dict(minimum_hold_lift_mm=minimum, bilateral_hold_fraction=bilateral, table_contact_steps=supports,
+                hold_steps=steps, hold_seconds=seconds, task_success=passed_grasp(evaluation, minimum, bilateral, supports))
+
+
+def grasp_result(metrics):
+    """The built-in Simulation page reads a flat status and the five complete hold measurements."""
+    if metrics.get("task_success") is None:
+        raise ValueError("An incomplete hold has no grasp verdict.")
+    return dict(status="grasp_passed" if metrics["task_success"] else "grasp_failed",
+                **{key: metrics[key] for key in ("minimum_hold_lift_mm", "bilateral_hold_fraction",
+                                                  "table_contact_steps", "hold_steps", "hold_seconds")})

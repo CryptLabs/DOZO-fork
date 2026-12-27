@@ -24,6 +24,7 @@ class ArenaSnapshot:
         self.public_lock = threading.Lock()
         self.public()
         self.lab = None
+        self.scores = {}
         try:
             cached = json.loads(self.path.read_bytes())
             if all(isinstance(cached[key], list) for key in ("lab", "lab_suites", "checkpoints", "lab_attempts")):
@@ -44,7 +45,7 @@ class ArenaSnapshot:
             return self.published
 
     def refresh_local(self):
-        local = lab.overview(self.root, self.public()["models"])
+        local = lab.overview(self.root, self.public()["models"], scores=self.scores)
         if local != self.lab:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             write_json(self.path, local)

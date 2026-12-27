@@ -1,11 +1,11 @@
 // Model arena → Overview, the arena's landing page: every model against the benchmarks that matter, as a matrix of
-// score cells grouped by publisher, with summary cards above it. ArenaPage passes the /api/arena snapshot (models,
+// score cells grouped by publisher, with counts in the header. ArenaPage passes the /api/arena snapshot (models,
 // published values, lab results of this workspace, imported boards and the user's matrix preferences). The operator
 // searches and filters rows, ranks by all results or the same protocol only, colors within a column or on 0–100,
 // picks up to four models for Compare (kept for this browser tab), opens a cell's leaderboard, run or imported board,
 // and chooses the columns in the Columns drawer (ArenaColumns saves them). Nothing else here writes.
 // Source: design/prototype/ArenaMatrix.dc.html. Columns: ArenaColumns.tsx. Data: matrixData.ts.
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import { EmptyState, Icon, Segmented, Time } from "../../ui";
 import type { Arena, MatrixPreferences } from "./arenaApi";
 import { arenaAttention, arenaHref, budgetLabel, fitRow } from "./arenaModel";
@@ -20,7 +20,7 @@ import { plural } from "../../ui/plural";
 const ORDER: Band[] = ["official", "papers", "lab", "imported"];
 
 /** The cell under the pointer or focus, with the viewport position (px) of its bottom-left corner for the hover card. */
-type Hover = { row: Row; column: Column; cell: Cell; x: number; y: number };
+type Hover = { row: Row; column: Column; cell: Cell; target: HTMLAnchorElement };
 /** A cell's rank in words, such as "Publisher rank #5 of 14", or "not ranked". */
 const rankLabel = ({ rank }: Cell) => rank ? rank.scope + " rank " + rank.text.replace("/", " of ") : "not ranked";
 
@@ -107,7 +107,7 @@ export default function ArenaMatrix({ arena, refresh, pending }: { arena: Arena 
   const [publishers, setPublishers] = useState<string[]>([]);
   // The Fits filter: "" for any budget, otherwise one of the `fits` IDs below.
   const [fitOn, setFitOn] = useState("");
-  const [hover, setHover] = useState<Hover | null>(null);
+  const preview = useRef<(value: Hover | null) => void>(null);
   // The tab's Compare selection. With variants as rows, the Compare link compares the exact checkpoints picked.
   const { picks, href: compareHref } = useCompareSelection(variantRows);
 
@@ -137,28 +137,13 @@ export default function ArenaMatrix({ arena, refresh, pending }: { arena: Arena 
   const visible = groups.map(g => ({ ...g, rows: g.rows.filter(r => keep(r, g)) })).filter(g => g.rows.length);
   const rowCount = visible.reduce((n, g) => n + g.rows.length, 0);
 
-  // Summary cards.
-  // Base models (no parent, not a RoboDojo entrant) for the Models card, and the entrants for the footer.
+  // Count base models separately from variants and unmatched entrants.
   const bases = arena?.models.filter(m => !m.parent_model && m.family !== "robodojo-entries") ?? [];
   const entrantModels = arena?.models.filter(m => m.family === "robodojo-entries") ?? [];
-  // The featured card: each official RoboDojo board except the agent track, with its leader by publisher rank and
-  // the best-ranked tracked model (named by its base model when it is a variant).
-  const official = Object.keys(arena?.protocols ?? {}).filter(id => id.startsWith("robodojo") && id !== "robodojo-agent");
-  const board = !arena ? [] : official.map(id => {
-    const rows = arena.published.filter(p => p.benchmark === id && p.suite === "average" && p.official_rank);
-    const leader = rows.find(p => p.official_rank === 1);
-    const ours = rows.filter(p => { const m = arena.models.find(x => x.id === p.model); return m && arena.tracked_models.includes(m.id); })
-      .sort((a, b) => a.official_rank! - b.official_rank!)[0];
-    const name = (id: string | undefined) => arena.models.find(m => m.id === id)?.name ?? "";
-    const offline = rows.some(p => arena.sources.some(s => s.id === p.source && s.state === "unreachable"));
-    return { id, offline, label: arena.protocols[id].label.replace("RoboDojo ", ""), size: rows[0]?.ranked_entries ?? 0, edition: rows[0]?.edition,
-      leader: leader && { name: name(leader.model), value: leader.value }, best: ours && { name: name(arena.models.find(m => m.id === ours.model)?.parent_model ?? ours.model), rank: ours.official_rank!, total: ours.ranked_entries! } };
-  });
   // Needs attention: scores without evidence, changes to review and unreachable sources (arenaAttention).
   const attention = arena && arenaAttention(arena);
   // The most recent check of any source, in seconds since the epoch; 0 when none has been checked.
   const lastPull = !arena ? 0 : Math.max(0, ...arena.sources.map(s => s.checked_at ?? 0));
-  const labCount = new Set(arena?.lab.map(r => r.checkpoint)).size;
   // Entrants whose name is a prefix of an arena model's, offered as suggestions in the entrants footer.
   const matches = arena ? suggestMatches(arena) : [];
   // Publishers with no result in the shown columns, named in a footer while Has a result hides them.
@@ -175,38 +160,22 @@ export default function ArenaMatrix({ arena, refresh, pending }: { arena: Arena 
 
   return <div className="mx-page">
     <ArenaNav arena={arena} refresh={refresh} active="overview" compareHref={compareHref}
-      description="Open a benchmark for its results or select models to compare." />
-
-    <section className="mx-cards" aria-label="Summary">
-      {arena && prefs && attention ? <>
-      {board.length > 0 && <a className="card mx-featured" href={arenaHref("board", { tab: board[0].id, ...(mode === "same" ? { reference: "1" } : {}) })}>
-        <span className="mx-featured-head"><Icon name="star" size={18} /><b>RoboDojo · featured</b>
-          <span className="label">{board[0].edition && "edition " + board[0].edition.slice(0, 10) + " · "}{board.map(b => b.size + " " + b.label.toLowerCase()).join(" · ")} entries</span></span>
-        {board.some(b => b.offline) && <span className="label warn">Source unreachable · Showing saved scores</span>}
-        <span className="mx-featured-lead">{board[0].leader && <span className="mono">{Number(board[0].leader.value.toFixed(1))}</span>}
-          <span>{board.filter(b => b.leader).map(b => b.leader!.name + " leads " + b.label + (b === board[0] ? "" : " (" + Number(b.leader!.value.toFixed(1)) + ")")).join(" · ")}</span></span>
-        <span className="label">Highest tracked model: {board.filter(b => b.best).map(b => b.best!.name + " #" + b.best!.rank + " of " + b.best!.total + " in " + b.label).join(", ") || "none ranked yet"}</span>
-      </a>}
-      <div className="card mx-stat"><span className="label">Models</span><span className="mx-stat-v"><b className="mono">{bases.length}</b><span>from {plural(new Set(bases.map(m => m.family)).size, "publisher")}</span></span>
-        <span className="label">{labCount ? "+ " + labCount + " of our checkpoints · " : ""}{arena.full_list ? entrantModels.length + " unmatched publisher entries" : "Locally tracked models and variants"}</span></div>
-      <button type="button" className="card mx-stat" onClick={() => setDrawer(true)}><span className="label">Columns shown</span>
-        <span className="mx-stat-v"><b className="mono accent">{shown.length}</b><span>of {all.length} · {prefs.visible_benchmarks === prefs.default_benchmarks || JSON.stringify(prefs.visible_benchmarks) === JSON.stringify(prefs.default_benchmarks) ? "lab default" : "my view"}</span></span>
-        <span className="label">{shown.map(c => c.label).filter((l, i, a) => a.indexOf(l) === i).join(", ")}. Add more in Columns.</span></button>
-      <a className="card mx-stat" href={arenaHref("sources")}><span className="label">Needs attention</span>
-        <span className="mx-stat-v"><b className="mono warn">{attention.total}</b><span>{attention.total ? "to check" : "No action needed"}</span></span>
-        <span className="label">{attention.total ? attention.details.join(" · ") : lastPull ? <>Last pulled <Time at={lastPull} ago /></> : "Not pulled yet"}</span></a>
-      </> : ["Models", "Columns shown", "Needs attention"].map(name => <div key={name} className="card mx-stat">
-        <span className="label">{name}</span><span className="mx-stat-v"><b className="mono">—</b></span></div>)}
-    </section>
+      description={arena && attention ? <span className="an-summary tabular">
+        <span>{plural(bases.length, "model")} · {plural(Object.keys(arena.protocols).length, "benchmark")}</span>
+        {lastPull > 0 && <span>Updated <Time at={lastPull} ago /></span>}
+        <a className="mx-stat" href={arenaHref("sources")}>Needs attention <b>{attention.total}</b>
+          {attention.total > 0 && <span> · {attention.details.join(" · ")}</span>}
+        </a>
+      </span> : <span role="region" aria-label="Summary">Models — · Columns shown — · Needs attention —</span>} />
 
     <section className="card mx-card" aria-labelledby="arena-matrix-heading">
       <header className="mx-heading">
         <h2 id="arena-matrix-heading">Benchmark matrix</h2>
-        {arena && <span className="label tabular">{plural(rowCount, "row")} · {shown.length} of {all.length} columns</span>}
+        {arena && <span className="label tabular mx-count">{plural(rowCount, "row")} · {shown.length} of {all.length} columns</span>}
         <span className="spacer" />
         <label className="search mx-search"><Icon name="search" size={16} /><input ref={search} type="search" value={query} placeholder="Models or publishers" aria-label="Search models or publishers" onChange={e => setQuery(e.target.value)} /></label>
-        <button type="button" className="btn mx-columns" disabled={!arena} onClick={() => setDrawer(true)}><Icon name="sliders" size={16} />Columns{arena && <> · {shown.length} of {all.length}</>}</button>
-        <a className="btn" href={arenaHref("imports")} title="Import a leaderboard or a paper"><Icon name="upload" size={16} />Import</a>
+        <button type="button" className="btn mx-columns mx-action" disabled={!arena} onClick={() => setDrawer(true)}><Icon name="sliders" size={16} />Columns{arena && <> · {shown.length} of {all.length}</>}</button>
+        <a className="btn mx-action" href={arenaHref("imports")} title="Import a leaderboard or a paper"><Icon name="upload" size={16} />Import</a>
       </header>
       <div className="mx-controls">
         <span className="label">Ranks</span>
@@ -245,14 +214,14 @@ export default function ArenaMatrix({ arena, refresh, pending }: { arena: Arena 
         }}>Clear filters</button>
       }>Adjust the search or filters to see other rows.</EmptyState> :
         <><p className="label mx-hint">Swipe sideways for more benchmarks.</p>
-        <div className="mx-scroll" tabIndex={0} role="region" aria-label="Benchmark matrix, scroll horizontally for more columns" onScroll={() => setHover(null)}>
+        <div className="mx-scroll" tabIndex={0} role="region" aria-label="Benchmark matrix, scroll horizontally for more columns" onScroll={() => preview.current?.(null)}>
           <table className="mx-table" aria-labelledby="arena-matrix-heading" style={{ "--cols": shown.length } as CSSProperties}>
-            <colgroup><col className="mx-model-col" />{shown.length > 0 && <col span={shown.length} />}<col className="mx-add-col" /></colgroup>
+            <colgroup><col className="mx-model-col" />{shown.map(c => <col key={c.id} />)}<col className="mx-add-col" /></colgroup>
             <thead>
               <tr className="mx-bands"><td />{bandSpans.map(({ band, span }) => <th key={band} colSpan={span} scope="colgroup" style={{ "--band": BANDS[band].color } as CSSProperties}>
                 <span><Icon name={BANDS[band].icon} size={16} /><b>{BANDS[band].label}</b><small>{BANDS[band].detail}</small></span></th>)}<td /></tr>
               <tr><th scope="col" className="mx-corner"><span>Model</span><small>{variantRows ? "variants as their own rows" : "by publisher · variants inside each cell"}</small></th>
-                {shown.map(c => <th key={c.id} scope="col" className={hover?.column.id === c.id ? "lane" : undefined}>
+                {shown.map(c => <th key={c.id} scope="col">
                   <a href={c.href}>{c.label}{c.id.includes("/") ? " · " + c.metric.split(" · ")[0] : ""}<Icon name="right" size={14} /></a>
                   <small>{c.id.includes("/") ? c.unit : c.metric}</small>
                   <small className={"tabular mx-count " + c.band}>{headCount(c, everyRow, cells)}</small></th>)}
@@ -261,19 +230,19 @@ export default function ArenaMatrix({ arena, refresh, pending }: { arena: Arena 
             {!arena && <tbody><tr><td className="loading-table-cell" colSpan={2}>{pending}</td></tr></tbody>}
             {visible.map(g => <tbody key={g.group} className={g.ours ? "mx-local" : undefined}>
               <tr className={"mx-group" + (g.ours ? " ours" : "")}><th scope="rowgroup" colSpan={shown.length + 2}>
-                <span><FamilyMark family={g.family} size={28} />{g.group}{g.ours && " · ours"}<small>{g.ours ? "checkpoints trained in this workspace" : g.rows.length + (g.rows.length === 1 ? " model" : " models")}</small></span></th></tr>
+                <span><FamilyMark family={g.family} size={20} />{g.group}{g.ours && " · ours"}<small>{g.ours ? "checkpoints trained in this workspace" : g.rows.length + (g.rows.length === 1 ? " model" : " models")}</small></span></th></tr>
               {g.rows.map(row => {
                 const mine = cells.get(row.key);
                 const checkable = row.kind !== "lab" && row.kind !== "external";
-                return <tr key={row.key} className={(hover?.row.key === row.key ? "lane " : "") + row.kind}>
+                return <tr key={row.key} className={row.kind}>
                   <th scope="row"><div className="mx-model">
-                    {checkable ? <input type="checkbox" aria-label={"Compare " + row.name} checked={picks.includes(row.key)} disabled={picks.length >= 4 && !picks.includes(row.key)} onChange={() => toggle(row.key)} />
+                    {checkable ? <label className="mx-pick"><input type="checkbox" aria-label={"Compare " + row.name} checked={picks.includes(row.key)} disabled={picks.length >= 4 && !picks.includes(row.key)} onChange={() => toggle(row.key)} /></label>
                       : <span className="mx-nobox" />}
                     <span className="mx-name"><span><a href={row.href}>{row.name}</a>{row.kind === "lab" && <span className="ar-chip mx-ours">Ours</span>}</span>
                       <small>{row.sub}</small></span></div></th>
                   {shown.map(c => {
                     const cell = mine?.get(c.id);
-                    if (!cell) return <td key={c.id} className={"mx-blank" + (hover?.column.id === c.id ? " lane" : "")} aria-label={row.name + " · " + c.label + " · no result"}>—</td>;
+                    if (!cell) return <td key={c.id} className="mx-blank" aria-label={row.name + " · " + c.label + " · no result"}>—</td>;
                     const k = scales.get(c.id)!(cell.entry.value);
                     const color = tone(k);
                     const e = cell.entry;
@@ -282,7 +251,7 @@ export default function ArenaMatrix({ arena, refresh, pending }: { arena: Arena 
                     // A plain click on an in-app cell records it in history state (arenaScore), so Back to the matrix
                     // restores the variant setting and scrolls that cell into view. Modified clicks open a new tab and
                     // external links leave the app, so neither is recorded. Hover and focus both open the hover card.
-                    return <td key={c.id} className={hover?.column.id === c.id ? "lane" : undefined}>
+                    return <td key={c.id}>
                       <a className={"mx-cell" + (e.lab ? " lab" : "") + (e.deviation ? " dev" : "") + (k >= 0.999 ? " best" : "")}
                         ref={anchor?.row === row.key && anchor?.column === c.id ? returnScore : undefined}
                         onClick={ev => {
@@ -293,9 +262,9 @@ export default function ArenaMatrix({ arena, refresh, pending }: { arena: Arena 
                         style={{ "--c": color } as CSSProperties}
                         data-third-party={e.thirdParty || undefined}
                         aria-label={[row.name, c.label + " " + c.metric, e.text + " " + c.unit, rankLabel(cell), marks, e.source, e.detail].filter(Boolean).join(" · ")}
-                        onMouseEnter={ev => { const r = ev.currentTarget.getBoundingClientRect(); setHover({ row, column: c, cell, x: r.left, y: r.bottom }); }}
-                        onFocus={ev => { const r = ev.currentTarget.getBoundingClientRect(); setHover({ row, column: c, cell, x: r.left, y: r.bottom }); }}
-                        onMouseLeave={() => setHover(null)} onBlur={() => setHover(null)}>
+                        onMouseEnter={ev => preview.current?.({ row, column: c, cell, target: ev.currentTarget })}
+                        onFocus={ev => preview.current?.({ row, column: c, cell, target: ev.currentTarget })}
+                        onMouseLeave={() => preview.current?.(null)} onBlur={() => preview.current?.(null)}>
                         <strong>{e.text}</strong>
                         {cell.rank && <small className={e.publisherRank ? "pub" : undefined}>{cell.rank.scope} {cell.rank.text}</small>}
                         <i className="bar" style={{ width: Math.max(4, k * 100) + "%" }} />
@@ -335,7 +304,7 @@ export default function ArenaMatrix({ arena, refresh, pending }: { arena: Arena 
       </div>
     </section>
 
-    {arena && hover && <HoverCard hover={hover} />}
+    {arena && rowCount > 0 && <ScorePreview ref={preview} />}
 
     {picks.length > 0 && <div className="mx-tray" role="region" aria-label="Models to compare">
       <span>{picks.length} of 4 selected</span><span className="label">{pickedNames.join(" · ")}</span>
@@ -361,6 +330,21 @@ function headCount(c: Column, rows: Row[], cells: Map<string, Map<string, Cell>>
   return filled.length + (filled.length === 1 ? " model" : " models") + (other ? " · " + other + " ≠" : "");
 }
 
+// The preview alone updates on pointer or focus changes. Highlight the column via its <col> and header.
+function ScorePreview({ ref }: { ref: Ref<(value: Hover | null) => void> }) {
+  const [hover, setHover] = useState<Hover | null>(null);
+  useImperativeHandle(ref, () => setHover, []);
+  useLayoutEffect(() => {
+    const td = hover?.target.closest("td");
+    const table = td?.closest("table");
+    if (!td || !table) return;
+    const lane = [table.querySelectorAll("col")[td.cellIndex], table.tHead?.rows[1]?.cells[td.cellIndex]];
+    lane.forEach(element => element?.classList.add("lane"));
+    return () => lane.forEach(element => element?.classList.remove("lane"));
+  }, [hover]);
+  return hover?.target.isConnected ? <HoverCard hover={hover} /> : null;
+}
+
 /**
  * The card shown beside a hovered or focused score cell: the model, the value with its unit (and the publisher's
  * success rate when the detail carries one), the rank, the variant it rolls up from, any protocol deviation, the
@@ -368,7 +352,8 @@ function headCount(c: Column, rows: Row[], cells: Map<string, Map<string, Cell>>
  * window and flipped above the cell when it would run past the bottom edge. It is a tooltip only: the cell's own
  * accessible name already carries the same facts.
  */
-function HoverCard({ hover: { row, column, cell, x, y } }: { hover: Hover }) {
+function HoverCard({ hover: { row, column, cell, target } }: { hover: Hover }) {
+  const { left: x, bottom: y } = target.getBoundingClientRect();
   const e = cell.entry;
   const left = Math.min(x, innerWidth - 340), top = y + 8 + 260 > innerHeight ? y - 300 : y + 8;
   return <div className="mx-hover" role="tooltip" style={{ left, top }}>

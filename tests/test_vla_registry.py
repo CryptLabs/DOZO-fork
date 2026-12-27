@@ -5,15 +5,41 @@ import os
 import sqlite3
 import fcntl
 import json
+import multiprocessing
 from pathlib import Path
+import signal
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from dozo.core.records import file_hash
 from dozo.data.integrity import IntegrityError
 from dozo.core.research_config import ConfigChanged, research_config
 from dozo.training import vla_runs as registry
+
+
+def _hold(folder, operation, ready, release):
+    """Keep the lock file of a checkpoint in another process until ``release``. None takes a shared guard."""
+    from dozo.training.cards import vla_guard
+    if operation is None:
+        with vla_guard(folder):
+            ready.set()
+            release.wait(60)
+    else:
+        with (folder / "checkpoint-card.lock").open("a") as lock:
+            fcntl.flock(lock, operation)
+            ready.set()
+            release.wait(60)
+
+
+def _killed_while_copying(runs):
+    with registry._staging(runs) as folder:
+        (folder / "inputs").mkdir()
+        (folder / "inputs/episode.npz").write_bytes(b"partial")
+        os.kill(os.getpid(), signal.SIGKILL)
 
 
 class VlaRunTests(unittest.TestCase):
@@ -69,6 +95,46 @@ class VlaRunTests(unittest.TestCase):
         failed = registry.detail(self.root, job["id"])
         self.assertEqual(failed["output_warnings"], ["The report file is incomplete."])
         self.assertEqual(failed["history"], detail["history"])
+
+    def test_worker_command_environment_and_leases_for_each_kind(self):
+        parent = self.completed_fit()
+        profile, configs, _ = registry.catalog()
+        profile = {**profile, "python": "/fixture/openvla/python"}
+        stage = dict(sample_settings={"steps": 10})
+        model = dict(id="native", label="Foundation", stages={"pretrain": stage})
+        configs = {**configs, "native.pretrain": dict(model=model, stage="pretrain", home=str(self.root))}
+        revision = registry.digest([profile, configs])
+        ready = dict(ready=True, min_gpus=1, max_gpus=1, min_total_memory_gib=0, min_memory_gib=0)
+        binding = dict(id="examples", digest="c" * 64)
+        cards = [dict(index=i, uuid=f"GPU-test-{i}", ready=True, memory_mib=1000) for i in (0, 2)]
+        with (patch.object(registry, "catalog", return_value=(profile, configs, revision)),
+              patch.object(registry.gpu_devices, "inventory", return_value=cards),
+              patch.object(registry.foundation, "preflight", return_value=ready),
+              patch.object(registry.foundation, "read_binding", return_value=binding),
+              patch.object(registry.foundation, "with_parameters", return_value={"settings":{"steps": 20}}),
+              patch.object(registry.foundation, "context"), patch.object(registry.foundation, "adapter")):
+            cases = (
+                (dict(kind="finetune", recipe="lora", gpu_indices=[0, 2]), "LoRA", profile["python"]),
+                (dict(kind="benchmark", suite="task", parent_id=parent, gpu_indices=[2]), "Task", profile["python"]),
+                (dict(kind="foundation", recipe="native.pretrain", dataset_id="examples", gpu_indices=[0]),
+                 "Foundation · Pre-training", sys.executable),
+            )
+            for body, label, interpreter in cases:
+                with self.subTest(kind=body["kind"]):
+                    submitted = self.submit(body, revision)
+                    self.assertEqual(submitted["label"], label)
+                    self.assertEqual(submitted["gpu_indices"], body["gpu_indices"])
+                    self.assertEqual(submitted["gpu_uuids"], [f"GPU-test-{i}" for i in body["gpu_indices"]])
+                    if body["kind"] == "foundation":
+                        self.assertEqual((submitted["requested_steps"], submitted["dataset_sha256"]), (20, binding["digest"]))
+                    argv, options = self.process.call_args.args[0], self.process.call_args.kwargs
+                    fds = options["pass_fds"]
+                    self.assertEqual(len(fds), 2 + len(body["gpu_indices"]))  # Global, per-device and run leases.
+                    self.assertEqual(argv, [sys.executable, "-m", "dozo.training.vla_runs", "--root", str(self.root),
+                                            "--run", submitted["id"], "--python", interpreter, "--leases", *map(str, fds)])
+                    self.assertEqual(options["env"], {**os.environ, "PYTHONPATH": str(registry.PACKAGE)})
+                    self.assertEqual(options["cwd"], registry.PACKAGE)
+                    self.assertTrue(options["start_new_session"])
 
     def test_admission_and_interruption(self):
         with self.assertRaises(ConfigChanged):
@@ -245,11 +311,62 @@ class VlaRunTests(unittest.TestCase):
         self.assertTrue(any(f["url"] is None for f in row["files"]))
         report = folder / "report.json"
         report.write_bytes(report.read_bytes().replace(b"0.25", b"0.15"))
-        with self.assertRaises(IntegrityError):
-            checkpoints.index(self.root, self.config, only_first)
+        with self.assertLogs(level="WARNING"):
+            damaged, = checkpoints.index(self.root, self.config, only_first)
+        self.assertEqual((damaged["state"], damaged["files"]), ("unreadable", []))
         with self.assertRaises(IntegrityError):
             registry.detail(self.root, first)
         self.assertEqual([r["id"] for r in checkpoints.index(self.root, self.config, lambda kind, key: key == other)], [other])
+
+    def test_a_damaged_record_is_a_row_of_its_own_and_hides_no_other_run(self):
+        from dozo.assistant import tools
+        from dozo.training import checkpoints
+        kept, *damaged = (self.completed_fit() for _ in range(4))
+        for identity, content in zip(damaged, (b"", b"[]", json.dumps({"id": damaged[2], "state": "completed"}).encode())):
+            (registry.run_path(self.root, identity) / "job.json").write_bytes(content)
+        with self.assertLogs(level="WARNING") as log:
+            for view in (registry.registry_view(self.root), registry.overview(self.root, True)):
+                self.assertEqual([row["id"] for row in view["runs"]][0], kept)  # Rows without a time come last.
+                rows = {row["id"]: row for row in view["runs"][1:]}
+                self.assertEqual(rows.keys(), set(damaged))
+                for row in rows.values():
+                    self.assertEqual((row["state"], row["created_at"], row["has_checkpoint"]), ("unreadable", None, False))
+                    self.assertIn("job.json", row["error"])
+            self.assertEqual([row["id"] for row in checkpoints.index(self.root, self.config)], [kept])
+        self.assertEqual(len(log.output), 3)  # Once per record, not once per poll.
+        self.assertEqual([row["id"] for row in registry.registry_view(self.root, lambda key: key == kept)["runs"]], [kept])
+        listed = tools.runs_list(SimpleNamespace(root=self.root, include=None))
+        self.assertEqual({row["id"] for row in json.loads(listed["text"])}, {kept, *damaged})
+        for identity in damaged:
+            with self.subTest(content=(registry.run_path(self.root, identity) / "job.json").read_bytes()):
+                with self.assertRaisesRegex(IntegrityError, "Restore its job.json"):
+                    registry.detail(self.root, identity)
+                with self.assertRaisesRegex(tools.ToolError, "Restore its job.json"):
+                    tools.run_detail(SimpleNamespace(root=self.root, include=None), identity)
+        with self.assertRaises(KeyError):
+            registry.detail(self.root, "vla-" + "0" * 32)
+
+    def test_damaged_card_keeps_other_checkpoints_visible(self):
+        from dozo.training import checkpoints
+        runs = [self.completed_fit() for _ in range(5)]
+        (registry.run_path(self.root, runs[2]) / "checkpoint-card.json").write_bytes(b"{")
+        with self.assertLogs(level="WARNING"):
+            rows = checkpoints.index(self.root, self.config)
+        self.assertEqual({r["id"] for r in rows}, set(runs))
+        self.assertEqual([r["id"] for r in rows if r["state"] == "unreadable"], [runs[2]])
+
+    def test_a_row_names_the_card_or_the_failed_purge_that_makes_a_run_unreadable(self):
+        kept, card, purge = (self.completed_fit() for _ in range(3))
+        (registry.run_path(self.root, card) / "checkpoint-card.json").write_bytes(b"")
+        folder = registry.run_path(self.root, purge)
+        registry.write(folder / "checkpoint-card.json", {"revision": 2, "tags": [], "starred": False, "trashed": True,
+                                                         "purged": True, "purge_pending": True})
+        (folder / "checkpoint/adapter_model.safetensors").write_bytes(b"changed")
+        with self.assertLogs(level="WARNING"):
+            rows = {row["id"]: row for row in registry.registry_view(self.root)["runs"]}
+        self.assertEqual({key: row["state"] for key, row in rows.items()}, {kept: "completed", card: "unreadable", purge: "unreadable"})
+        self.assertIn("checkpoint-card.json", rows[card]["error"])
+        self.assertEqual(rows[purge]["error"], "A weight package file failed its SHA-256 check.")
 
     def test_notification_reads_skip_finished_folders_and_files_and_check_scope_live(self):
         index = registry.NoticeRegistry()
@@ -311,8 +428,9 @@ class VlaRunTests(unittest.TestCase):
         self.assertEqual(registry.registry_view(self.root)["runs"][0]["id"], key)
         self.assertEqual(checkpoints.index(self.root, self.config), [row])
         (registry.run_path(self.root, key) / "report.json").write_bytes(b"{}")
-        with self.assertRaises(IntegrityError):
-            checkpoints.index(self.root, self.config)
+        with self.assertLogs(level="WARNING"):
+            damaged, = checkpoints.index(self.root, self.config)
+        self.assertEqual((damaged["state"], damaged["files"]), ("unreadable", []))
 
     def test_permanent_delete_requires_confirmation_and_recovers_partial_unlinks(self):
         from dozo.training import checkpoints
@@ -343,6 +461,87 @@ class VlaRunTests(unittest.TestCase):
         with self.assertRaises(ConfigChanged):
             checkpoints.update(self.root,self.config,identity,dict(revision=2,digest=entry["digest"],changes={"trashed":False}))
 
+    def test_purge_recovery_rejects_ambiguous_or_borrowed_journals(self):
+        from dozo.training import checkpoints
+        source = self.completed_fit()
+        entry, = checkpoints.index(self.root, self.config)
+        checkpoints.update(self.root, self.config, source, dict(revision=0, digest=entry["digest"], changes={"trashed": True}))
+        request = dict(action="purge", confirmation=source, revision=1, bytes=entry["bytes"], digest=entry["digest"])
+        with patch.object(checkpoints, "_finish_purge", side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            checkpoints.update(self.root, self.config, source, request)
+        original = registry.run_path(self.root, source) / "checkpoint-card.json"
+        pending = registry.read(original)
+        # A legacy receipt cannot identify its run. Only an authorized retry may bind it.
+        legacy = {k: v for k, v in pending.items() if k != "purge_source"}
+        other = {}
+        for mode in ("text", "trash", "purged", "missing", "copied", "symlink", "linked",
+                     "unbound", "oversized", "incomplete", "bad_time"):
+            identity = self.completed_fit()
+            folder = registry.run_path(self.root, identity)
+            card = folder / "checkpoint-card.json"
+            other[identity] = folder
+            if mode == "symlink":
+                card.symlink_to(original)
+            elif mode == "linked":
+                registry.write(self.root / "external-journal", legacy)
+                os.link(self.root / "external-journal", card)
+            elif mode == "copied":
+                registry.write(card, pending)
+            elif mode == "unbound":
+                registry.write(card, legacy)
+            elif mode == "oversized":
+                registry.write(card, {**pending, "purge_source": {"id": identity, "digest": registry.read(folder / "job.json")["artifact_digest"]},
+                                      "removed_bytes": 4116})
+            elif mode in ("incomplete", "bad_time"):
+                receipt = dict(pending, purge_source={"id": identity, "digest": registry.read(folder / "job.json")["artifact_digest"]})
+                if mode == "incomplete":
+                    del receipt["revision"]
+                else:
+                    receipt["purged_at"] = False
+                registry.write(card, receipt)
+            elif mode == "missing":
+                registry.write(card, {**legacy, "removed_bytes": None})
+            else:
+                field = {"text": "purge_pending", "trash": "trashed", "purged": "purged"}[mode]
+                registry.write(card, {**legacy, field: "false" if mode == "text" else False})
+        registry.write(original, legacy)
+        with self.assertLogs(level="WARNING"):
+            rows = {row["id"]: row for row in checkpoints.index(self.root, self.config)}
+        self.assertEqual(rows[source]["state"], "unreadable")
+        self.assertTrue((original.parent / "checkpoint/adapter_model.safetensors").is_file())
+        with self.assertRaises(ValueError):
+            checkpoints.update(self.root, self.config, source, dict(request, confirmation="wrong"))
+        self.assertEqual(registry.read(original), legacy)
+        with self.assertRaises(ConfigChanged):
+            checkpoints.update(self.root, self.config, source, dict(request, bytes=1))
+        self.assertTrue((original.parent / "checkpoint/adapter_model.safetensors").is_file())
+        (original.parent / "checkpoint/README.md").unlink()
+        recovered = checkpoints.update(self.root, self.config, source, request)
+        self.assertTrue(recovered["purged"])
+        self.assertFalse((original.parent / "checkpoint").exists())
+        for identity, folder in other.items():
+            self.assertTrue((folder / "checkpoint/adapter_model.safetensors").is_file())
+            self.assertEqual((rows[identity]["state"], rows[identity]["files"]), ("unreadable", []))
+
+    def test_a_purge_beside_a_damaged_record_is_refused_with_its_reason(self):
+        from dozo.training import checkpoints
+        identity, other = self.completed_fit(), self.completed_fit()
+        entry = next(row for row in checkpoints.index(self.root, self.config) if row["id"] == identity)
+        checkpoints.update(self.root, self.config, identity, dict(revision=0, digest=entry["digest"], changes={"trashed": True}))
+        body = dict(action="purge", confirmation=identity, revision=1, bytes=entry["bytes"], digest=entry["digest"])
+        record = registry.run_path(self.root, other) / "job.json"
+        content = record.read_bytes()
+        for damaged in (b"", b"[]", b"{}"):
+            record.write_bytes(damaged)
+            with (self.subTest(damaged=damaged), self.assertLogs("dozo.training.checkpoints", "WARNING") as log,
+                  self.assertRaisesRegex(ConfigChanged, "record of another run cannot be read") as refused):
+                checkpoints.update(self.root, self.config, identity, body)
+            self.assertIn(other, log.output[0])
+            self.assertNotIn(other, str(refused.exception))
+        self.assertTrue((registry.run_path(self.root, identity) / "checkpoint/adapter_model.safetensors").is_file())
+        record.write_bytes(content)
+        self.assertTrue(checkpoints.update(self.root, self.config, identity, body)["purged"])
+
     def test_concurrent_restore_and_purge_publish_one_consistent_outcome(self):
         from dozo.training import checkpoints
         identity=self.completed_fit()
@@ -364,6 +563,88 @@ class VlaRunTests(unittest.TestCase):
         self.assertEqual(registry.detail(self.root,identity)["has_checkpoint"],kept)
         self.assertEqual(latest["bytes"],row["bytes"] if kept else 0)
         self.assertEqual(latest["metrics"],row["metrics"])
+
+    def held(self, folder, operation=None):
+        """Another process that holds the checkpoint. Returns the event that ends it."""
+        ctx = multiprocessing.get_context("spawn")
+        ready, release = ctx.Event(), ctx.Event()
+        process = ctx.Process(target=_hold, args=(folder, operation, ready, release))
+        process.start()
+        self.addCleanup(process.join, 30)
+        self.addCleanup(release.set)
+        self.assertTrue(ready.wait(30))
+        return release
+
+    def test_a_session_keeps_the_weights_and_blocks_no_reader_or_launch(self):
+        from dozo.training import checkpoints
+        identity = self.completed_fit()
+        entry, = checkpoints.index(self.root, self.config)
+        folder = registry.run_path(self.root, identity)
+        trash = dict(digest=entry["digest"], revision=0, changes={"trashed": True})
+        checkpoints.update(self.root, self.config, identity, trash)
+        checkpoints.update(self.root, self.config, identity, {**trash, "revision": 1, "changes": {"trashed": False}})
+        release = self.held(folder)
+        started = time.monotonic()
+        self.assertEqual([row["id"] for row in checkpoints.index(self.root, self.config)], [identity])
+        self.assertEqual(self.submit({"kind": "benchmark", "suite": "task", "parent_id": identity})["state"], "starting")
+        purge = dict(action="purge", confirmation=identity, revision=2, bytes=entry["bytes"], digest=entry["digest"])
+        for body in ({**trash, "revision": 2}, purge):
+            with self.assertRaisesRegex(ConfigChanged, "in use"):
+                checkpoints.update(self.root, self.config, identity, body)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(registry.read(folder / "checkpoint-card.json")["revision"], 2)
+        release.set()
+        self.assertTrue(checkpoints.update(self.root, self.config, identity, {**trash, "revision": 2})["trashed"])
+
+    def test_the_exclusive_lock_of_an_earlier_release_is_respected(self):
+        from dozo.training import checkpoints
+        identity = self.completed_fit()
+        entry, = checkpoints.index(self.root, self.config)
+        release = self.held(registry.run_path(self.root, identity), fcntl.LOCK_EX)
+        with self.assertRaisesRegex(ConfigChanged, "in use"):
+            checkpoints.update(self.root, self.config, identity, dict(digest=entry["digest"], revision=0, changes={"starred": True}))
+        with ThreadPoolExecutor(1) as pool:
+            launch = pool.submit(self.submit, {"kind": "benchmark", "suite": "task", "parent_id": identity})
+            time.sleep(.3)
+            self.assertFalse(launch.done())
+            release.set()
+            self.assertEqual(launch.result(30)["state"], "starting")
+
+    def test_a_launch_removes_the_copied_recordings_of_a_killed_launch(self):
+        runs = self.root / "var/dozo/vla/runs"
+        runs.mkdir(parents=True)
+        killed = multiprocessing.get_context("spawn").Process(target=_killed_while_copying, args=(runs,))
+        killed.start()
+        killed.join(30)
+        self.assertEqual(killed.exitcode, -signal.SIGKILL)
+        abandoned, = runs.glob(".prepare-*")
+        # A folder of an earlier release has no lock. A launch that still copies made it less than a day ago.
+        old, recent, other = runs / ".prepare-old", runs / ".prepare-recent", runs / "notes"
+        for folder in (old, recent, other):
+            folder.mkdir()
+        for folder in (old, other):
+            os.utime(folder, (time.time() - 90000,) * 2)
+        native = {**self.native, "input": "scene_demonstrations"}
+        settings = registry.catalog()[0]
+        rev = registry.digest([settings, {"lora": native, "task": {}}])
+
+        def record(root, run, target):
+            self.assertFalse(abandoned.exists() or old.exists())
+            self.assertTrue(recent.exists() and other.exists())
+            with registry._staging(runs):  # A second launch keeps the folder of this one.
+                self.assertTrue(target.is_dir())
+            (target / "demonstrations.json").write_bytes(b"{}")
+            return {"run_id": run, "manifest_sha256": file_hash(target / "demonstrations.json")}
+
+        def space(directory):  # The abandoned copy fills the volume.
+            return SimpleNamespace(f_bavail=0 if abandoned.exists() else 1 << 30, f_frsize=1, f_files=0)
+
+        with (patch.object(registry, "catalog", return_value=(settings, {"lora": native, "task": {}}, rev)),
+              patch.object(registry, "pin_scene_recording", side_effect=record), patch.object(registry.os, "statvfs", side_effect=space)):
+            job = self.submit({"kind": "finetune", "recipe": "lora", "scene_run_id": "scene-run-" + "a" * 32}, rev)
+        folder = registry.run_path(self.root, job["id"])
+        self.assertEqual((folder / "inputs/demonstrations.json").read_bytes(), b"{}")
+        self.assertEqual(list(runs.glob(".prepare-*")), [recent])
 
     def test_active_cancel_only_targets_named_run(self):
         job = self.submit()

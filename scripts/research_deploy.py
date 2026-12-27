@@ -264,6 +264,11 @@ def target(raw):
     return path
 
 
+def installed_files(root):
+    receipt = root / "var/dozo/releases/simulation.json"
+    return json.loads(receipt.read_bytes())["files"] if receipt.is_file() else {}
+
+
 def inspect_host(raw, external_gpu_root=None):
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64") or not Path("/run/systemd/system").is_dir():
         raise RuntimeError("The complete research service requires an x86-64 Linux systemd host.")
@@ -273,9 +278,8 @@ def inspect_host(raw, external_gpu_root=None):
     fresh = not root.exists() or (root.is_dir() and not any(root.iterdir()))
     if not fresh and not (root / "var/dozo/auth/accounts.sqlite3").is_file():
         raise RuntimeError("The nonempty install root has no account database. Check the target or restore the existing state first.")
-    from deploy_project import check_runtime_layout
+    from deploy_project import check_runtime_layout, edited_profiles, uv_command
     check_runtime_layout(root)
-    from deploy_project import uv_command
     uv_command()  # uv provides Python 3.12 and every environment; it must exist before maintenance starts.
     if root.parent.is_dir() and not os.access(root.parent, os.W_OK):
         raise RuntimeError(f"The service account needs a dedicated writable parent for atomic release exchange: {root.parent}")
@@ -299,7 +303,7 @@ def inspect_host(raw, external_gpu_root=None):
     gpu_report = {}
     work = pending(root, external_gpu_root, gpu_report)
     return {"root": str(root), "new_install": fresh, "active_services": active,
-            "pending_work": work, "gpu_processes": gpu_report, "free_bytes": shutil.disk_usage(disk).free,
+            "pending_work": work, "edited_profiles": edited_profiles(root, installed_files(root)), "gpu_processes": gpu_report, "free_bytes": shutil.disk_usage(disk).free,
             "required_commands_missing": [c for c in ("git", "rsync", "ffmpeg", "ffprobe", "curl", "xz") if not shutil.which(c)],
             "runtime_paths_present": {name: (root / name).exists() for name in
                 ("runtime/.venv/bin/python", ".mujoco-venv/bin/python", "tools/scene-usd/bin/python", "bin/node")},
@@ -404,8 +408,43 @@ def backup_directory(root, stage, location):
     return backups
 
 
+def check_research_overrides(root, overlay):
+    """Validate the operator's kept research settings with the profile and validator of the staged release.
+
+    The validator needs only the standard library, so it runs in the interpreter of this script. The installed
+    environment may be broken or lack what the new release brings.
+    """
+    saved = root / "configs/research/workbench.overrides.json"
+    if not saved.is_file():
+        return
+    program = ("import sys\nfrom dozo.core.research_config import ConfigError, check_overrides\n"
+               "try:\n    check_overrides(sys.argv[1])\nexcept ConfigError as error:\n    print(error)\n    sys.exit(3)\n")
+    result = subprocess.run([sys.executable, "-B", "-c", program, saved], capture_output=True, text=True, cwd=overlay / "runtime",
+                            env={**os.environ, "PYTHONPATH": str(overlay / "runtime")})
+    if result.returncode == 3:
+        raise ValueError(result.stdout.strip() + ". Change these site defaults before deploying.")
+    if result.returncode:
+        reason = (result.stderr.strip().splitlines() or [f"exit status {result.returncode}"])[-1]
+        raise RuntimeError(f"The saved research settings {saved} could not be checked against this release: {reason}")
+
+
+def check_space(root, backups, copy_bytes):
+    """Require room for the backup with its restored copy, and for the candidate's own copies of the databases."""
+    from deploy_project import state_databases
+    database_bytes = sum(size for _, size, _ in state_databases(root).values())
+    if backups.stat().st_dev == root.parent.stat().st_dev:
+        copy_bytes += database_bytes
+    elif database_bytes > shutil.disk_usage(root.parent).free:
+        raise RuntimeError(f"The database copies of the candidate need approximately {database_bytes} bytes. "
+                           f"Free space on {root.parent} before deploying.")
+    if copy_bytes > shutil.disk_usage(backups).free:
+        raise RuntimeError(f"The backup, its restored copy and the database copies need approximately {copy_bytes} bytes. "
+                           f"Free space on {backups} before deploying.")
+
+
 def deploy(raw, stage, external_gpu_root=None, backup_dir=None, requested=None):
-    from deploy_project import activate, check_files, check_single_filesystem, release_lock, validate_managed_paths
+    from deploy_project import (activate, check_edited_profiles, check_files, check_single_filesystem, release_lock,
+                                validate_managed_paths)
     from research_backup import backup, check_continuity, restore
 
     stage = stage.resolve(strict=True)
@@ -419,6 +458,8 @@ def deploy(raw, stage, external_gpu_root=None, backup_dir=None, requested=None):
     root = Path(base["root"])
     if base["pending_work"]:
         raise RuntimeError("Drain accepted work before deployment: " + ", ".join(base["pending_work"]))
+    check_edited_profiles(root, overlay, managed, installed_files(root))
+    check_research_overrides(root, overlay)
     sudo = ["sudo", "-n"]
     command(*sudo, "true")
     if not root.parent.exists():
@@ -482,9 +523,7 @@ def deploy(raw, stage, external_gpu_root=None, backup_dir=None, requested=None):
             from research_backup import STATE
             members = [root / part for part in STATE if (root / part).exists() or (root / part).is_symlink()]
             size = command("du", "-s", "-B1", "--", *members, capture_output=True, text=True)
-            copy_bytes = 2 * sum(int(row.split()[0]) for row in size.stdout.splitlines())
-            if copy_bytes > shutil.disk_usage(backups).free:
-                raise RuntimeError(f"The backup and restored copy need approximately {copy_bytes} bytes. Free space on {backups} before deploying.")
+            check_space(root, backups, 2 * sum(int(row.split()[0]) for row in size.stdout.splitlines()))
         journal = Path(tempfile.mkdtemp(prefix="release-", dir=backups))
         report = {"root": str(root), "restart_services": desired, "previous_services": before,
                   "studio_was_enabled": old_enabled, "selected_components": list(selected),
@@ -510,7 +549,7 @@ def deploy(raw, stage, external_gpu_root=None, backup_dir=None, requested=None):
             archive = journal / "state"
             if not fresh:
                 report["backup"] = backup(root, archive, locked=True)
-                report["restore"] = restore(archive, journal / "restore", report["backup"]["manifest_sha256"])
+                report["restore"] = restore(archive, journal / "restore", report["backup"]["manifest_sha256"], verified=True)
             def components(candidate, physical):
                 receipt = candidate / research_components.RECEIPT
                 if receipt.parent.resolve() != receipt.parent:
@@ -542,13 +581,19 @@ def deploy(raw, stage, external_gpu_root=None, backup_dir=None, requested=None):
                     elif toggle_studio and old_enabled != ("studio" in selected):
                         enable_attempted = True
                         command(*sudo, "systemctl", "enable" if "studio" in selected else "disable", studio)
-                    if desired:
-                        start_attempted = True
-                        command(*sudo, "systemctl", "start", *desired)
+                    # The gateway refuses writes during acceptance. The training worker has no such gate and
+                    # would claim jobs, so it starts after the pages of the new release have answered.
+                    training = UNITS[1]
+                    pages = [name for name in desired if name != training]
+                    start_attempted = bool(desired)
+                    if pages:
+                        command(*sudo, "systemctl", "start", *pages)
                     if UNITS[0] in desired:
                         report["https"] = https_entry(root, managed, acceptance)
                     if "dozo-mujoco-studio.service" in desired:
                         verify_studio(root)
+                    if training in desired:
+                        command(*sudo, "systemctl", "start", training)
                     report["installed"] = activate("simulation", root, locked=True)
                     report["active_services"] = units(root)
                     if not set(desired).issubset(report["active_services"]):

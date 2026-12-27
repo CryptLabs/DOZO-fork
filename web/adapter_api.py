@@ -1,17 +1,19 @@
-"""Authenticated 3090 API for registering immutable adapters and running an offline vector sample."""
+"""Authenticated gateway API for registering immutable adapters and running an offline vector sample."""
 
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from functools import lru_cache
 from urllib.parse import urlsplit
 import json
 import logging
 import re
-import sqlite3
 import time
+import threading
+from weakref import WeakValueDictionary
 
 from access_capabilities import effective_access
-from auth_routes import session_token
+from session import session_token
 from json_request import request_body
+from workbench_http import SYSTEM_FAILURES, fault_reply
 from dozo.integrations import adapters, catalog, wheels
 from dozo.core.paths import CONFIG_DIR
 
@@ -24,6 +26,23 @@ ROUTE = re.compile(BASE + rf"/({adapters.ID})/({adapters.VERSION})(?:/(predict|a
 def shipped_examples():
     """Load release-owned templates once, alongside the cached runtime configuration."""
     return [json.loads(path.read_bytes()) for path in sorted((CONFIG_DIR / "integrations").glob("*.json"))]
+
+
+# A live Prediction owns its idle timer and worker lease. The registry must not keep expired workers alive.
+_predictions = WeakValueDictionary()
+_prediction_lock = threading.Lock()
+
+
+def _wheel_prediction(root, actor, entry, manifest):
+    from dozo.integrations.wheel_worker import Prediction
+    release = entry["runtime_release"]
+    key = (root, actor["workspace"], actor["user"], release, entry["digest"], entry["created_at"])
+    with _prediction_lock:
+        predict = _predictions.get(key)
+        if predict is None:
+            predict = Prediction(root, actor["workspace"], release, manifest)
+            _predictions[key] = predict
+        return predict
 
 
 @contextmanager
@@ -58,7 +77,8 @@ def serve(h, path, actor):
         if read and path == BASE and urlsplit(h.path).query == "view=scene":
             from dozo.scenes.adapter_binding import choices
             with authorized(h, actor, "workspace_view"):
-                return h.json_reply(200, {"adapters": choices(root, workspace)})
+                result = choices(root, workspace)
+            return h.json_reply(200, {"adapters": result})
         limits, _ = adapters.profile()
         if read and not action:
             with authorized(h, actor, "workspace_view"), catalog.store(root) as db:
@@ -129,16 +149,15 @@ def serve(h, path, actor):
         key, version, action = match.groups()
         if action == "predict":
             adapters.keys(body, ("inputs",), "Prediction request")
-            with catalog.store(root) as db:
+            with authorized(h, actor, permission), catalog.store(root) as db:
                 entry, manifest = catalog.get(db, workspace, key, version)
             if entry["archived"]:
                 raise catalog.Conflict("Restore this version before running inference.")
             start = time.perf_counter()
             release = entry["runtime_release"]
             if release.startswith(wheels.PREFIX):
-                from dozo.integrations.wheel_worker import Prediction
-                with closing(Prediction(root,workspace,release,manifest)) as predict:
-                    outputs = predict(body["inputs"])
+                predict = _wheel_prediction(root, actor, entry, manifest)
+                outputs = predict(body["inputs"], independent=True)
             else:
                 outputs = adapters.predict(manifest, release, body["inputs"])
             elapsed = (time.perf_counter() - start) * 1000
@@ -175,8 +194,6 @@ def serve(h, path, actor):
                 auth, actor["user"], action + "_adapter", workspace + "/" + key + "/" + version
             )
         return h.json_reply(200, {"deleted": True} if action == "delete" else {"entry": entry})
-    except PermissionError as error:
-        return h.json_reply(403, {"error": str(error)})
     except KeyError:
         return h.json_reply(404, {"error": "Adapter or imported artifact unavailable in this workspace."})
     except catalog.Conflict as error:
@@ -185,6 +202,8 @@ def serve(h, path, actor):
         return h.json_reply(400, {"error": str(error)})
     except adapters.RuntimeUnavailable as error:
         return h.json_reply(503, {"error": str(error)})
-    except (RuntimeError, sqlite3.Error, OSError):
+    except RuntimeError:
         logging.exception("Adapter service failure")
         return h.json_reply(503, {"error": "The adapter service is unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(h, exc, "The adapter service is unavailable.")

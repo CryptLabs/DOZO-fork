@@ -689,7 +689,7 @@ async function run(entry) {
       await page.getByRole("heading", { name: via, exact: true }).first().waitFor();
       await page.waitForFunction(() => !document.querySelector(".app-main .pending-page"), null, { timeout: 8000 });
       const label =
-        { training: "Overview", metrics: "Metrics", foundation: "Foundation models", jobs: "Manage runs" }[key] ?? entry[1];
+        { training: "Training", metrics: "Metrics", foundation: "Foundation models", jobs: "Manage runs" }[key] ?? entry[1];
       const original = page.locator("a.nav-link[title='" + label + "']").first();
       if ((!relative.includes("?") || ["metrics", "foundation", "jobs"].includes(key)) && (await original.count())) {
         returnMethod = "sidebar link";

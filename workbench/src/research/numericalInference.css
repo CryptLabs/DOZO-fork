@@ -1,4 +1,4 @@
-@media (max-width: 719px) {
+@media (width < 720px) {
   .r-prediction,
   .r-prediction tbody {
     display: block;
@@ -13,7 +13,7 @@
   .r-prediction tbody tr {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 8px 4px;
+    gap: var(--space-2) var(--space-1);
     align-items: end;
     padding: 12px 0;
     border-top: 1px solid var(--rule);
@@ -32,11 +32,11 @@
   .r-prediction tbody tr:has(> :nth-child(7)) > :nth-child(-n+4) {
     grid-column: span 3;
   }
-  .r-prediction th[scope="row"] { font-size: 13px; font-weight: 600; }
+  .r-prediction th[scope="row"] { font-size: var(--fs-13); font-weight: 600; }
   .r-prediction td::before {
     content: attr(data-label);
     display: block;
-    font-size: 12px;
+    font-size: var(--fs-12);
     line-height: 16px;
     color: var(--muted);
   }

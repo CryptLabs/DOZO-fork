@@ -5,7 +5,9 @@ import time
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .capture import camera_recording, camera_report, delta, left_axis, sha256, write_json
+from dozo.core.records import file_hash, write_json
+
+from .capture import camera_recording, camera_report, delta, left_axis
 from .policy_ipc import predict
 from .tasks import GraspYellowCube, configured_task
 from .grasp_evidence import HoldWindow
@@ -98,6 +100,7 @@ def run_policy(folder, plan, backend):
                     "progress": step / count,
                     "metrics": metrics,
                 },
+                mode=0o644,
             )
             response = predict(folder, rgb, step, cfg["response_timeout_s"])
             action = np.asarray(response["action"], dtype=float)
@@ -208,8 +211,9 @@ def run_policy(folder, plan, backend):
             "physics_steps_in_intervals": count
             * (settings["physics_hz"] // settings["fps"]),
             "artifacts": {
-                name: sha256(folder / name)
+                name: file_hash(folder / name)
                 for name in ("trace.jsonl", "rollout.npz", "replay.mp4")
             },
         },
+        mode=0o644,
     )

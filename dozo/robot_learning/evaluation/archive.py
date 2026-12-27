@@ -12,6 +12,8 @@ MEASUREMENTS = (
     "native_control_steps", "decisions", "minimum_hold_lift_mm",
     "bilateral_hold_fraction", "table_contact_steps", "pair_delta_mm",
 )
+# Trials are comparable only under one protocol, one engine version and one state of the simulator code.
+REVISIONS = ("grasp_config_revision", "engine", "simulator_revision")
 
 
 def _outcome(row, result):
@@ -29,18 +31,30 @@ def _outcome(row, result):
     return None
 
 
-def experiment_record(row, result, method):
-    """Project native results to one exportable row, with absent measurements omitted."""
+def _text(value):
+    """External policies write their own results. A value that is no text cannot name a group."""
+    return value if isinstance(value, str) and value else None
+
+
+def experiment_record(row, result, method, partial=None):
+    """Project native results to one exportable row, with absent measurements omitted.
+
+    `partial` holds what a run without a result recorded about its model and conditions before it stopped.
+    """
+    partial = partial or {}
     measurements = {}
     for name in MEASUREMENTS:
         value = result.get(name)
         if type(value) in (int, float) and math.isfinite(value):
             measurements[name] = value
+    # A run that stopped without a result still belongs to the model that its own files name.
     # Launch metadata may name a requested model even when it never ran.
-    model = result.get("model")
+    model = _text(result.get("model")) or _text(partial.get("model"))
+    seed = result.get("seed")
     return dict(id=row["id"], simulator=row["simulator"], task=row["task"], method=method,
-                model=model if isinstance(model, str) and model else None, state=row["state"],
-                grasp_config_revision=result.get("grasp_config_revision"),
+                model=model, state=row["state"],
+                **{name: _text(result.get(name)) or _text(partial.get(name)) for name in REVISIONS},
+                seed=seed if type(seed) is int else None,
                 outcome=_outcome(row, result), measurements=measurements)
 
 
@@ -63,14 +77,21 @@ def _counts(records):
                 success_rate=successes / len(scored) if scored else None)
 
 
+def _distinct_seeds(records):
+    """Scored trials of one seed repeat one scene. None means that no scored trial recorded a seed."""
+    return len({row["seed"] for row in records if row["outcome"] is not None and row["seed"] is not None}) or None
+
+
 def summarize_records(records):
     """Use the same rows for cohort outcomes, column profiles, and CSV export."""
     groups = {}
     for row in records:
-        key = (row["simulator"], row["task"], row["method"], row["model"] or "", row.get("grasp_config_revision") or "")
+        key = (row["simulator"], row["task"], row["method"], row["model"] or "",
+               *(row.get(name) or "" for name in REVISIONS))
         groups.setdefault(key, []).append(row)
     by_method = [dict(simulator=sim, task=task, method=method, model=model or None,
-                      grasp_config_revision=revision or None, **_counts(rows))
-                 for (sim, task, method, model, revision), rows in sorted(groups.items())]
+                      **{name: value or None for name, value in zip(REVISIONS, revisions)}, **_counts(rows),
+                      seeds=_distinct_seeds(rows))
+                 for (sim, task, method, model, *revisions), rows in sorted(groups.items())]
     return dict(**_counts(records), by_method=by_method, records=records,
                 fields=[_field_profile(name, records) for name in MEASUREMENTS])

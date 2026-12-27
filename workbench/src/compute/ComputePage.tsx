@@ -4,15 +4,16 @@
 // computeApi.ts; platform administrators also add, edit, pause and remove machines and save the placement rules.
 // Mounted by main.tsx for the "compute" route. The view and the open machine live in the address
 // (`?view=queue|usage|rules`, `?machine=<id>`), so links and Back work.
+import { copyText, useAction } from "../write";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { navigateInApp } from "../appNavigation";
 import { recordHref } from "../research/api";
 import { siteLabels, workcellConfigured } from "../site";
-import { Banner, PanelPending, Dialog, EmptyState, Icon, Segmented, StatusBadge, Time, isoAt, useTimeFormat, useToast } from "../ui";
+import { Banner, PanelPending, Dialog, EmptyState, Icon, Segmented, StatusBadge, Time, isoAt, useTimeFormat, useToast, type ToastMessage } from "../ui";
 import { ChartInspector } from "../ui/ChartInspector";
 import { Select } from "../ui/Select";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
-import { useWorkbenchPrompt } from "../ui/useWorkbenchPrompt";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
+import { useWorkbenchPrompt } from "../useWorkbenchPrompt";
 import { sparkPath } from "../start/spark";
 import { DeviceBadge, useComputeMachines } from "../hardware/labStatus";
 import { acceptLabel, machineState, cpuText, duration, GB, gb, inNightWindow, kindLabel, manage, pct, saveSettings, useCompute, useHistory, useRecent, usagePath, useUsage,
@@ -32,6 +33,12 @@ function useLocation() {
   const [, set] = useState(location.href);
   useEffect(() => { const f = () => set(location.href); addEventListener("popstate", f); return () => removeEventListener("popstate", f); }, []);
 }
+
+/**
+ * A job that ended without a start, such as a waiting run that was cancelled. It held no machine, whatever machine its
+ * record names.
+ */
+const neverStarted = (j: Job) => j.started_at == null && j.finished_at != null && !j.start_unknown;
 
 // A gateway can answer requests before its sampler has published the first reading.
 const awaitingReport = (m: Machine) => m.status === "offline" && m.last_seen == null;
@@ -87,7 +94,7 @@ export default function ComputePage() {
       <header className="page-header cp-head">
         {machineId && <a className="icon-btn bordered btn" href={href({})} aria-label="Back to machines"><Icon name="left" /></a>}
         <div className="page-title"><h1>{machine ? machine.name : "Compute"}</h1>
-          <span className="label">{machine ? `${kindLabel[machine.kind]}${machine.hardware.hostname ? " · " + machine.hardware.hostname : ""}` : "Every machine that runs DOZO work, what each job is using now, and what waits for a GPU."}</span></div>
+          {machine && <span className="label">{kindLabel[machine.kind]}{machine.hardware.hostname ? " · " + machine.hardware.hostname : ""}</span>}</div>
         {view === "usage" && !machineId && <>
           <Segmented label="Window" value={days} onChange={setDays} options={[["7", "7 days"], ["14", "14 days"], ["30", "30 days"]] as const} />
           <a className="btn" href={usagePath(+days, true)} download><Icon name="download" size={15} />Export CSV</a></>}
@@ -108,10 +115,10 @@ export default function ComputePage() {
         </Banner>)}
       {data?.hold.on && <Banner tone="warn">New jobs are held on every registered machine{data.hold.by ? ` (held by ${data.hold.by}${data.hold.at ? " " + time.ago(data.hold.at, data.now) : ""})` : ""}. Running jobs continue. Studies can still run on {siteLabels.research}.</Banner>}
       {!machineId && <nav className="line-tabs" aria-label="Compute">
-        <a href={href({})} role="tab" aria-selected={view === "machines"} aria-current={view === "machines" ? "page" : undefined}>Machines <span className="mono label">{data ? data.machines.length : "—"}</span></a>
-        <a href={href({ view: "queue" })} role="tab" aria-selected={view === "queue"} aria-current={view === "queue" ? "page" : undefined}>Queue <span className="mono label">{read.jobs.data ? `${running.length} running · ${waiting.length} waiting` : "—"}</span></a>
-        <a href={href({ view: "usage" })} role="tab" aria-selected={view === "usage"} aria-current={view === "usage" ? "page" : undefined}>Usage <span className="mono label">{days} d</span></a>
-        <a href={href({ view: "rules" })} role="tab" aria-selected={view === "rules"} aria-current={view === "rules" ? "page" : undefined}>Placement rules</a>
+        <a href={href({})} aria-current={view === "machines" ? "page" : undefined}>Machines <span className="mono label">{data ? data.machines.length : "—"}</span></a>
+        <a href={href({ view: "queue" })} aria-current={view === "queue" ? "page" : undefined}>Queue <span className="mono label">{read.jobs.data ? `${running.length} running · ${waiting.length} waiting` : "—"}</span></a>
+        <a href={href({ view: "usage" })} aria-current={view === "usage" ? "page" : undefined}>Usage <span className="mono label">{days} d</span></a>
+        <a href={href({ view: "rules" })} aria-current={view === "rules" ? "page" : undefined}>Placement rules</a>
         <span className="spacer" />
         <a href={recordHref("training", { view: "runs", catalog: "recipes" })}>Check recipe readiness <Icon name="arrow-right" size={14} /></a>
       </nav>}
@@ -119,7 +126,11 @@ export default function ComputePage() {
       {machineId && data && !machine && <Banner tone="warn">This machine is no longer registered. <a href={href({})}>Show all machines</a></Banner>}
       {machineId ? machine ? <MachineDetail key={machine.id} machine={machine} refreshing={refreshing} data={data!} onChanged={() => setRevision(r => r + 1)} /> : !data && <MachinePending pending={pending("Reading the machine…")} />
         : view === "queue" ? <QueueView read={read} pending={pending} /> : view === "usage" ? <UsageView days={+days} />
-        : view === "rules" ? <RulesView data={data} draft={editing ? draft : null} setDraft={setDraft} busy={saving || refreshing} pending={pending} /> : <MachinesView data={data} pending={pending} />}
+        : view === "rules" ? <>
+          <p className="label cp-placement">Training, studies, VLA runs and simulations have separate queues. Simulations reserve a GPU on {siteLabels.research}.
+            DOZO places study phases on eligible machines, with one active run per study and workspace. CPU studies can run alongside GPU work.</p>
+          <RulesView data={data} draft={editing ? draft : null} setDraft={setDraft} busy={saving || refreshing} pending={pending} />
+        </> : <MachinesView data={data} pending={pending} />}
       {adding && data?.can_manage && <AddMachine data={data} onClose={() => { setAdding(false); setRevision(r => r + 1); }} />}
     </div>
   );
@@ -196,13 +207,13 @@ function MachinesView({ data, pending }: { data: ComputeState | null; pending: P
   const reporting = offline ? offline.name + " is not answering" : waitingForReport ? "Awaiting first report" : "All reporting";
   return (
     <>
-      <section className="cp-stats">
+      {(data.jobs_pending || online.length > 0 || running.length > 0 || waiting.length > 0) && <section className="cp-stats">
         <Stat k="GPUs busy" v={!gpus.length ? "—" : `${busy} / ${gpus.length}`} d={noReadings ? "Reading GPUs…" : gpus.length ? "Utilization or active process" : "No GPU reported"} tone={busy && busy === gpus.length ? "warn" : undefined} />
         <Stat k="GPU memory" v={total ? gb(used) : "—"} u={total ? `of ${gb(total, 0)} GiB` : undefined} d="Dedicated memory in use" />
         <Stat k="Running" v={data.jobs_pending ? "—" : String(running.length)} u="jobs" d={jobsStatus ?? (running.slice(0, 2).map(j => j.kind).join(" · ") || "nothing running")} tone="accent" />
         <Stat k="Waiting" v={data.jobs_pending ? "—" : String(waiting.length)} u="jobs" d={jobsStatus ?? (waiting[0] ? `next: ${waiting[0].title}` : "the queue is empty")} />
         <Stat k="Machines" v={noReadings ? "—" : String(online.length)} u={`online of ${data.machines.length}`} d={reporting} tone={offline ? "danger" : waitingForReport ? undefined : "success"} />
-      </section>
+      </section>}
       {data.machines.length > 1 && gpus.length > 0 && <details className="card cp-now">
         <summary>Compare GPUs <span className="label">({gpus.length})</span></summary>
         <section aria-label="Every GPU, now">
@@ -219,7 +230,7 @@ function MachinesView({ data, pending }: { data: ComputeState | null; pending: P
 
 /** A summary tile: `k` the name, `v` the value in mono, `u` its unit, `d` a line of detail, `tone` an optional color class. */
 function Stat({ k, v, u, d, tone }: { k: string; v: string; u?: string; d: string; tone?: string }) {
-  return <div className="card cp-stat"><span className="label">{k}</span><span className={"cp-stat-v" + (tone ? " tone-" + tone : "")}><span className="mono">{v}</span>{u && <span>{u}</span>}</span><span className="label">{d}</span></div>;
+  return <div className="card cp-stat"><span className="label">{k}</span><span className={"cp-stat-v" + (tone ? " tone-" + tone : "")}><span className="mono">{v}</span>{u && <span>{u}</span>}</span><span className="label cp-stat-note">{d}</span></div>;
 }
 
 /** CPU, memory and first disk from the latest sample. */
@@ -264,19 +275,54 @@ const SPAN_H = 12;
 /** A reading with its unit at up to two decimals, or "—" when missing. */
 const reading = (v: number | null, unit: string) => v == null ? "—" : Number(v.toFixed(2)) + " " + unit;
 
-/**
- * One machine's row of the queue timeline: the mean GPU utilization of each minute as a shaded area and a block for
- * each job from its start, or its creation while waiting, to its end or now. The inspector steps through every
- * minute of the window, with no reading for a minute without a report, and lists the jobs present in it.
- */
+/** Share a single history subscription across all the GPUs of a machine. */
 function Lane({ m, jobs, now }: { m: Machine; jobs: Job[]; now: number }) {
-  const time = useTimeFormat();
   const points = useHistory(m.id);
+  const tracks = useMemo(() => {
+    const groups = new Map<string, Job[]>();
+    for (const gpu of m.sample?.gpus ?? m.hardware.gpus ?? []) groups.set(String(gpu.index ?? "None"), []);
+    for (const point of points ?? []) {
+      for (const key of Object.keys(point.gpus)) groups.set(key, groups.get(key) ?? []);
+    }
+    for (const job of jobs) {
+      if (job.machine !== m.id || job.state === "interrupted" || neverStarted(job)
+        || (job.started_at ?? job.created_at) == null) continue;
+      // Some training runs reserve several cards. Keep CPU work and unknown assignments separate.
+      const indices = (job as Job & { gpu_indices?: number[] }).gpu_indices;
+      for (const key of indices?.length ? indices.map(String) : [String(job.gpu_index ?? "other")]) {
+        const lane = groups.get(key) ?? [];
+        lane.push(job);
+        groups.set(key, lane);
+      }
+    }
+    if (!groups.size) groups.set("other", []);
+    return [...groups];
+  }, [jobs, m.id, m.sample?.gpus, m.hardware.gpus, points]);
+  return tracks.map(([gpu, mine]) => <GpuLane key={gpu} name={m.name} gpu={gpu} jobs={mine} points={points} now={now} />);
+}
+
+/** Pack displayed intervals, including minimum block widths, so simultaneous jobs stay visible. */
+function GpuLane({ name, gpu, jobs, points, now }: { name: string; gpu: string; jobs: Job[]; points: Point[] | null; now: number }) {
+  const time = useTimeFormat();
   const from = now - SPAN_H * 3600;
   const x = (t: number) => Math.max(0, Math.min(100, ((t - from) / (SPAN_H * 3600)) * 100));
-  const util = (p: Point) => { const g = Object.values(p.gpus).map(v => v.util).filter((v): v is number => v != null); return g.length ? g.reduce((a, b) => a + b, 0) / g.length : null; };
+  const label = gpu === "other" ? "CPU or GPU unspecified" : gpu === "None" ? "GPU" : "GPU " + gpu;
+  const layout = useMemo(() => {
+    const ends: number[] = [];
+    const blocks = jobs.filter(j => (j.finished_at ?? now) >= from)
+      .map(j => ({ j, left: Math.min(98.5, x(j.started_at ?? j.created_at!)), right: x(j.finished_at ?? now) }))
+      .sort((a, b) => a.left - b.left)
+      .map(({ j, left, right }) => {
+        const width = Math.max(1.5, right - left);
+        const available = ends.findIndex(end => end <= left);
+        const row = available < 0 ? ends.length : available;
+        ends[row] = left + width;
+        return { j, left, width, row };
+      });
+    return { blocks, height: Math.max(56, ends.length * 30 + 12) };
+  }, [jobs, now]);
   // The gateway folds history into epoch minutes. Keep empty minutes inspectable between reports.
-  const measured = new Map((points ?? []).filter(p => p.t >= from).map(p => [p.t, util(p)]));
+  const measured = useMemo(() => new Map((points ?? []).map(p => [p.t, p.gpus[gpu]?.util ?? null])), [points, gpu]);
   const minutes = Array.from({ length: SPAN_H * 60 }, (_, i) => (Math.floor(from / 60) + i + 1) * 60);
   const segments: [string, string][][] = [[]];
   for (const t of minutes) {
@@ -286,22 +332,21 @@ function Lane({ m, jobs, now }: { m: Machine; jobs: Job[]; now: number }) {
   }
   const path = segments.filter(s => s.length > 1).map(s =>
     `M${s.join(" L")} L${s.at(-1)![0]} 40 L${s[0][0]} 40 Z`).join(" ");
-  const mine = jobs.filter(j => j.machine === m.id && (j.started_at || j.created_at));
   const describe = (t: number) => {
-    const jobsHere = mine.filter(j => (j.started_at ?? j.created_at!) < t + 60 && (j.finished_at ?? now) >= t);
+    const jobsHere = jobs.filter(j => (j.started_at ?? j.created_at!) < t + 60 && (j.finished_at ?? now) >= t);
     return [time(t), "Mean GPU utilization " + reading(measured.get(t) ?? null, "%"), ...jobsHere.map(j => j.title)].join("\n");
   };
   return (
     <div className="cp-lane">
-      <div className="cp-lane-name"><b>{m.name}</b><span className="label">{(m.sample?.gpus.length ?? 0) || "no"} GPU{m.sample?.gpus.length === 1 ? "" : "s"}</span></div>
-      <ChartInspector className="cp-lane-track" label={m.name + " jobs and GPU utilization, last 12 hours"}
+      <div className="cp-lane-name"><b>{name}</b><span className="label">{label}</span></div>
+      <ChartInspector className="cp-lane-track" label={name + ", " + label + " jobs and GPU utilization, last 12 hours"}
         items={minutes} identify={t => t} position={t => x(t) / 100} describe={describe}>
         {path && <svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true"><path d={path} /></svg>}
-        {mine.map(j => {
-          const a = x(j.started_at ?? j.created_at ?? now), b = x(j.finished_at ?? now);
-          return <span key={(j.id ?? j.title) + a} className={"cp-block k-" + j.kind.toLowerCase() + (j.state === "queued" ? " waiting" : "")}
-            style={{ left: a + "%", width: Math.max(1.5, b - a) + "%" }} title={j.title}>{j.title}</span>;
-        })}
+        <div style={{ height: layout.height }}>
+          {layout.blocks.map(({ j, left, width, row }, i) =>
+            <span key={jobKey(j, i)} className={"cp-block k-" + j.kind.toLowerCase() + (j.state === "queued" ? " waiting" : "")}
+              style={{ left: left + "%", width: width + "%", top: 8 + row * 30 }} title={j.title}>{j.title}</span>)}
+        </div>
       </ChartInspector>
     </div>
   );
@@ -311,8 +356,8 @@ function Lane({ m, jobs, now }: { m: Machine; jobs: Job[]; now: number }) {
 const jobKey = (job: Job, row: number) => job.id ?? "row-" + row;
 
 /**
- * The Queue tab: the 12-hour timeline of every machine, the job list with a filter, the selected job's panel, and
- * the rules each queue follows. The selection follows the job's ID when a poll reorders the list, and falls back to
+ * The Queue tab: a filtered job list, the selected job's panel and each machine's 12-hour timeline.
+ * The selection follows the job's ID when a poll reorders the list, and falls back to
  * the first row when that job leaves the filtered rows. Running includes starting jobs, as the tab's count does.
  */
 function QueueView({ read, pending }: { read: ReturnType<typeof useCompute>; pending: Pending }) {
@@ -325,37 +370,34 @@ function QueueView({ read, pending }: { read: ReturnType<typeof useCompute>; pen
   const ticks = Array.from({ length: 5 }, (_, i) => SPAN_H - i * 3);
   return (
     <>
-      <section className="card cp-timeline" aria-label="Last 12 hours">
-        <div className="cp-sec-head"><b>Last {SPAN_H} hours</b><span className="label">blocks are DOZO jobs · the shaded line is GPU utilization</span></div>
-        <div className="cp-ticks"><span />{<div>{ticks.map(h => <span key={h} style={{ left: ((SPAN_H - h) / SPAN_H) * 100 + "%" }}>{h ? `−${h} h` : "now"}</span>)}</div>}</div>
-        {fleet ? fleet.machines.map(m => <Lane key={m.id} m={m} jobs={fleet.jobs} now={fleet.now} />) : pending("Reading machines…")}
-      </section>
       <div className="cp-queue">
         <section className="card cp-jobs">
           <div className="cp-sec-head"><b>Jobs</b><span className="mono label">{data && `${data.jobs.length} in the last day`}</span><span className="spacer" />
             <Segmented label="Show" value={filter} onChange={v => { setFilter(v); setSelected(null); }} options={[["all", "All"], ["running", "Running"], ["waiting", "Waiting"]] as const} /></div>
           {data && !rows.length ? <EmptyState icon="queue" title={data.study_jobs_unavailable ? "No jobs in the other queues" : "No jobs"}>Training runs, studies and simulations appear here while they run or wait, and for a day after they end.</EmptyState> : (
-            <div role="table" aria-label="Jobs" className="cp-table">
-              <div role="row" className="cp-tr head"><span role="columnheader">Job</span><span role="columnheader">Needs</span><span role="columnheader">Runs on</span><span role="columnheader">State</span><span role="columnheader">Time</span></div>
-              {!data && <div role="row" className="cp-tr-pending"><span role="cell">{pending("Reading jobs…", error)}</span></div>}
-              {data && rows.map((j, i) => (
-                <button type="button" role="row" key={jobKey(j, i)} className={"cp-tr" + (j === job ? " sel" : "")} onClick={() => setSelected(jobKey(j, i))}>
-                  <span role="cell" className="cp-job"><b>{j.title}</b><span className="cp-row"><span className={"chip k-" + j.kind.toLowerCase()}>{j.kind}</span><span className="label">{j.workspace === "other" ? "another workspace" : [j.workspace, j.owner].filter(Boolean).join(" · ")}</span></span></span>
-                  <span role="cell" className="mono cp-small">{j.requests.gpus ? `${j.requests.gpus} GPU` : "CPU"}{j.requests.note && <span className="label">{j.requests.note}</span>}</span>
-                  <span role="cell" className="cp-small">{(fleet?.machines.find(m => m.id === j.machine)?.name ?? j.machine) || "Not placed yet"}{j.gpu_index != null && <span className="label">GPU {j.gpu_index}</span>}</span>
-                  <span role="cell" className="cp-small"><StatusBadge status={j.state === "starting" ? "running" : j.state} />{j.position ? <span className="label">{j.position === 1 ? "next" : `#${j.position} in line`}</span> : j.progress?.total ? <span className="mono label">{j.progress.done} / {j.progress.total}</span> : null}</span>
-                  <span role="cell" className="mono label cp-small">{j.started_at ? duration((j.finished_at ?? data.now) - j.started_at) : j.created_at ? "waiting " + duration(data.now - j.created_at) : "—"}</span>
-                </button>))}
-            </div>)}
+            <table aria-label="Jobs" className="cp-table">
+              <thead><tr className="cp-tr head"><th>Job</th><th>Needs</th><th>Runs on</th><th>State</th><th>Time</th></tr></thead>
+              <tbody>
+                {!data && <tr><td colSpan={5}>{pending("Reading jobs…", error)}</td></tr>}
+                {data && rows.map((j, i) => (
+                  <tr key={jobKey(j, i)} className={"cp-tr" + (j === job ? " sel" : "")}>
+                    <td><button type="button" className="cp-job" aria-label={j.title} aria-pressed={j === job} onClick={() => setSelected(jobKey(j, i))}>
+                      <b>{j.title}</b><span className="cp-row"><span className={"chip k-" + j.kind.toLowerCase()}>{j.kind}</span><span className="label">{j.workspace === "other" ? "another workspace" : [j.workspace, j.owner].filter(Boolean).join(" · ")}</span></span>
+                    </button></td>
+                    <td><span className="mono cp-small">{j.requests.gpus ? `${j.requests.gpus} GPU` : "CPU"}{j.requests.note && <span className="label">{j.requests.note}</span>}</span></td>
+                    <td><span className="cp-small">{neverStarted(j) ? "Did not run" : (fleet?.machines.find(m => m.id === j.machine)?.name ?? j.machine) || "Not placed yet"}{j.gpu_index != null && <span className="label">GPU {j.gpu_index}</span>}</span></td>
+                    <td><span className="cp-small"><StatusBadge status={j.state === "starting" ? "running" : j.state} />{j.position ? <span className="label">{j.position === 1 ? "next" : `#${j.position} in line`}</span> : j.progress?.total ? <span className="mono label">{j.progress.done} / {j.progress.total}</span> : null}</span></td>
+                    <td><span className="mono label cp-small">{j.state === "interrupted" || j.start_unknown ? "—" : j.started_at ? duration((j.finished_at ?? data.now) - j.started_at) : neverStarted(j) ? "not started" : j.created_at ? "waiting " + duration(data.now - j.created_at) : "—"}</span></td>
+                  </tr>))}
+              </tbody>
+            </table>)}
         </section>
         {job && data && <JobPanel job={job} now={data.now} machine={fleet?.machines.find(m => m.id === job.machine)} />}
       </div>
-      <section className="card cp-rules">
-        {[["filter", "One queue per kind of work", "Training, studies, VLA runs and simulations keep their own queues and rules. This page shows them together with the machine each one holds."],
-          ["lock", "Simulations hold the GPU alone", `An Isaac Sim preview or a sealed trial waits for a free GPU on ${siteLabels.research} and takes an exclusive lease.`],
-          ["flask", "Studies keep their own allowance", "One active run per study and workspace. A CPU study runs with the GPU hidden, beside GPU work."],
-          ["chip", "Registered machines take study runs", "DOZO places study phases on a registered machine that has room under its rules. Other jobs you start there yourself appear as processes."]].map(([ic, t, d]) =>
-          <div key={t}><Icon name={ic as "lock"} size={18} /><b>{t}</b><span className="label">{d}</span></div>)}
+      <section className="card cp-timeline" aria-label="Last 12 hours">
+        <div className="cp-sec-head"><b>Last {SPAN_H} hours</b><span className="label">blocks are DOZO jobs · the shaded line is GPU utilization</span></div>
+        <div className="cp-ticks"><span />{<div>{ticks.map(h => <span key={h} style={{ left: ((SPAN_H - h) / SPAN_H) * 100 + "%" }}>{h ? `−${h} h` : "now"}</span>)}</div>}</div>
+        {fleet ? fleet.machines.map(m => <Lane key={m.id} m={m} jobs={fleet.jobs} now={fleet.now} />) : pending("Reading machines…")}
       </section>
     </>
   );
@@ -376,9 +418,9 @@ function JobPanel({ job, now, machine: m }: { job: Job; now: number; machine?: M
       {progress != null && <div className="cp-progress"><div className="cp-row"><span className="label">{job.progress?.stage ?? "Progress"}</span><span className="mono">{job.progress?.done} / {job.progress?.total}</span></div><span className="cp-meter"><i style={{ width: progress + "%" }} /></span></div>}
       <dl className="cp-dl">
         <div><dt>Needs</dt><dd>{job.requests.gpus ? `${job.requests.gpus} GPU` : "CPU only"}{job.requests.note ? ` · ${job.requests.note}` : ""}</dd></div>
-        <div><dt>Runs on</dt><dd>{(m?.name ?? job.machine) || "Not placed yet"}{job.gpu_index != null ? ` · GPU ${job.gpu_index}` : ""}</dd></div>
+        <div><dt>Runs on</dt><dd>{neverStarted(job) ? "Did not run" : (m?.name ?? job.machine) || "Not placed yet"}{job.gpu_index != null ? ` · GPU ${job.gpu_index}` : ""}</dd></div>
         <div><dt>GPU memory held</dt><dd className="mono">{procs.length ? gb(procs.reduce((a, p) => a + (p.memory_used ?? 0), 0)) + " GiB" : "—"}</dd></div>
-        <div><dt>Started</dt><dd>{job.started_at ? <Time at={job.started_at} now={now} ago /> : "not yet"}</dd></div>
+        <div><dt>Started</dt><dd>{job.started_at ? <Time at={job.started_at} now={now} ago /> : neverStarted(job) ? "not started" : job.start_unknown ? "not recorded" : "not yet"}</dd></div>
       </dl>
       {procs.length > 0 && <div className="cp-procs">{procs.map(p => <span key={p.pid} className="mono label">PID {p.pid} · GPU {p.gpu_index} · {gb(p.memory_used)} GiB</span>)}</div>}
       {job.href && <a className="btn sm" href={job.href}>Open {job.kind === "Study" ? "study run" : job.kind === "Simulation" ? "run history" : "training run"} <Icon name="right" size={13} /></a>}
@@ -411,7 +453,7 @@ function Chart({ title, unit, points, pick, values, empty, max = 100 }: { title:
       {values.length > 0 && <div className="cp-chart-values mono">{values.map(v =>
         <span key={v.label || v.series} className={"s" + (v.series % 6)}>{v.label && <span className="label">{v.label} </span>}{v.text}</span>)}</div>}
       <div className="cp-chart-plot"><span className="cp-scale mono label" aria-hidden="true"><span>{max}</span><span>0</span></span>
-        {n < 2 || !series.length ? <p className="label cp-chart-empty">{n < 2 ? empty : "No GPU readings"}</p> :
+        {n < 2 || !series.length ? <p className="label empty-note">{n < 2 ? empty : "No GPU readings"}</p> :
         <ChartInspector items={points} identify={p => p.t} label={title} position={position} describe={describe}>
           <svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
             {series.map((vals, i) => <path key={i} className={"s" + (i % 6)}
@@ -422,13 +464,23 @@ function Chart({ title, unit, points, pick, values, empty, max = 100 }: { title:
   );
 }
 
+const NO_AUDIT = "The change is active, but it has no audit entry. See the service log.";
+/** The notice of a saved change, from the reply of the gateway or of each write it took. */
+function savedNotice(title: string, ...replies: { audit_recorded?: false }[]): ToastMessage {
+  return replies.some(r => r.audit_recorded === false) ? { tone: "warn", title, body: NO_AUDIT } : { tone: "success", title };
+}
+
 /** Hold or release new jobs on every registered machine. Running jobs continue either way. */
 function HoldButton({ on, onChanged }: { on: boolean; onChanged: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const flip = async () => {
     setBusy(true);
-    try { await manage({ action: "hold", hold: !on }); toast({ tone: "success", title: on ? "Registered machines take new jobs again." : "New jobs are held on every registered machine." }); onChanged(); }
+    try {
+      const reply = await manage({ action: "hold", hold: !on });
+      toast(savedNotice(on ? "Registered machines take new jobs again." : "New jobs are held on every registered machine.", reply));
+      onChanged();
+    }
     catch (e) { toast({ tone: "danger", title: e instanceof Error ? e.message : "The change was not saved." }); }
     finally { setBusy(false); }
   };
@@ -476,7 +528,7 @@ function MachineDetail({ machine: m, data, refreshing, onChanged }: { machine: M
     ({ label: (m.sample?.gpus.length ?? 0) > 1 ? `GPU ${g.index ?? i}` : "", text: text(g), series: i }));
   const act = async (body: Record<string, unknown>, done: string) => {
     setBusy(true);
-    try { await manage(body); toast({ tone: "success", title: done }); onChanged(); if (body.action === "remove") await navigateInApp(href({})); }
+    try { toast(savedNotice(done, await manage(body))); onChanged(); if (body.action === "remove") await navigateInApp(href({})); }
     catch (e) { toast({ tone: "danger", title: e instanceof Error ? e.message : "The change was not saved." }); }
     finally { setBusy(false); setConfirm(false); }
   };
@@ -536,7 +588,7 @@ function MachineDetail({ machine: m, data, refreshing, onChanged }: { machine: M
             {m.status === "offline" && !m.builtin && <>
               <span className="label">The agent keeps its key, so starting it again reconnects the machine:</span>
               <code className="cp-code mono">python3 dozo-agent.py --server {location.origin}</code>
-              <div className="cp-row"><button type="button" className="btn sm" onClick={() => void navigator.clipboard?.writeText(`python3 dozo-agent.py --server ${location.origin}`)}><Icon name="copy" size={14} />Copy</button></div></>}
+              <div className="cp-row"><button type="button" className="btn sm" onClick={() => void copyText(`python3 dozo-agent.py --server ${location.origin}`, "Command", toast)}><Icon name="copy" size={14} />Copy</button></div></>}
           </section>
           <RulesCard m={m} data={data} refreshing={refreshing} onChanged={onChanged} />
           {!m.builtin && <section className="card cp-side"><b>Registration</b><dl className="cp-dl">
@@ -595,8 +647,7 @@ function RulesCard({ m, data, refreshing, onChanged }: { m: Machine; data: Compu
     if (!draft || !editable || busy || conflict) return;
     setBusy(true);
     try {
-      await saveMachine(draft);
-      toast({ tone: "success", title: "Rules saved." });
+      toast(savedNotice("Rules saved.", await saveMachine(draft)));
       setDraft(null);
     } catch (e) { toast({ tone: "danger", title: e instanceof Error ? e.message : "The rules were not saved." }); }
     finally { setBusy(false); onChanged(); }
@@ -728,7 +779,7 @@ function UsageView({ days }: { days: number }) {
             {u && u.workspaces.length > 1 && <tr className="cp-total"><td><b>All workspaces</b></td>{u.machines.map(m => <td key={m.id} className="num mono"><b>{hours(m.hours)}</b></td>)}
               <td className="num mono"><b className="tone-accent">{hours(u.total_hours)}</b></td></tr>}
           </tbody></table></div>}
-        <span className="label">{u ? `Usage is kept for ${plural(u.retention_days, "day")}. A run counts from its start to its end on the GPU it holds; utilization comes from its machine's per-minute telemetry while the gateway runs.` : ""}</span>
+        <span className="label cp-retention">{u ? `Usage is kept for ${plural(u.retention_days, "day")}. A run counts from its start to its end on the GPU it holds; utilization comes from its machine's per-minute telemetry while the gateway runs.` : ""}</span>
       </section>
     </>
   );
@@ -813,28 +864,28 @@ function RulesActions({ draft, busy, setBusy, blocked, onFinish }: {
     if (!draft || busy || blocked) return;
     setBusy(true);
     const remaining = { ...draft, machines: { ...draft.machines } };
-    const committed: string[] = [];
+    const committed: string[] = [], replies: { audit_recorded?: false }[] = [];
     try {
       const { settings } = draft;
       if (settings) {
-        await saveSettings({ revision: settings.base.revision, night_window: settings.night, scheduled: settings.scheduled });
+        replies.push(await saveSettings({ revision: settings.base.revision, night_window: settings.night, scheduled: settings.scheduled }));
         delete remaining.settings;
         committed.push("global placement rules");
       }
       const edited = Object.values(draft.machines);
       for (const machine of edited) {
         if (!active.current) return;
-        await saveMachine(machine);
+        replies.push(await saveMachine(machine));
         delete remaining.machines[machine.base.id];
         committed.push(machine.base.name);
       }
       if (!active.current) return;
       const one = edited.length === 1 ? edited[0] : null;
-      toast({ tone: "success", title: one ? `Rules saved. ${one.base.name} keeps ${one.rules.keep_free_gb} GiB free per GPU.` : "Rules saved." });
+      toast(savedNotice(one ? `Rules saved. ${one.base.name} keeps ${one.rules.keep_free_gb} GiB free per GPU.` : "Rules saved.", ...replies));
     } catch (e) {
       if (!active.current) return;
       const message = e instanceof Error ? e.message : "The rules were not saved.";
-      toast({ tone: "danger", title: committed.length ? `Saved ${committed.join(", ")}. ${message}` : message });
+      toast({ ...savedNotice(committed.length ? `Saved ${committed.join(", ")}. ${message}` : message, ...replies), tone: "danger" });
     } finally {
       if (active.current) {
         onFinish(pendingRules(remaining));
@@ -1004,8 +1055,8 @@ function AddMachine({ data, onClose }: { data: ComputeState; onClose: () => void
   const [maxJobs, setMaxJobs] = useState(1);
   const [keep, setKeep] = useState(2);
   const [join, setJoin] = useState<{ code: string; expires: number; known: Set<string> } | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const {busy, error, run} = useAction();
+  const toast = useToast();
   // Re-render each second for the expiry countdown.
   const [, tick] = useState(0);
   useEffect(() => { if (!join) return; const t = setInterval(() => tick(n => n + 1), 1000); return () => clearInterval(t); }, [join]);
@@ -1013,13 +1064,12 @@ function AddMachine({ data, onClose }: { data: ComputeState; onClose: () => void
   const reporting = join ? data.machines.find(m => !m.builtin && !join.known.has(m.id) && m.name === name.trim() && m.kind === kind && m.sample) : undefined;
   const create = async () => {
     if (busy || !name.trim() || !kind) return;
-    setBusy(true); setError("");
-    try {
+    await run(async () => {
       const rules = { accepts, workspaces: "all", max_jobs: maxJobs, keep_free_gb: keep, availability: "always" };
       const r = await manage<{ code: string; expires: number; machines: Machine[] }>({ action: "create_join", name: name.trim(), kind, rules });
       setJoin({ code: r.code, expires: r.expires, known: new Set(r.machines.map(m => m.id)) });
-    } catch (e) { setError(e instanceof Error ? e.message : "The join code was not created."); }
-    finally { setBusy(false); }
+      if (r.audit_recorded === false) toast(savedNotice("Join command created.", r));
+    });
   };
   const origin = location.origin;
   // A gateway with its own release CA is trusted after the operator compares the CA fingerprint.
@@ -1065,9 +1115,9 @@ function AddMachine({ data, onClose }: { data: ComputeState; onClose: () => void
           <code className="cp-code mono" style={{ whiteSpace: "pre-wrap" }}>{command}</code>
           {data.ca_fingerprint && <span className="label">This gateway uses its own certificate authority. The second command must print
             <span className="mono"> SHA256 Fingerprint={data.ca_fingerprint}</span>. Stop if it differs.</span>}
-          <div className="cp-row"><button type="button" className="btn sm" onClick={() => void navigator.clipboard?.writeText(command)}><Icon name="copy" size={14} />Copy</button>
+          <div className="cp-row"><button type="button" className="btn sm" onClick={() => void copyText(command, "Join command", toast, "Select the command in this dialog and copy it manually.")}><Icon name="copy" size={14} />Copy</button>
             <span className="label">{left ? `The join code works once and expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}.` : "The join code expired. Close and create a new one."}</span></div>
-          <span className="label">A machine that cannot reach this address, such as a cloud pod, can use an SSH tunnel from {siteLabels.research} and pass its local end as <span className="mono">--server</span>.</span>
+          <span className="label">A machine that cannot reach this address, such as a cloud pod, can use an SSH tunnel from {siteLabels.research} and pass its local end as <span className="mono">--server https://127.0.0.1:PORT</span>. This address must be one of the site's browser origins.</span>
           {reporting && <Banner tone="success">Check that the agent printed this machine ID. <a href={href({ machine: reporting.id })} className="mono">{reporting.id}</a></Banner>}
         </>}
       </form>

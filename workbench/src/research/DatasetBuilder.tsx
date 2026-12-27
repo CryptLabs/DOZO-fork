@@ -5,10 +5,11 @@
 // the workspace settings revision; the server pins the runs, counts transitions, assigns splits and returns the
 // new version. For a next version it also reads the parent (GET /api/data/versions/ID) and its working labels
 // (GET /api/data/versions/ID/annotations) to show what is kept, added, removed and carried over.
+import { editorCan } from "../ui/copy";
 import { routeHref } from "../routes";
 import { Select } from "../ui/Select";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
-import { useWorkbenchPrompt } from "../ui/useWorkbenchPrompt";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
+import { useWorkbenchPrompt } from "../useWorkbenchPrompt";
 import { useLoadedResearchSettings } from "./ResearchSettings";
 import { useState } from "react";
 import { usePoll } from "../data";
@@ -24,6 +25,7 @@ import {
   versionsPath,
   type Dataset,
   type DatasetDetail,
+  type Label,
   type Source,
 } from "./api";
 import { DataHeader, SplitBar } from "./data/media";
@@ -71,9 +73,9 @@ export function DatasetBuilder({
   );
   const existingName = start.name;
   // The parent detail supplies its sources (kept/added/removed, split and capture-session labels) and its split
-  // seed; its working labels say how many labels a kept run carries over.
+  // seed; its working labels say how many labels a kept run carries over and which runs are labeled Exclude.
   const parent = usePoll<DatasetDetail>(start.from ? resource(versionsPath, start.from) : null, config.ui.detail_poll_ms);
-  const parentLabels = usePoll<{ items: { run_id: string }[] }>(
+  const parentLabels = usePoll<{ items: { run_id: string; quality?: Label["quality"] }[] }>(
     start.from ? resource(versionsPath, start.from) + "/annotations" : null,
     config.ui.detail_poll_ms,
   );
@@ -81,7 +83,13 @@ export function DatasetBuilder({
     [query, search] = useState(""),
     [simulator, setSimulator] = useState(""),
     [offset, setOffset] = useState(0),
-    [chosen, setChosen] = useState<string[]>(start.sourceIds || []);
+    [picks, setChosen] = useState<string[]>(start.sourceIds || []);
+  // Runs labeled Exclude in the parent that the editor ticked to keep anyway.
+  const [keepExcluded, setKeepExcluded] = useState<string[]>([]);
+  const excluded = new Set(parentLabels.data?.items.filter((l) => l.quality === "exclude").map((l) => l.run_id));
+  // An excluded run is left out until the editor ticks it, also when the label arrives while the form is open.
+  const leftOut = (id: string) => excluded.has(id) && !keepExcluded.includes(id);
+  const chosen = picks.filter((id) => !leftOut(id));
   const [busy, setBusy] = useState(false),
     [failed, fail] = useState("");
   // Capture-session labels typed in this form, by run ID. Runs with one label stay in the same split.
@@ -122,6 +130,8 @@ export function DatasetBuilder({
   const max = config.dataset.max_sources;
   const before = new Map(parent.data?.sources.map((s) => [s.run_id, s]));
   const kept = selectedIds.filter((id) => before.has(id));
+  const confirmed = selectedIds.filter((id) => excluded.has(id));
+  const omitted = eligible.filter((row) => leftOut(row.id)).length;
   // An upper bound: the server carries a label only when the kept run's recorded episode is unchanged.
   const labelsCarried = parentLabels.data?.items.filter((l) => selectedSet.has(l.run_id)).length;
   const features = versions.find((v) => v.channel === channel)?.features;
@@ -132,7 +142,9 @@ export function DatasetBuilder({
     ? Math.max(0, ...versions.filter((v) => v.name === existingName).map((v) => v.version)) + 1
     : null;
   const invalid = !data?.operator || busy || missing.length > 0 || selectedIds.length > max || !selectedIds.length
-    || !name.trim() || (newPlan && (!validSeed || (!!start.from && (!parent.data || !!parent.error))));
+    || !name.trim() || (newPlan && (!validSeed || (!!start.from && (!parent.data || !!parent.error))))
+    // The labels of the parent say which runs to leave out. The server refuses an excluded run nobody ticked.
+    || (!!start.from && !parentLabels.data);
   // The capture-session label shown for a run. A label the parent already recorded is kept under a new plan
   // (the field is read-only then); otherwise a typed label wins over the parent's.
   function groupLabel(id: string) {
@@ -142,8 +154,8 @@ export function DatasetBuilder({
   // Compare the draft to the original selection, independent of filtering, polling and row order.
   const initialIds = new Set(start.sourceIds);
   const dirty = name !== existingName || newPlan || channel !== (start.channel || channels[0] || "")
-    || chosen.length !== initialIds.size
-    || chosen.some(id => !initialIds.has(id) || groupLabel(id) !== (before.get(id)?.group_label ?? ""));
+    || picks.length !== initialIds.size || chosen.some((id) => excluded.has(id))
+    || picks.some(id => !initialIds.has(id) || groupLabel(id) !== (before.get(id)?.group_label ?? ""));
   // Leaving goes through the navigation guard, which asks before discarding a draft.
   const release = useDraftNavigationGuard(dirty, discardTitle);
   const { prompt } = useWorkbenchPrompt();
@@ -153,7 +165,8 @@ export function DatasetBuilder({
   // Say so before the form is filled in when nothing could be selected.
   const nothing = !!data && !data.sources.length;
   // POST /api/data/versions with X-Workcell-Action: dataset and the settings revision. The body names the runs,
-  // the typed capture-session labels, `labels_from` for a next version, and either `split_seed` (new plan) or
+  // the typed capture-session labels, `labels_from` for a next version, `keep_excluded` for runs labeled Exclude
+  // that the editor ticked, and either `split_seed` (new plan) or
   // `split_from` (extend the parent's plan). A stale settings revision fails with 409 and a missing one with 428.
   async function save(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -169,6 +182,7 @@ export function DatasetBuilder({
           split_groups: Object.fromEntries(selectedIds.map(id => [id, (newPlan ? groupLabel(id) : groups[id] ?? "").trim()])
             .filter(([, label]) => label)),
           ...(start.from ? { labels_from: start.from } : {}),
+          ...(confirmed.length ? { keep_excluded: confirmed } : {}),
           ...(newPlan ? { split_seed: seed } : start.from ? { split_from: start.from } : {}) },
         config.revision,
       );
@@ -186,9 +200,9 @@ export function DatasetBuilder({
   }
   const statusLabel = parent.data ? "In v" + parent.data.version : "Status";
   // "Select all" covers every filtered run, not only the current page, and is disabled when that would exceed
-  // the source limit.
-  const visibleIds = new Set(shown.map(r => r.id));
-  const allVisible = shown.length > 0 && shown.every(row => chosenSet.has(row.id));
+  // the source limit. A run labeled Exclude is ticked one by one.
+  const visibleIds = new Set(shown.map(r => r.id).filter(id => !leftOut(id)));
+  const allVisible = visibleIds.size > 0 && Array.from(visibleIds).every(id => chosenSet.has(id));
   return (
     <>
     {prompt}
@@ -296,11 +310,13 @@ export function DatasetBuilder({
                 type="button"
                 className="btn"
                 disabled={!visibleIds.size || (!allVisible && new Set([...chosen, ...visibleIds]).size > max)}
-                onClick={() =>
+                onClick={() => {
                   setChosen((old) =>
                     allVisible ? old.filter((id) => !visibleIds.has(id)) : Array.from(new Set([...old, ...visibleIds])),
-                  )
-                }
+                  );
+                  // A cleared run that is labeled Exclude needs a tick of its own to come back.
+                  if (allVisible) setKeepExcluded((old) => old.filter((id) => !visibleIds.has(id)));
+                }}
               >
                 {allVisible ? "Clear " + visibleIds.size : "Select all " + visibleIds.size}
               </button>}
@@ -317,6 +333,14 @@ export function DatasetBuilder({
                 >
                   {missing.length} previously selected {missing.length === 1 ? "run is" : "runs are"} no longer in the
                   active archive or not eligible for this channel. Review the remaining selection before saving.
+                </Banner>
+              </div>
+            )}
+            {omitted > 0 && (
+              <div className="ds-pad-x">
+                <Banner tone="neutral">
+                  {omitted} {omitted === 1 ? "run is" : "runs are"} labeled Exclude in this dataset and left out of the
+                  new version. Tick a run to keep it anyway.
                 </Banner>
               </div>
             )}
@@ -352,9 +376,12 @@ export function DatasetBuilder({
                             value={row.id}
                             checked={on}
                             disabled={!on && selectedIds.length >= max}
-                            onChange={(e) =>
-                              setChosen((old) => (e.target.checked ? [...old, row.id] : old.filter((id) => id !== row.id)))
-                            }
+                            onChange={(e) => {
+                              const tick = (old: string[]) =>
+                                e.target.checked ? Array.from(new Set([...old, row.id])) : old.filter((id) => id !== row.id);
+                              setChosen(tick);
+                              if (excluded.has(row.id)) setKeepExcluded(tick);
+                            }}
                           />
                         </td>
                         <td className="ds-run-task">
@@ -365,7 +392,7 @@ export function DatasetBuilder({
                         </td>
                         <td className="ds-run-method ds-muted ds-clip">{[row.simulator, row.method].filter(Boolean).join(" · ")}</td>
                         <td className="ds-run-session" data-label="Capture session">
-                          <input className="input" aria-label={"Capture session for " + row.id} maxLength={128} disabled={!on}
+                          <input className="input compact" aria-label={"Capture session for " + row.id} maxLength={128} disabled={!on}
                             placeholder="Optional" value={groupLabel(row.id)}
                             readOnly={prior?.group_origin === "recorded_session" || (newPlan && !!prior?.group_label)}
                             onChange={event => setGroups({...groups, [row.id]: event.target.value})} />
@@ -373,7 +400,7 @@ export function DatasetBuilder({
                         <td className="ds-run-count num mono" data-label="Transitions">{prior ? prior.sample_count.toLocaleString() : "On save"}</td>
                         <td className={"ds-run-outcome ds-tone-" + outcome.tone}>{outcome.text}</td>
                         <td className="ds-run-status label" data-label={statusLabel}>
-                          {prior ? splitName(prior.split) : on && parent.data ? <span className="ds-accent">New</span> : row.versioned ? "In a version" : "Unversioned"}
+                          {excluded.has(row.id) ? (on ? "Kept, labeled Exclude" : "Labeled Exclude") : prior ? splitName(prior.split) : on && parent.data ? <span className="ds-accent">New</span> : row.versioned ? "In a version" : "Unversioned"}
                         </td>
                       </tr>
                     );
@@ -505,9 +532,12 @@ export function DatasetBuilder({
             </span>
           )}
           {(error || failed) && <Banner tone="danger">{error || failed}</Banner>}
+          {!parentLabels.data && parentLabels.error && (
+            <Banner tone="danger">The labels of the current version cannot be read. {parentLabels.error}</Banner>
+          )}
           {data && !data.operator && (
             <Banner tone="neutral" icon="lock">
-              Workspace editor access is required to create a dataset.
+              {editorCan("create a dataset")}
             </Banner>
           )}
           <button className="btn primary lg" disabled={invalid}>

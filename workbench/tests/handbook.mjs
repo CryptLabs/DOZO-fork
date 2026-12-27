@@ -5,7 +5,8 @@
 // Setup: settings_fixture.py runs this suite (all suites, or --handbook-only) with its hosts JSON as
 // argv[2]. The suite reads workbench/handbook/catalog.json, docs/handbook/labels.zh-CN.json and the
 // workspace chapter sources to know which pages and headings to expect. It checks the public pages
-// signed out first, then signs in as the fixture administrator. No routes are stubbed.
+// signed out first, then signs in as the fixture administrator. Retry checks interrupt one
+// index request in each edition. All search results come from the built guides.
 // DOZO_HANDBOOK_SCREENSHOTS names a folder for World transfer guide screenshots.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
@@ -113,6 +114,10 @@ try {
   assert.equal(await page.locator("article img").count(),2);
   await page.getByRole("navigation",{name:"On this page"}).getByRole("link").first().click();
   assert.ok(new URL(page.url()).hash.length>1);
+  // Fumadocs caches a failed database download. The next query must try a fresh URL.
+  await page.route("**/docs/en/search.json", route => route.abort(), {times:1});
+  await page.getByRole("searchbox").fill("policy");
+  await page.getByText("Search unavailable. Try again.", {exact:true}).waitFor();
   await page.getByRole("searchbox").fill("checkpoint");
   await page.locator("#results a").first().click();
   assert.match(page.url(),/\/docs\/en\/.+\.html/);
@@ -179,6 +184,10 @@ try {
   // The in-app guide searches the same way, and its language link records the section in the address.
   await page.goto(research+"/workbench/?lang=en&topic=workspace#handbook");
   await page.getByRole("region",{name:"User guide",exact:true}).locator("article").waitFor();
+  await page.route("**/workbench/handbook/en/search.json", route => route.abort(), {times:1});
+  await page.getByRole("searchbox").fill("checkpoint");
+  await page.locator(".guide-index").getByRole("button", {name:"Retry", exact:true}).click();
+  await page.locator(".guide-index [aria-live] a").first().waitFor();
   await checkNotificationSearch(page.locator(".guide-index"));
   await page.locator(".guide-bar a[lang='zh-CN']").click();
   await page.locator(".guide-content").getByRole("heading",{name:notificationTitle,exact:true}).waitFor();

@@ -19,6 +19,7 @@ the Onboard Computer's ``/api/isaac-snapshot`` over the lab TLS link. Measuremen
 color image coordinates.
 """
 
+from workbench_http import SYSTEM_FAILURES, fault_reply
 from contextlib import closing, contextmanager
 import fcntl
 import http.client
@@ -34,8 +35,9 @@ from tempfile import TemporaryDirectory
 import time
 
 from access_capabilities import effective_access
-from access_gateway import _service_key, principal
-from auth_routes import session_token
+from json_request import request_body
+from session import _service_key, principal
+from session import session_token
 from hardware_registry import admission_snapshot, capture_monitor, devices_enabled, read_admission
 from lab_tls import peer_connection
 
@@ -50,8 +52,8 @@ from collect_tcp import (
     HOLDOUT_COUNT,
     SITE,
     SNAPSHOT_FILES,
-    write_json,
 )
+from dozo.core.records import write_json
 
 BASE = "/api/calibrations"
 ROUTE = re.compile(
@@ -177,6 +179,20 @@ def summary(record):
         k: record[k]
         for k in ("id", "title", "status", "owner", "updated", "revision", "pose_count")
     }
+
+
+def listed(folder):
+    """The list row of a session. A damaged record keeps its ID under the status ``unreadable``, so the other
+    sessions stay usable."""
+    path = folder / "record.json"
+    try:
+        record = state(folder)
+        if record["id"] != folder.name or type(record["updated"]) not in (int, float):
+            raise ValueError("Stored calibration identity or time differs.")
+        return summary(record)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"id": folder.name, "title": "Session " + folder.name[:8], "status": "unreadable", "owner": None,
+                "updated": path.stat().st_mtime, "revision": None, "pose_count": 0}
 
 
 def persist(folder, record, collection):
@@ -309,19 +325,11 @@ def serve_calibrations(h, path, actor):
         )
         # Calibration requests are tiny JSON objects; anything else is rejected before it is read.
         if post:
-            length = int(h.headers.get("Content-Length", "0"))
-            if (
-                h.headers.get_content_type() != "application/json"
-                or not 0 < length <= 4096
-            ):
-                raise ValueError("Send a small JSON calibration request.")
-            body = json.loads(h.rfile.read(length))
-            if not isinstance(body, dict):
-                raise ValueError("Invalid calibration request.")
+            body = request_body(h, 4096)
         if path == BASE:
             if not post:
                 records = sorted(
-                    (summary(state(p.parent)) for p in store.glob("*/record.json")),
+                    (listed(p.parent) for p in store.glob("*/record.json")),
                     key=lambda r: r["updated"],
                     reverse=True,
                 )
@@ -461,5 +469,5 @@ def serve_calibrations(h, path, actor):
         return h.json_reply(503, {"error": str(exc)})
     except (ValueError, TypeError, KeyError, tarfile.TarError) as exc:
         return h.json_reply(400, {"error": str(exc)})
-    except OSError:
-        return h.json_reply(503, {"error": "Calibration storage is unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(h, exc, "Calibration storage is unavailable.")

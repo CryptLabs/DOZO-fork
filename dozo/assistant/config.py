@@ -12,6 +12,16 @@ from pathlib import Path
 
 from dozo.core.paths import CONFIG_DIR
 
+# Lowest and highest value of the numbers under ``worker``. The configuration manual lists the same ranges.
+WORKER_LIMITS = {
+    "approval_timeout_s": (1, 86400),
+    "turn_timeout_s": (1, 86400),
+    "text_artifact_bytes": (1024, 1048576),
+    "catalog_refresh_s": (60, 2592000),
+    "catalog_retry_s": (1, 86400),
+    "catalog_scan_s": (1, 3600),
+}
+
 
 @lru_cache(maxsize=1)
 def profile():
@@ -20,13 +30,14 @@ def profile():
     Returns:
         dict: The parsed profile. ``schema_version`` is ``1``. ``providers``
         maps a provider id (``"anthropic"``, ``"openai"``, ``"google"``,
-        ``"openrouter"``, ``"flock"``, ``"local"``) to ``label``, ``api``, and
-        either ``models_url`` plus ``catalog_format`` or, for local, ``models``.
+        ``"openrouter"``, ``"flock"``, ``"local"``, ``"claude-code"``,
+        ``"codex"``) to ``label``, ``api``, ``kind``, and for a hosted provider
+        ``models_url`` plus ``catalog_format``.
         Hosted ``catalog_format`` is ``"anthropic"``, ``"google"``, or ``"bearer"``.
 
     Raises:
-        ValueError: The file is not an object, or ``schema_version`` is not the
-        integer ``1``.
+        ValueError: The file is not an object, ``schema_version`` is not the
+        integer ``1``, or a number under ``worker`` is missing or out of range.
         OSError: The profile file cannot be read.
         json.JSONDecodeError: The profile is not JSON.
 
@@ -39,6 +50,8 @@ def profile():
         raise ValueError("Unsupported assistant profile schema_version (expected 1).")
     from . import registry
     registry.check(data)
+    for name, (low, high) in WORKER_LIMITS.items():
+        _int(data["worker"].get(name), low, high, f"worker.{name} in configs/assistant/assistant.json")
     return data
 
 

@@ -3,7 +3,7 @@
 from collections import deque
 import math
 
-from dozo.simulation.grasp_settings import passed_grasp
+from dozo.simulation.grasp_settings import hold_metrics
 
 
 def configure(settings, grasp, engine):
@@ -51,12 +51,8 @@ class HoldWindow:
         steps = len(self.window)
         if steps != self.window.maxlen:
             return {"task_success": None, "hold_steps": steps}
-        minimum = 1000 * (min(s[0] for s in self.window) - self.initial[0])
-        bilateral = sum(s[1] == 2 for s in self.window) / steps
-        supports = sum(s[2] for s in self.window)
-        return {"minimum_hold_lift_mm": minimum, "bilateral_hold_fraction": bilateral,
-                "table_contact_steps": supports, "hold_steps": steps, "hold_seconds": steps / self.hz,
-                "task_success": passed_grasp(self.evaluation, minimum, bilateral, supports)}
+        samples = [(1000 * (z - self.initial[0]), pads, table) for z, pads, table in self.window]
+        return hold_metrics(self.evaluation, samples, steps / self.hz)
 
 
 def verify_interval(plan, row, window):

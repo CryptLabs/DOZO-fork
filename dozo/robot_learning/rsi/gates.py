@@ -1,8 +1,8 @@
 """Gates: whether a candidate artifact replaces the incumbent, and whether it is rolled back.
 
 Pure arithmetic over paired development rows. Gate settings are arguments; their
-defaults live in the profile, not here. The formulas cover trust
-promotion: posterior, sequential stop rule, bias, prior variance floor and rollback.
+defaults live in the profile, not here. A predicted gain is a normal prior. Paired
+outcomes update it, and the posterior probability of a positive gain decides.
 
 A paired row is a dict with ``incumbent_verified``, ``candidate_verified``,
 ``healthy_before`` and ``healthy_after`` (paired lists of bools for the candidate)
@@ -35,7 +35,8 @@ def paired_fixed(rows: Iterable[Optional[PairedRow]], *, gain_margin, healthy_lo
     """Fixed gate. Promote when candidate rate minus incumbent rate (over assigned rows) >= ``gain_margin``
     and the healthy loss <= ``healthy_loss_tolerance``.
 
-    Healthy loss here is the pass-to-fail count divided by ALL paired healthy starts. No assigned row gives ``skip``.
+    Healthy loss here is the pass-to-fail count divided by ALL paired healthy starts, so a start
+    that already failed counts in the denominator. No assigned row gives ``skip``.
     """
     if gain_margin is None or healthy_loss_tolerance is None:
         raise UnlockedThreshold("Lock the gain and healthy-loss margins before promotion")
@@ -78,7 +79,8 @@ def paired_sequential(rows: Iterable[Optional[PairedRow]], *, cases: int, prior_
     prior decides with no row and nothing is read ahead. A run that consumes every case is never stopped
     early and promotes at ``final_accept``; an early stop promotes at ``accept``.
 
-    Healthy flips here are pass-to-fail over the healthy starts that passed before. An early promotion is provisional.
+    Healthy flips here are the pass-to-fail count divided by the healthy starts that passed before, unlike
+    in ``paired_fixed``. An early promotion is provisional.
     """
     differences, before, after = [], [], []
     executions = assigned = incumbent = candidate = 0

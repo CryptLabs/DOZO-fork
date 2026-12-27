@@ -1,5 +1,7 @@
 """Map agent tool names onto the shared RoboDojo session."""
 
+from copy import deepcopy
+
 from dozo.core.geometry import locate
 from dozo.simulation.robodojo import CAMERAS as CAMERAS, RoboDojoSession
 
@@ -17,7 +19,7 @@ class RoboDojoEnvironment(RoboDojoSession):
         # A wrist camera moves with its arm. A historical pixel must use the
         # calibration from the native control step when that image was acquired.
         self.calibration_history[state["step_id"]] = {
-            "camera_calibration": state["camera_calibration"]
+            "camera_calibration": deepcopy(state["camera_calibration"])
         }
         return observation
 

@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import time
 import unittest
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_workcell_entry as fixtures
-from dozo.compute.registry import History
+from dozo.compute.registry import History, Registry
 
 ACTION = {"X-Workcell-Action": "compute"}
 SAMPLE = {"cpu_percent": 41.5, "memory_used": 8e9, "memory_total": 64e9, "load1": 2.1, "disks": [{"path": "/", "used": 4e11, "total": 1e12}],
@@ -74,6 +75,31 @@ class ComputeTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn(b",lab,simulation,Lab server,", body)
 
+    def test_job_scan_reads_no_vla_run_that_ended_before_the_window(self):
+        import compute_api
+        from dozo.training import vla_runs
+        now, day = time.time(), 86400
+        def add(number, state, updated):
+            folder = self.root / "var/dozo/vla/runs" / f"vla-{number:032x}"
+            folder.mkdir(parents=True)
+            path = folder / "job.json"
+            path.write_text(json.dumps({"id": folder.name, "state": state, "has_checkpoint": False, "gpu_index": 0,
+                                        "created_at": updated, "started_at": updated, "updated_at": updated}))
+            os.utime(path, (updated, updated))
+            (folder / "owner.lock").touch()
+            return folder
+        old = [add(i, "completed", now - 90 * day) for i in range(3)]
+        lost = add(3, "running", now - 3 * day)  # Its worker died without closing the record.
+        recent = add(4, "completed", now - 60)
+        long = add(5, "running", now - 3 * day)
+        with (long / "owner.lock").open("a") as lease, patch.object(vla_runs, "record", wraps=vla_runs.record) as record:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            for _ in range(2):  # The second scan already knows which old runs have ended.
+                rows = compute_api.jobs(self.root, compute_api.registry(self.research).config)
+                self.assertEqual({r["id"]: r["state"] for r in rows if r["source"] == "vla"}, {recent.name: "completed", long.name: "running"})
+            read = {call.args[0].name for call in record.call_args_list}
+        self.assertFalse(read & {folder.name for folder in (*old, lost)})
+
     def test_join_heartbeat_manage_and_remove(self):
         status, state = self.state()
         self.assertEqual(status, 200)
@@ -111,6 +137,35 @@ class ComputeTest(unittest.TestCase):
         self.assertIn("compute_create_join", actions)
         self.assertIn("compute_join", actions)
         self.assertIn("compute_remove", actions)
+
+    def test_a_committed_change_is_reported_when_its_audit_entry_fails(self):
+        accounts = self.research.accounts
+        failing = patch.object(accounts, "_audit", side_effect=sqlite3.OperationalError("database is locked"))
+        with failing, self.assertLogs(level="ERROR") as log:
+            status, created = self.manage({"action": "create_join", "name": "Late", "kind": "server", "rules": {}})
+            self.assertEqual((status, created.get("audit_recorded")), (200, False), created)
+            status, joined = self.machine("/api/compute/agent/join", {"code": created["code"], "hardware": {}})
+            self.assertEqual((status, joined.get("audit_recorded")), (200, False), joined)
+            self.assertEqual(self.machine("/api/compute/agent/heartbeat", {"sample": SAMPLE}, joined["key"])[0], 200)
+            status, held = self.manage({"action": "hold", "hold": True})
+            self.assertEqual((status, held["hold"]["on"], held.get("audit_recorded")), (200, True, False))
+            revision = self.state()[1]["config"]["revision"]
+            status, _, raw = self.call(self.research, "/api/compute/settings", "POST", token=self.admin, headers=ACTION,
+                                       data={"revision": revision, "scheduled": []})
+            self.assertEqual((status, json.loads(raw).get("audit_recorded")), (200, False), raw)
+        self.assertEqual(len(log.records), 4)
+        self.assertNotIn(created["code"], "".join(log.output))
+        self.assertNotIn(joined["key"], "".join(log.output))
+        # A change whose audit entry was written does not carry the field.
+        self.assertNotIn("audit_recorded", self.manage({"action": "hold", "hold": False})[1])
+
+    def test_a_file_the_host_may_not_read_does_not_end_an_agent(self):
+        """An agent stops for good when it reads 401, so only a refused key may answer that."""
+        fault = PermissionError(13, "Permission denied", str(self.root / "registry.sqlite3"))
+        with patch.object(Registry, "heartbeat", side_effect=fault), self.assertLogs("dozo.http", "ERROR"):
+            status, reply = self.machine("/api/compute/agent/heartbeat", {"sample": SAMPLE}, "key")
+        self.assertEqual((status, reply), (503, {"error": "Compute records are unavailable."}))
+        self.assertEqual(self.machine("/api/compute/agent/heartbeat", {"sample": SAMPLE}, "key")[0], 401)
 
     def test_network_details_follow_machine_workspace_allocations(self):
         import compute_api
@@ -209,6 +264,23 @@ class ComputeTest(unittest.TestCase):
         self.assertTrue(set(ids[:4]) - {ids[2]} <= admin)
         self.assertNotIn(ids[2], admin)
 
+    def test_a_training_job_reports_when_it_started(self):
+        from dozo.training.queue import TrainingQueue
+        queue = TrainingQueue(self.root)
+        ids = ["train-" + format(i, "032x") for i in range(2)]
+        now = time.time()
+        with queue._db(True) as db:
+            db.executemany("INSERT INTO jobs(id,version_id,dataset_digest,recipe,epochs,learning_rate,state,created_at,updated_at) "
+                           "VALUES(?,'v','d','linear',1,.1,'queued',?,?)", [(key, now - 600, now - 600) for key in ids])
+            db.execute("UPDATE jobs SET state='running',attempts=1,updated_at=? WHERE id=?", (now - 60, ids[0]))
+        rows = {r["id"]: r for r in self.state()[1]["jobs"] if r["source"] == "training"}
+        self.assertEqual([(rows[key]["state"], rows[key]["created_at"], rows[key]["started_at"]) for key in ids],
+                         [("running", now - 600, now - 60), ("queued", now - 600, None)])
+        with queue._db(True) as db:
+            db.execute("DELETE FROM job_events")  # The claim is older than the history of events.
+        rows = {r["id"]: r for r in self.state()[1]["jobs"] if r["source"] == "training"}
+        self.assertEqual([(rows[key]["started_at"], rows[key]["start_unknown"]) for key in ids], [(None, True), (None, False)])
+
     def test_parts_match_the_whole_state_for_each_reader(self):
         """The Machines and Jobs panels read parts that equal the whole state, for an administrator and two workspaces."""
         from dozo.training.queue import TrainingQueue
@@ -243,11 +315,11 @@ class ComputeTest(unittest.TestCase):
 
     def test_unreadable_study_volume_does_not_hide_training_or_allow_placement(self):
         import compute_api
-        from dozo.robot_learning.evaluation import study_runs
+        from dozo.robot_learning.evaluation import study_records
         from dozo.training.queue import TrainingQueue
         storage = self.root / "volume"
         storage.mkdir()
-        runs = study_runs.directory(self.root)
+        runs = study_records.directory(self.root)
         runs.parent.mkdir(parents=True, exist_ok=True)
         runs.symlink_to(storage, target_is_directory=True)
         job = "train-" + "a" * 32

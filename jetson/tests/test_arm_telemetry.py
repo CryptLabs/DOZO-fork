@@ -23,6 +23,29 @@ class ArmTelemetryTests(unittest.TestCase):
         self.assertEqual(monitor.feedback_frame(pending, self.line[21:]), self.packet)
         self.assertIsNone(monitor.feedback_frame(pending, b'{"T":1051}\n'))
 
+    def test_serial_disconnect_recovers_on_the_next_port(self):
+        import termios
+        from unittest.mock import Mock
+        first, second = Mock(), Mock()
+        first.read_until.side_effect = termios.error("USB disconnected")
+        stop = Mock()
+        stop.is_set.return_value = stop.wait.return_value = False
+
+        def reply(*args, **kwargs):
+            stop.is_set.return_value = True
+            return self.line
+
+        second.read_until.side_effect = reply
+        transport = SimpleNamespace(Serial=Mock(side_effect=[first, second]), SerialException=OSError)
+        states = {"arm_B": monitor.initial_arm_state()}
+        with (patch.dict(sys.modules, serial=transport), patch.object(monitor, "STOP", stop),
+              patch.object(monitor, "ARMS", states)):
+            monitor.serial_worker("arm_B", "/fake/left")
+        first.close.assert_called_once()
+        second.close.assert_called_once()
+        self.assertEqual(states["arm_B"]["packets"], 1)
+        self.assertIsNone(states["arm_B"]["error"])
+
     def test_late_power_on_and_stalled_reads_reopen_only_the_failed_port_once_per_outage(self):
         now = 0
         ports, writes, observations = [], [], []

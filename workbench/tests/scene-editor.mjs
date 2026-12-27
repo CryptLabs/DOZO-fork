@@ -38,6 +38,29 @@ try {
     .getByRole("heading", { name: "Scene editor", exact: true })
     .waitFor();
   await page.getByText("Scene is empty.").waitFor();
+  const runPanel = page.getByRole("group", { name: "Scene actions" });
+  for (const [width, height, minimum] of [[1440, 900, 700], [1280, 720, 420]]) {
+    await page.setViewportSize({width, height});
+    const stage = await page.locator(".studio-stage").boundingBox();
+    assert.ok(stage.height >= minimum, JSON.stringify(stage));
+    assert.equal(await page.locator("html").evaluate(node => node.scrollHeight - node.clientHeight), 0);
+  }
+  await page.setViewportSize({width:1024,height:800});
+  const assetsOpener = button("Objects and assets");
+  const closeAssets = button("Close objects and assets");
+  for (const close of [() => closeAssets.press("Escape"), () => closeAssets.click()]) {
+    await assetsOpener.click();
+    await close();
+    await closeAssets.waitFor({state:"hidden"});
+    assert.ok(await assetsOpener.evaluate(el => document.activeElement === el));
+  }
+  await page.setViewportSize({width:1440,height:920});
+  await runPanel.getByRole("button", {name:"Run",exact:true}).click();
+  const splitter = page.getByRole("separator", {name:"Resize scene drawer"});
+  await splitter.press("ArrowUp");
+  await page.waitForFunction(() => document.querySelector(".studio-drag")?.getAttribute("aria-valuenow") === "45");
+  await splitter.press("ArrowDown");
+  await page.getByText("Select an object first.", {exact:true}).waitFor();
   await page.getByText(/To record a demonstration, place a robot/).waitFor();
   assert.equal(await page.getByText(/Demonstration setup · Step/).count(), 0);
   // A named empty floor can be saved for preview. A blank name still needs correction.
@@ -114,6 +137,7 @@ try {
   await fallback.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined }));
   await fallback.goto(origin + "/workbench/#home");
   await fallback.getByRole("navigation", { name: "Workspace" }).getByRole("link", { name: "Scene editor", exact: true }).click();
+  await fallback.getByRole("button",{name:"Scene files",exact:true}).click();
   await fallback.getByRole("button", { name: "Open scene", exact: true }).click();
   await fallback.getByRole("dialog", { name: "Scene files" }).getByRole("button", { name: /^Bench layout/ }).click();
   await fallback.waitForURL(link);
@@ -145,6 +169,20 @@ try {
   );
   assert.equal(rec.objects[1].position_m[0], 0.22);
   assert.equal(rec.objects[1].rotation_deg[2], 45);
+  // The run form survives a normal save, but a recording belongs only to its own revision.
+  const recordings = new Map();
+  const recordingRoute = /\/api\/scenes\/runs(?:\?scene_id=|\/scene-run-)/;
+  await page.route(recordingRoute, route => {
+    const url = new URL(route.request().url());
+    const sceneId = url.searchParams.get("scene_id");
+    if (!sceneId) return route.fulfill({json:recordings.get(url.pathname.split("/").at(-1))});
+    const runs = (sceneId === saved ? ["a", "b"] : ["c"]).map(key => ({
+      id:"scene-run-" + key.repeat(32), scene_id:sceneId, engine:"mujoco", mode:"demonstrate",
+      state:"completed", created_at:123, stage:"Complete", demonstrations:"fixture", episodes:[],
+    }));
+    for (const run of runs) recordings.set(run.id, run);
+    return route.fulfill({json:{runs}});
+  });
   await page.reload();
   await tree.getByRole("button", { name: "cube-1" }).click();
   assert.equal(await editor.getAttribute("aria-current"), "page");
@@ -153,11 +191,29 @@ try {
     await page.getByLabel("Position X", { exact: true }).inputValue(),
     "0.22",
   );
-  // Saving an edit creates a new revision and leaves the earlier one intact.
+  const recordingPicker = page.getByRole("combobox", {name:"Demonstration recording"});
+  await button("Train").click();
+  await choose(recordingPicker, "scene-run-" + "b".repeat(32));
+  await button("Collapse").click();
+  await button("Train").click();
+  assert.equal(await selectedValue(recordingPicker), "scene-run-" + "b".repeat(32));
+  await runPanel.getByRole("button", {name:"Run", exact:true}).click();
+  await button("Preview").click();
+  await page.getByText("Save as a workspace task template", {exact:true}).click();
+  await choose(page.getByLabel("Evaluate final position"), "cube-1");
+  await button("Demonstrations").click();
   await button("Remove cube-1").click();
   await button("Save scene").click();
   await page.waitForURL((url) => url.searchParams.get("scene") !== saved);
   const latest = new URL(page.url()).searchParams.get("scene");
+  assert.equal(await button("Demonstrations").getAttribute("aria-pressed"), "true");
+  await button("Preview").click();
+  assert.equal(await selectedValue(page.getByLabel("Evaluate final position")), "");
+  await button("Demonstrations").click();
+  await button("Train").click();
+  assert.equal(await selectedValue(recordingPicker), "scene-run-" + "c".repeat(32));
+  await page.unroute(recordingRoute);
+  await runPanel.getByRole("button", {name:"Run", exact:true}).click();
   assert.equal(
     (await (await page.request.get(origin + "/api/scenes/" + latest)).json())
       .objects.length,
@@ -186,8 +242,10 @@ try {
   assert.equal(await page.evaluate(() => performance.timeOrigin), timeOrigin);
   // The scene file manager renames, files into a folder, favorites, searches, filters, trashes and restores a
   // file, the folder field suggests existing folders, and opening an older revision restores its link.
+  await page.getByRole("button",{name:"Scene files",exact:true}).click();
   await button("New scene").click();
   await page.getByText("Scene is empty.").waitFor();
+  await page.getByRole("button",{name:"Scene files",exact:true}).click();
   await button("Open scene").click();
   const files = page.getByRole("dialog", {name:"Scene files"});
   await files.getByRole("button",{name:"Manage Bench layout", exact:true}).click();
@@ -203,10 +261,10 @@ try {
   await files.getByRole("button",{name:"Manage Grasp bench"}).click();
   const folderInput = files.getByRole("combobox", {name:"Folder", exact:true});
   await folderInput.fill("Work");
-  await files.getByRole("option", {name:"Workcells", exact:true}).waitFor();
-  await folderInput.press("ArrowDown");
-  await files.locator("[role=option][data-highlighted]").filter({hasText:"Workcells"}).waitFor();
-  await folderInput.press("Enter");
+  // The native suggestion menu belongs to the browser. Check its associated options and free entry.
+  assert.deepEqual(await folderInput.evaluate(input => Array.from(input.list.options, option => option.value)), ["Workcells"]);
+  await folderInput.press("End");
+  await folderInput.pressSequentially("cells");
   await page.waitForFunction(() => document.querySelector('input[aria-label="Folder"]')?.value === "Workcells");
   await files.getByRole("button",{name:"Move to Trash"}).click();
   await page.getByRole("dialog",{name:"Move to Trash?"}).getByRole("button",{name:"Move file to Trash"}).click();
@@ -223,6 +281,7 @@ try {
   await page.keyboard.press("Escape");
   // MuJoCo demonstrations preselect the placed robot and can run while the GPU is ready.
   const simulation = page.getByRole("region", { name: "Scene simulation" });
+  await button("Run settings").click();
   const mujoco = simulation.getByRole("group", { name: "Physics engine" }).getByRole("button", { name: "MuJoCo", exact: true });
   await mujoco.click();
   assert.equal(await mujoco.getAttribute("aria-pressed"), "true");
@@ -413,6 +472,7 @@ try {
   latestUrl.searchParams.set("scene", latest);
   await second.goto(latestUrl.href);
   await second.getByLabel("Scene name", {exact:true}).fill("Unsaved local edits");
+  await second.getByRole("button",{name:"Scene files",exact:true}).click();
   await second.getByRole("button",{name:"New scene",exact:true}).click();
   await second.getByRole("dialog",{name:"Discard unsaved scene changes?"}).getByRole("button",{name:"Cancel"}).click();
   assert.equal(await second.getByLabel("Scene name",{exact:true}).inputValue(),"Unsaved local edits");
@@ -448,12 +508,14 @@ try {
       .evaluate((el) => el.scrollWidth - el.clientWidth),
     0,
   );
+  await page.getByText("Open this page on a wider screen to edit.").waitFor();
+  assert.ok(await page.getByRole("button", {name:"Save scene", exact:true}).isDisabled());
   // A running worker can publish multiple images while its job timestamp holds steady.
   // Verify the visible <img> issues fresh GETs even when the immutable run identity is unchanged.
   const liveId = "scene-run-" + "f".repeat(32);
   const path = "/api/scenes/runs/" + liveId;
   const imagePath = path + "/files/frame.jpg";
-  let tick = 0;
+  let tick = 0, sceneCancelled = false;
   const frames = new Set();
   await page.route("**" + imagePath + "?*", async (intercept) => {
     frames.add(new URL(intercept.request().url()).searchParams.get("frame"));
@@ -471,12 +533,12 @@ try {
         id: liveId,
         scene_id: saved,
         scene_revision: saved.slice(6),
-        state: "running",
+        state: sceneCancelled ? "cancelled" : "running",
         mode: "preview",
         engine: "isaac",
         created_at: 100,
         updated_at: 100,
-        stage: "Physics",
+        stage: sceneCancelled ? "Stopped" : "Physics",
         progress: 0.3,
         latest_frame: imagePath,
         frame_revision: String(++tick),
@@ -495,6 +557,24 @@ try {
       new URL(r.url()).searchParams.get("frame") === "2",
   );
   assert.ok(frames.has("1"));
+  await page.route("**" + path + "/cancel", route => {
+    assert.equal(route.request().method(), "POST");
+    assert.equal(route.request().headers()["x-workcell-action"], "scene");
+    assert.ok(route.request().headers()["x-dozo-config"]);
+    assert.deepEqual(route.request().postDataJSON(), {});
+    return route.fulfill({json:{id:liveId, state:"running", cancelling:true}});
+  });
+  const result = page.locator(".studio-run-result");
+  assert.equal(await result.getByRole("button", {name:"Cancel", exact:true}).count(), 0);
+  await page.setViewportSize({width:1440, height:900});
+  await result.getByRole("button", {name:"Cancel", exact:true}).click();
+  const cancelling = result.getByRole("button", {name:"Cancelling…", exact:true});
+  await cancelling.waitFor();
+  assert.ok(await cancelling.isDisabled());
+  sceneCancelled = true;
+  await result.getByText("Cancelled", {exact:true}).waitFor();
+  assert.equal(await cancelling.count(), 0);
+  await page.setViewportSize({width:1440, height:900});
   // The recording entry starts with an empty scene. Preparing the run never submits it.
   const submitted = [];
   await page.route("**/api/scenes/runs", route => {

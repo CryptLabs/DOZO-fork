@@ -2,9 +2,9 @@
 // under /api/hardware/library. The library is lab-wide rather than workspace-scoped: a member with workcell view reads
 // it and only platform administrators change it. The Hardware page, its tabs and dialogs, Spatial, World transfer and
 // page search share these types, paths and helpers.
+import { writeJson } from "../write";
 import { useCallback } from "react";
 import { usePoll } from "../data";
-import { readJson } from "../access/api";
 import { site } from "../site";
 import type { IconName } from "../ui";
 import { useLabStatus } from "./labStatus";
@@ -110,9 +110,6 @@ export type CatalogEntry = {
  */
 export type TreeEntry = { name: string; path: string; size: number; type: "file" | "folder"; files?: number };
 
-// The server refuses a library write (403) that lacks this action header.
-const headers = { "Content-Type": "application/json", "X-Workcell-Action": "hardware-library" };
-
 /**
  * Poll the whole library at the site profile's catalog cadence. A changed `revision` forces an immediate re-read
  * (after a save); `enabled` false stops the poll, as when a tab reads only its own part.
@@ -135,9 +132,9 @@ export function useLibraryPart<T extends DevicesPart | SourcesPart>(part: "devic
  * linked repository, so the timeout is at least five minutes.
  */
 export function post<T = Library & { package?: Manifest }>(body: Record<string, unknown>) {
-  return readJson<T>(libraryPath, {
-    method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(Math.max(site.ui.action_timeout_ms, 300_000)),
-  });
+  const download = body.action === "import" || body.action === "link_source";
+  return writeJson<T>(libraryPath, {action:"hardware-library", body,
+    timeout:download ? Math.max(site.ui.action_timeout_ms, 300_000) : undefined});
 }
 
 /**
@@ -146,9 +143,9 @@ export function post<T = Library & { package?: Manifest }>(body: Record<string, 
  * retention period. The server rejects an archive above `Library.upload_bytes` with 413.
  */
 export function uploadArchive(file: File) {
-  return readJson<Manifest>(libraryPath + "/packages", {
-    method: "POST", headers: { "Content-Type": "application/zip", "X-Workcell-Action": "hardware-library" }, body: file,
-    signal: AbortSignal.timeout(Math.max(site.ui.action_timeout_ms, 300_000)),
+  return writeJson<Manifest>(libraryPath + "/packages", {
+    action:"hardware-library", headers:{"Content-Type":"application/zip"}, body:file,
+    timeout:Math.max(site.ui.action_timeout_ms, 300_000),
   });
 }
 
@@ -166,14 +163,7 @@ export const sourceImageUrl = (source: string, path: string) => `${libraryPath}/
 /** A linked source's folder listing at its pinned commit, as `{ entries: TreeEntry[] }`; an empty path is the root. */
 export const treePath = (source: string, path: string) => `${libraryPath}/sources/${source}${path ? "?path=" + encodeURIComponent(path) : ""}`;
 
-/** A byte count for display in binary units: "512 B", "3.4 KB", "120 MB" (one decimal below 10). */
-export function bytes(n: number) {
-  if (n < 1024) return n + " B";
-  const units = ["KB", "MB", "GB"];
-  let value = n / 1024, unit = 0;
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
-  return value.toFixed(value < 10 ? 1 : 0) + " " + units[unit];
-}
+export { formatBytes as bytes } from "../ui/format";
 
 /** The host name of an entry's source, or "Lab upload" when it has none. Also the library's Source filter value. */
 export function sourceName(source: { kind: string } | null) {

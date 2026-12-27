@@ -3,11 +3,12 @@
 // named by one rule. The Hardware status popover in the sidebar, Hardware → Status and the library's device states
 // read it here. Compute subscribes to the same machine packet. Polling runs only while a reader is
 // mounted and active.
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { useWorkcellAccess } from "../auth";
 import { kindLabel, machineState, useMachines, type Machine } from "../compute/computeApi";
 import { deviceState, deviceTone, useHostTelemetry, type DeviceHistory, type DeviceId } from "../hostTelemetry";
-import { configuredDevices, siteLabels, workcellConfigured } from "../site";
+import { useCadence } from "../polling";
+import { site, configuredDevices, siteLabels, workcellConfigured } from "../site";
 import { StatusBadge } from "../ui";
 import { matchingReading, monitoredState, useDeviceParticipation, useInstanceReadings, workcellDevices, type HardwareInstance } from "./DeviceParticipation";
 
@@ -61,9 +62,14 @@ export function sourceLabel(observation: string | null) {
 }
 
 // Compute and the status surfaces share one poll, even when one of them unmounts.
-const Readers = createContext<(delta: number) => void>(() => {});
+// Readers collects refresh intervals, Context carries the derived status.
+const Readers = createContext<(interval: number) => () => void>(() => () => {});
 const Machines = createContext<{ read: ReturnType<typeof useMachines>; request: (revision: number | null) => void } | null>(null);
 const Context = createContext<LabStatus | null>(null);
+// A denied summary also invalidates retained geometry while Spatial is closed.
+// Expose only the change in access, without subscribing to every measurement.
+const Denied = createContext(false);
+export const useWorkcellSummaryDenied = () => useContext(Denied);
 
 /**
  * Hold the shared status for the signed-in workbench. main.tsx mounts it inside `DeviceParticipationProvider`,
@@ -71,15 +77,16 @@ const Context = createContext<LabStatus | null>(null);
  * Telemetry and unit readings also need an active status reader, workcell access and a configured workcell.
  */
 export function LabStatusProvider({ children }: { children: ReactNode }) {
-  const [readers, setReaders] = useState(0);
-  const subscribe = useCallback((delta: number) => setReaders(count => count + delta), []);
-  const reading = readers > 0;
+  const [interval, subscribe] = useCadence();
+  const reading = interval > 0;
   const allowed = useWorkcellAccess() && workcellConfigured;
   const participation = useDeviceParticipation();
-  const workcell = useHostTelemetry("workcell", true, undefined, reading && allowed);
+  const workcell = useHostTelemetry("workcell", true, undefined, reading && allowed, interval);
   const [computeRevision, request] = useState<number | null>(null);
-  const machines = useMachines(reading || computeRevision !== null, computeRevision ?? 0);
-  const readings = useInstanceReadings(reading && allowed && participation.instances.length > 0);
+  // Compute reads at the site's monitor interval while it is open, and the status follows it.
+  const machines = useMachines(reading || computeRevision !== null,
+    computeRevision === null ? Math.max(interval, 2000) : undefined, computeRevision ?? 0);
+  const readings = useInstanceReadings(reading && allowed && participation.instances.length > 0, interval);
   const value = useMemo<LabStatus>(() => {
     // While the gateway's machine report cannot be read, the last one shown is not current.
     const unread = !!machines.data && (machines.delayed || machines.unavailable || !!machines.error);
@@ -90,7 +97,7 @@ export function LabStatusProvider({ children }: { children: ReactNode }) {
     }));
     const snapshot: DeviceHistory | null = allowed ? workcell.data : null;
     // The saved participation settings win over the archive: an excluded device reads "Not monitored".
-    const named = (id: string) => participation.ready && !participation.included(id) ? "Not monitored" : deviceState(snapshot, id);
+    const named = (id: string) => participation.ready && !participation.included(id) ? "Not monitored" : deviceState(snapshot, id, workcell.slack);
     const devices: StatusRow[] = !allowed ? [] : workcellDevices.filter(id => configuredDevices[id]).map(id => {
       const stamp = snapshot?.devices[id];
       // A registered unit bound to this built-in stream shares its row instead of getting one of its own.
@@ -131,8 +138,10 @@ export function LabStatusProvider({ children }: { children: ReactNode }) {
       pending: (!machines.data && !machines.error) || (allowed && !workcell.data && !workcell.error),
       error: machines.error || (allowed ? workcell.error : ""),
     };
-  }, [machines.data, machines.error, machines.delayed, machines.unavailable, workcell.data, workcell.error, allowed, participation, readings.data, readings.delayed, readings.error]);
-  return <Readers.Provider value={subscribe}><Machines.Provider value={{ read: machines, request }}><Context.Provider value={value}>{children}</Context.Provider></Machines.Provider></Readers.Provider>;
+  }, [machines.data, machines.error, machines.delayed, machines.unavailable, workcell.data, workcell.error, workcell.slack, allowed, participation, readings.data, readings.delayed, readings.error]);
+  return <Readers.Provider value={subscribe}><Machines.Provider value={{ read: machines, request }}><Context.Provider value={value}>
+    <Denied.Provider value={workcell.accessDenied}>{children}</Denied.Provider>
+  </Context.Provider></Machines.Provider></Readers.Provider>;
 }
 
 /** Subscribe while Compute is mounted and refresh its machine report after a write. */
@@ -151,13 +160,9 @@ export function useComputeMachines(revision: number) {
  * Read the shared status while `active`. Every reader shares one poll of each source: an active reader counts as a
  * subscriber, and the provider stops polling when the last one leaves. Throws outside `LabStatusProvider`.
  */
-export function useLabStatus(active = true) {
+export function useLabStatus(active = true, interval = site.ui.telemetry_poll_ms) {
   const subscribe = useContext(Readers);
-  useEffect(() => {
-    if (!active) return;
-    subscribe(1);
-    return () => subscribe(-1);
-  }, [active, subscribe]);
+  useEffect(() => active ? subscribe(interval) : undefined, [active, subscribe, interval]);
   const value = useContext(Context);
   if (!value) throw Error("Lab status requires the signed-in workbench.");
   return value;

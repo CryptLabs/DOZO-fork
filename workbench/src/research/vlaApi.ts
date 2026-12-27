@@ -15,7 +15,9 @@ export type VlaRun = {
   requested_steps?: number;
   parameters?: TrainingParameters;
   label: string;
+  /** "unreadable" marks a list row whose stored record is damaged: its kind, recipe and created_at are null. */
   state:
+    | "unreadable"
     | "starting"
     | "running"
     | "completed"

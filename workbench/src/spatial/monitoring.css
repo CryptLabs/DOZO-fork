@@ -1,6 +1,15 @@
-/* Monitoring: chart cards in a grid that becomes one column on a phone. */
-.monitoring-page { display: grid; gap: 20px; }
-.monitoring-group { display: grid; gap: 10px; }
-.monitoring-group > h2 { margin: 0; }
-.monitoring-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 12px; }
-.monitoring-card { display: flex; flex-direction: column; height: 260px; min-width: 0; padding: 10px 12px; }
+.monitoring-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.monitoring-group > summary { min-height: var(--control-md); cursor: pointer; line-height: 2; font-size: var(--fs-14); }
+.monitoring-group > summary > * { margin-inline-end: var(--space-3); }
+.monitoring-group > summary .monitoring-summary { white-space: normal; }
+.monitoring-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: var(--space-3); margin-top: var(--space-2); }
+.monitoring-card { display: flex; flex-direction: column; height: 260px; min-width: 0; padding: var(--space-3); }
+.monitoring-card button { min-height: var(--target-min); min-width: var(--target-min); }
+.monitoring-quiet h2 { font-size: var(--fs-16); margin: 0 0 var(--space-2); }
+.monitoring-quiet > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12em, .5fr) 1fr; align-items: center;
+  justify-items: start; gap: var(--space-2); border-top: 1px solid var(--rule); padding-block: var(--space-2); overflow-wrap: anywhere; }
+@media (width < 720px) {
+  .monitoring-quiet > div { grid-template-columns: 1fr auto; }
+  .monitoring-quiet .monitoring-summary { grid-column: 1 / -1; }
+  .monitoring-group > summary .monitoring-summary { display: block; }
+}

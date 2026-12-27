@@ -14,6 +14,8 @@ import uuid
 
 from . import adapters, wheels
 
+WORKER_LIFETIME_S = 600
+
 
 def image_id(root):
     cfg = wheels.settings()
@@ -162,7 +164,7 @@ def worker(root, image, files):
         image,
         "-s",
         "KILL",
-        str(cfg["startup_s"] + 600),
+        str(cfg["startup_s"] + WORKER_LIFETIME_S),
         "python",
         "-I",
         "-Bu",
@@ -240,11 +242,11 @@ class Prediction:
         )
         self.lock = threading.RLock()
         self.context = self.timer = None
-        self.touched = 0.0
+        self.touched = self.expires_at = 0.0
 
     def _expire(self):
         with self.lock:
-            if self.context is None:
+            if self.context is None or self.timer is not threading.current_thread():
                 return
             remaining = self.touched + wheels.settings()["idle_s"] - time.monotonic()
             if remaining <= 0:
@@ -266,7 +268,7 @@ class Prediction:
                 context, self.context = self.context, None
                 context.__exit__(None, None, None)
 
-    def __call__(self, inputs):
+    def __call__(self, inputs, *, independent=False):
         from . import catalog
 
         name, spec = next(iter(self.manifest["inputs"].items()))
@@ -274,19 +276,27 @@ class Prediction:
         values = adapters.vector(inputs[name], spec["shape"][0], name).tolist()
         with self.lock:
             try:
+                cfg = wheels.settings()
+                # HTTP samples are independent. Never reset a controller in the middle of a rollout.
+                if independent and self.context is not None and (
+                    self.proc.poll() is not None or time.monotonic() + cfg["call_s"] >= self.expires_at
+                ):
+                    self.close()
                 if self.context is None:
                     with catalog.store(self.root) as db:
                         info, files = wheels.get(
                             db, self.workspace, self.digest, files=True
                         )
                     context = worker(self.root, info["image"], files)
+                    # Start the clock before Docker starts its absolute timeout.
+                    self.expires_at = time.monotonic() + cfg["startup_s"] + WORKER_LIFETIME_S
                     self.proc, _ = context.__enter__()
                     self.context = context
                     select(self.proc, self.manifest)
-                    self._schedule(wheels.settings()["idle_s"])
+                    self._schedule(cfg["idle_s"])
                 output, spec = next(iter(self.manifest["outputs"].items()))
                 data = exchange(
-                    self.proc, dict(values=values), wheels.settings()["call_s"], 65536
+                    self.proc, dict(values=values), cfg["call_s"], 65536
                 )
                 return {
                     output: adapters.vector(data, spec["shape"][0], output).tolist()

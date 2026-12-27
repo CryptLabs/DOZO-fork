@@ -36,14 +36,16 @@ from dozo.scenes.method_target import METHODS
 from dozo.scenes.policy_registry import pin
 from dozo.scenes.sealed_evaluation import trial_receipt
 from dozo.scenes.tasks import GraspYellowCube
+from dozo.scenes.world_study_transfer import handover_blocker
 from dozo.scenes.worlds import WorldStore, selected_scene
-from dozo.training import checkpoints, vla_runs
+from dozo.training import cards, vla_runs
 from dozo.hardware.deployment.transfer import make_package, validate_trial
-from dozo.hardware.deployment.transfer_registry import calibration, hardware_pair
-from research_api import read_body
+from dozo.hardware.deployment.transfer_registry import calibration, hardware_pair, newer_calibration
+from json_request import request_body
 from scene_api import public_scene, save_scene
-from workbench_http import send_file
-from workspace_scope import ScopeDenied, native_publication, ownership_write
+from workbench_http import SYSTEM_FAILURES, fault_reply, send_file
+from session import ownership_write
+from workspace_scope import ScopeDenied, administrator_write, native_publication, require_inputs
 
 BASE = "/api/scenes/worlds"
 
@@ -52,29 +54,6 @@ def fields(value, required, optional=()):
     """Require ``value`` to be an object with every ``required`` key and nothing beyond ``optional``."""
     if not isinstance(value, dict) or not set(required) <= value.keys() <= set(required) | set(optional):
         raise ValueError("Unexpected or missing world transfer fields.")
-
-
-def require_inputs(scope, family):
-    """Raise ScopeDenied unless every scene, scene run and checkpoint the family's events name is granted
-    to the caller's workspace. Built-in method selectors (``method:<id>``) have no artifact to check."""
-    scope.require("scene", family["scene_id"])
-    if family.get("measured_parent"):
-        scope.require("scene", family["measured_parent"]["scene_id"])
-    for event in family["events"]:
-        if event["event"] == "position_check":
-            scope.require("scene", event["receipt"]["observation_scene_id"])
-        if event["event"] == "matrix":
-            for cell in event["receipt"]["cells"]:
-                scope.require("scene", cell["scene_id"])
-                scope.require("vla", cell["checkpoint_id"])
-        for field, kind in (("scene_id", "scene"), ("revised_scene_id", "scene"), ("run_id", "scene-run"), ("checkpoint_id", "vla")):
-            value = event["receipt"].get(field)
-            if (kind == "vla" and event["event"] in ("development_started", "evaluation_reserved", "evaluation")
-                    and value in {"method:" + name for name in METHODS}):
-                # Built-in selectors have no VLA artifact. Their scene and run still require access.
-                continue
-            if value is not None:
-                scope.require(kind, value)
 
 
 def evaluation(root, scope, family, world, run_id):
@@ -154,6 +133,11 @@ def workcell_rights(scope):
         raise PermissionError("Workcell editor access is required for a physical handover.")
 
 
+def station_write(handler):
+    """``ownership_write`` with the rule of ``workcell_rights``, for evidence of the physical station."""
+    return (ownership_write if handler.resource_scope.workspace == "workcell" else administrator_write)(handler)
+
+
 def handovers(family):
     """The receipts of the family's handover events, oldest first."""
     return [e["receipt"] for e in family["events"] if e["event"] == "handover"]
@@ -185,7 +169,8 @@ def serve_worlds(handler, path, scenes, writing):
                 # Captures and review images contain base64; long physical traces can exceed
                 # the scene-edit limit even without any embedded images.
                 size += 4 * ((store.profile["limits"]["max_capture_bytes"] + 2) // 3)
-            body = read_body(handler, size)
+            body = request_body(handler, size)
+            store.ownership = lambda: ownership_write(handler)
         if parts[:1] == ["studies"] and writing:
             from world_study_api import serve_studies
             return serve_studies(handler, path, scope, body)
@@ -196,19 +181,17 @@ def serve_worlds(handler, path, scenes, writing):
             else:
                 from dozo.scenes.physics_calibration import fit_contact
                 fit = fit_contact(body, store.profile, root)
-            with ownership_write(handler):
-                saved = store.save_fit(body, fit)
-            return handler.json_reply(200, saved)
+            return handler.json_reply(200, store.save_fit(body, fit))
         if parts == ["physics-fits"] and not writing:
             return handler.json_reply(200, {"calibrations": store.list_fits()})
         if len(parts) == 2 and parts[0] == "physics-fits" and not writing:
             return handler.json_reply(200, store.get_fit(parts[1]))
         if parts == ["development-episodes"] and not writing:
-            rows = []
+            rows, grants = [], {}
             for family_id in world_trials.development_catalog(store):
                 record = store.get(family_id)
                 try:
-                    require_inputs(scope, record)
+                    require_inputs(scope, record, grants=grants)
                 except ScopeDenied:
                     continue
                 rows.extend({**e["receipt"], "family_id": family_id, "family_name": record["name"]}
@@ -301,7 +284,10 @@ def serve_worlds(handler, path, scenes, writing):
 
                 child, scene = measured_reference(store, family, body["annotation"], body["expected_revision"], accepted,
                     on_create=reserve, authorize_scene=authorize_scene)
-            return handler.json_reply(200, {"ok": True, "family": child, "scene": public_scene(scene, scenes.limits)})
+            # Calibrations belong to the workcell. Only an account that may see them learns of a newer one.
+            sees = scope.admin or scope.workspace == "workcell"
+            return handler.json_reply(200, {"ok": True, "family": child, "scene": public_scene(scene, scenes.limits),
+                                            "superseded_by": newer_calibration(root, accepted) if sees else None})
         elif action == "materialize":
             fields(body, {"world_id","revision"})
             # A stale revision is accepted only when it repeats a variant already materialized.
@@ -318,7 +304,7 @@ def serve_worlds(handler, path, scenes, writing):
                 store.bind(key, "materialized", {"world_id": variant, "scene_id": scene["id"]}, body.get("revision"))
             return handler.json_reply(200, public_scene(scene, scenes.limits))
         elif action == "matrix":
-            from dozo.scenes.evaluation_matrix import commit, reject_archived_attempts
+            from dozo.scenes.evaluation_matrix import commit, reject_archived_attempts, require_station_horizon
             from dozo.scenes.sealed_evaluation import validate
             fields(body, {"revision", "worlds", "checkpoints", "engines", "reset_seeds", "station_budget"}, {"required_success_fraction"})
             matrix = commit(family, body["worlds"], body["checkpoints"], body["engines"], body["reset_seeds"], body["station_budget"],
@@ -329,10 +315,11 @@ def serve_worlds(handler, path, scenes, writing):
             known = any(e["event"] == "matrix" and e["receipt"] == matrix for e in family["events"])
             if not known:
                 reject_archived_attempts(root, family, matrix)
+                require_station_horizon(root, family, matrix, runtime.plan_run)
             with ExitStack() as guards:
                 # Acquire each checkpoint once in a stable order through the world event commit.
                 for identity in identities:
-                    guards.enter_context(checkpoints.vla_guard(vla_runs.run_path(root, identity)))
+                    guards.enter_context(cards.vla_guard(vla_runs.run_path(root, identity)))
                 for m in body["checkpoints"]:
                     model = pin(root, m["checkpoint_id"], m["checkpoint_digest"])
                     if model["task_id"] != family["task_id"]:
@@ -347,6 +334,7 @@ def serve_worlds(handler, path, scenes, writing):
             return handler.json_reply(200, saved)
         elif action == "station-protocol":
             workcell_rights(scope)
+            store.ownership = lambda: station_write(handler)
             fields(body, {"revision", "protocol"})
             from dozo.hardware.deployment import station_protocol
             protocol = station_protocol.validate(body["protocol"])
@@ -369,6 +357,7 @@ def serve_worlds(handler, path, scenes, writing):
             required = {"revision", "world_id", "run_id"}
             if action == "handover":
                 workcell_rights(scope)
+                store.ownership = lambda: station_write(handler)
                 required.add("device_id")
             fields(body, required, {"calibration_id"} if action == "handover" else ())
             receipt, plan, initial = _native_evaluation(root, scope, family, body["world_id"], body["run_id"])
@@ -379,7 +368,7 @@ def serve_worlds(handler, path, scenes, writing):
                     raise ValueError("Record this checkpoint evaluation first.")
                 arm, camera = hardware_pair(handler.server.accounts, body["device_id"], family["capture"]["device_id"])
                 folder = vla_runs.run_path(root, receipt["checkpoint_id"])
-                with checkpoints.vla_guard(folder):
+                with cards.vla_guard(folder):
                     frozen = pin(root, receipt["checkpoint_id"], receipt["checkpoint_digest"])
                 cal = calibration(root, body.get("calibration_id"), arm, family["capture"])
                 from dozo.scenes.evaluation_matrix import promotion
@@ -389,14 +378,17 @@ def serve_worlds(handler, path, scenes, writing):
                     if native != held or geometry(held_plan["scene"]) == geometry(plan["scene"]):
                         raise IntegrityError("The independent evaluation differs from its registered evidence or duplicates the reference.")
                 held = promotion(family, receipt, verify_native)
-                receipt = make_package(family, receipt, plan, frozen, arm, camera, cal, initial_joints=initial, independent=held)
+                receipt = make_package(family, receipt, plan, frozen, arm, camera, cal, initial_joints=initial, independent=held,
+                                       target_blocker=handover_blocker(scenes, scope.workspace, plan["scene"], family["target_id"]))
             return handler.json_reply(200, store.bind(key, action, receipt, body["revision"]))
         elif action == "trial-plan":
             workcell_rights(scope)
+            store.ownership = lambda: station_write(handler)
             fields(body, {"package_sha256", "trial_id", "batch", "purpose", "criterion", "steps", "revision"}, {"recording_source"})
             return handler.json_reply(200, world_trials.plan(store, family, body, scope.user))
         elif operation := re.fullmatch(r"trials/([0-9a-f]{32})/(frame|finalize|release|revision)", action):
             workcell_rights(scope)
+            store.ownership = lambda: station_write(handler)
             identity, name = operation.groups()
             if name == "frame":
                 fields(body, {"sha256", "png"})
@@ -416,20 +408,22 @@ def serve_worlds(handler, path, scenes, writing):
             return handler.json_reply(200, world_trials.finalize(store, family, identity, body["revision"]))
         elif action == "physical-assessment":
             workcell_rights(scope)
+            store.ownership = lambda: station_write(handler)
             fields(body, {"revision", "trial_id", "verdict", "note", "evidence_png"})
             return handler.json_reply(200, store.assess_trial(key, body["trial_id"], body["verdict"], body["note"],
                                                               body["evidence_png"], scope.user, body["revision"]))
         elif action == "physical-trial":
             workcell_rights(scope)
+            store.ownership = lambda: station_write(handler)
             fields(body, {"revision", "trial"})
             receipt = validate_trial(body["trial"], handovers(family))
             return handler.json_reply(200, store.bind(key, "physical_trial", receipt, body["revision"]))
         return handler.json_reply(404, {"error": "Unknown world transfer operation."})
     except ScopeDenied:
         return handler.json_reply(404, {"error": "Resource unavailable in this workspace."})
-    except PermissionError as exc:
-        return handler.json_reply(403, {"error": str(exc)})
     except (FileNotFoundError, KeyError):
         return handler.json_reply(404, {"error": "Unknown world transfer record or referenced resource."})
     except (IntegrityError, FileConflict, ConfigChanged) as exc:
         return handler.json_reply(409, {"error": str(exc)})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "World transfer records are unavailable. See the service log.")

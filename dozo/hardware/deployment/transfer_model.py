@@ -128,7 +128,7 @@ def session(root, inp, out, renew):
     """
     from PIL import Image
     from dozo.scenes.policy_registry import pin
-    from dozo.training.checkpoints import vla_guard
+    from dozo.training.cards import vla_guard
     from dozo.robot_learning.deployment.policy import load_policy
     # The controller session is opened by the on-site operator over the Simulation Computer's SSH
     # account. Import the gateway's account and hardware modules from the installed layout
@@ -217,10 +217,11 @@ def session(root, inp, out, renew):
                 if list(image.size) != pkg["policy_image_size_px"]:
                     image = image.resize(tuple(pkg["policy_image_size_px"]), Image.Resampling.BILINEAR)
                 reply = decide(image, pkg["instruction"])
+                inference_ms = (time.monotonic() - started) * 1000
             active()
             output(out, {"step": step, "image_sha256": msg["image_sha256"], "package_sha256": pkg["package_sha256"],
                          "proposal": reply["action"], **({"token_ids": reply["token_ids"]} if "token_ids" in reply else {}),
-                         "inference_ms": (time.monotonic() - started) * 1000}, time.monotonic() + timeout)
+                         "inference_ms": inference_ms}, time.monotonic() + timeout)
 
 
 @contextmanager

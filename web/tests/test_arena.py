@@ -122,7 +122,10 @@ class ArenaHttpTest(unittest.TestCase):
         client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
         try:
             payload = None if body is None else json.dumps(body)
-            client.request(method, path, payload, {"Origin": f"http://127.0.0.1:{self.server.server_port}", **(headers or {})})
+            request_headers = {"Origin": f"http://127.0.0.1:{self.server.server_port}"}
+            if payload is not None:
+                request_headers["Content-Type"] = "application/json"
+            client.request(method, path, payload, {**request_headers, **(headers or {})})
             response = client.getresponse()
             return response.status, json.loads(response.read() or b"{}")
         finally:

@@ -4,17 +4,15 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d "${TMPDIR:-/tmp}/roarm-observation.XXXXXXXX")
-mode=()
 task_mode=observe
 task_metadata=""
 case "${1:-}" in
-    --arm-a-preview) mode=(--arm-a-preview); task_mode=preview ;;
     --agentic-arm-a)
         task_mode=agentic_grounding
         task_metadata="--name 'Arm A: locate the yellow block' --method agentic_policy_base --domain 'Hardware observation'"
         ;;
     "") ;;
-    *) echo "Usage: run.sh [--agentic-arm-a | --arm-a-preview]" >&2; exit 2 ;;
+    *) echo "Usage: run.sh [--agentic-arm-a]" >&2; exit 2 ;;
 esac
 research=${DOZO_RESEARCH_ROOT:-/opt/dozo/current}
 workcell=${DOZO_WORKCELL_ROOT:-/opt/dozo/current}
@@ -58,13 +56,13 @@ echo "Workbench task: $run_id"
 echo "Local observation: $out"
 jssh "DOZO_ROOT='$workcell' python3 -" < "$here/snapshot.py" | tar -xf - -C "$out"
 cp "$here/observe.py" "$here/check_depth.py" "$out/"
-cp "$here/../../jetson/src/arm_a_probe.py" "$here/../../jetson/src/scene_geometry.py" "$here/hover_preview.py" "$here/arm_a_calibration.py" "$out/"
+cp "$here/../../jetson/src/scene_geometry.py" "$here/hover_preview.py" "$here/arm_a_calibration.py" "$out/"
 notify model
 remote=$(gssh "mktemp -d '$research/logs/roarm-observation-XXXXXXXX'" )
 [[ "$remote" =~ ^"$research"/logs/roarm-observation-[a-zA-Z0-9]+$ ]]
 echo "Research host observation: $remote"
 # Send only the files produced for this run.
-COPYFILE_DISABLE=1 tar --no-xattrs -C "$out" -cf - observe.py check_depth.py arm_a_probe.py scene_geometry.py hover_preview.py arm_a_calibration.py capture.json monitor-status.json cloud-meta.json cloud-rgb.jpg cloud.ply |
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$out" -cf - observe.py check_depth.py scene_geometry.py hover_preview.py arm_a_calibration.py capture.json monitor-status.json cloud-meta.json cloud-rgb.jpg cloud.ply |
     gssh "tar -xf - -C '$remote'"
 if [[ $task_mode == agentic_grounding ]]; then
     gssh "cd $research/runtime && DOZO_ROOT='$research' timeout 180 .venv/bin/python -m dozo.robot_learning.policies.agentic_robotics.workcell_observation --snapshot '$remote' --arm-id arm_A --target 'yellow block'" > /dev/null
@@ -75,14 +73,14 @@ if [[ $task_mode == agentic_grounding ]]; then
         exit 0
     fi
 else
-    gssh "cd '$remote' && DOZO_ROOT='$research' timeout 180 $research/runtime/.venv/bin/python observe.py ${mode[*]:-} > result.json && cat result.json" > "$out/result.json"
+    gssh "cd '$remote' && DOZO_ROOT='$research' timeout 180 $research/runtime/.venv/bin/python observe.py > result.json && cat result.json" > "$out/result.json"
 fi
 cat "$out/result.json"
 notify depth
 gssh "cd '$remote' && $research/runtime/.venv/bin/python check_depth.py > depth.json && cat depth.json" > "$out/depth.json"
 cat "$out/depth.json"
 
-if [[ $task_mode == preview || $task_mode == agentic_grounding ]]; then
+if [[ $task_mode == agentic_grounding ]]; then
     notify hover_preview
     gssh "cd '$remote' && $research/runtime/.venv/bin/python hover_preview.py > hover.json && cat hover.json" > "$out/hover.json"
     cat "$out/hover.json"

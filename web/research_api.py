@@ -32,7 +32,7 @@ Errors are ``{"error": message}`` (see ``serve_research``).
 
 Stores: ``DatasetStore`` over the run archive under ``var/runs``, ``TrainingQueue``, VLA run folders and the
 checkpoint index, ``WorkspaceSettings``, the research settings and node policy, the foundation dataset registry
-and Hugging Face imports (``dozo.hub.imports``). ``read_body`` and ``send_snapshot`` are shared by the scene,
+and Hugging Face imports (``dozo.hub.imports``). ``request_body`` and ``send_snapshot`` are shared by the scene,
 study, world transfer, RSI and resource-management modules.
 """
 
@@ -43,12 +43,12 @@ import itertools
 import json
 import logging
 import re
-import sqlite3
 import shutil
 from tempfile import SpooledTemporaryFile
 from urllib.parse import parse_qs, urlsplit
 
-from access_gateway import research_can_edit
+from json_request import request_body
+from session import ownership_write, research_can_edit, visible_rows
 from dozo.data import DatasetStore
 from dozo.data.annotations import MAX_PARAPHRASES, TRANSFORMS, annotation_schema, unavailable
 from dozo.data.native import open_native
@@ -57,12 +57,12 @@ from dozo.core.research_config import ArchivedConfigError, ConfigChanged, Config
 from dozo.core.workspace_settings import WorkspaceSettings
 from dozo.core.research_config import WORKSPACE_TRAINING, checked_defaults, workspace_training
 from dozo.training import gpu_devices, numerical_cuda
-from dozo.training import RECIPES, TrainingQueue
+from dozo.training.queue import RECIPES, TrainingQueue
 from dozo.training import checkpoints, vla_runs
 from site_config import site
-from workbench_http import send_file
+from workbench_http import SYSTEM_FAILURES, fault_reply, send_file
 from dozo.data.integrity import IntegrityError, verified_copy
-from workspace_scope import ScopeDenied, dependencies, native_publication, ownership_write, visible_rows
+from workspace_scope import ScopeDenied, administrator_write, dependencies, native_publication
 from workbench_native import cli_folder, directory, regular
 from workbench_runs import RECORD_ID, current_job, library, record, trash_ids
 
@@ -73,7 +73,7 @@ JOBS = "/api/training/jobs"
 FOUNDATION_DATASETS = "/api/training/foundation/datasets"
 ID = r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,150}"
 CAMERAS = ("cam_high", "cam_left_wrist", "cam_right_wrist")
-TRAINING_NOTE = ("CPU dynamics training reads the version's original numeric transitions and records the saved "
+TRAINING_NOTE = ("Numerical training reads the version's original numeric transitions and records the saved "
                  "recipe in the job metadata. OpenVLA reads pinned LIBERO demonstrations or scene editor "
                  "RGB/action episodes. Neither loader applies these image transforms.")
 VERSION_NOTE = ("Previews render in your browser. Saving a recipe stores its settings; it does not export images "
@@ -88,24 +88,15 @@ def write_action(path, method="POST"):
     research settings and node reclamation, which ``preview_server`` limits to platform administrators. The
     server answers 404 when this returns None.
     """
-    if method == "PUT":
-        if path == DEFAULTS:
-            return "train"
-        if re.fullmatch(rf"/api/training/checkpoints/{ID}", path):
-            return "train"
-        if path in ("/api/research/config", NODE_POLICY):
-            return "settings"
-        if re.fullmatch(rf"{DATA}/{ID}/(annotations/{RECORD_ID}|augmentation)", path):
-            return "dataset"
+    from write_routes import match
+    if match(method, path) is None:
         return None
-    if path == DATA:
+    if path.startswith("/api/data/"):
         return "dataset"
-    if path == "/api/training/vla/runs" or re.fullmatch(r"/api/training/vla/runs/vla-[a-f0-9]{32}/cancel", path):
+    if path.startswith("/api/training/") or path == DEFAULTS:
         return "train"
-    if path == FOUNDATION_DATASETS:
-        return "train"
-    if path == JOBS or re.fullmatch(rf"{JOBS}/{ID}/(cancel|retry)", path):
-        return "train"
+    if path.startswith("/api/research/"):
+        return "settings"
     return None
 
 
@@ -149,7 +140,7 @@ def source_media(root, source, trashed, scope=None):
     """
     run_id = source["run_id"]
     none = dict(cameras=[], step_frames=False, replay=False, still=False)
-    if scope and not scope.allowed("run", run_id):
+    if scope and not scope.visible("run", run_id):
         return dict(none, reason="The source recording is unavailable in this workspace.")
     folder = source_folder(root, run_id)
     if run_id in trashed:
@@ -182,25 +173,6 @@ def step_frame(root, store, version_id, run_id, step, camera):
     if not parts or not all(directory(p) for p in parts) or not regular(path):
         raise KeyError(run_id)
     return path
-
-
-def read_body(handler, max_bytes):
-    """Read the request body as a JSON object of 1 to ``max_bytes`` bytes.
-
-    Requires a decimal ``Content-Length`` and no ``Transfer-Encoding``. Raises ``ValueError`` (400) for a
-    missing, empty or oversized body, invalid JSON or a value that is not an object.
-    """
-    length = handler.headers.get("Content-Length", "")
-    if (handler.headers.get("Transfer-Encoding") or not length.isdecimal() or
-            not 0 < int(length) <= max_bytes):
-        raise ValueError("Invalid request size.")
-    try:
-        data = json.loads(handler.rfile.read(int(length)))
-    except (UnicodeDecodeError, ValueError) as exc:
-        raise ValueError("Enter a JSON object.") from exc
-    if not isinstance(data, dict):
-        raise ValueError("Enter a JSON object.")
-    return data
 
 
 def send_snapshot(handler, stream, mime, chunk_bytes, filename=None):
@@ -300,7 +272,8 @@ def get_research(handler, path, config):
                 index = vars(handler.server).setdefault("vla_notices", vla_runs.NoticeRegistry())
             return handler.json_reply(200, index.read(root, include, site()["ui"]["history_reconcile_s"]))
         if view == ["registry"]:
-            return handler.json_reply(200, {"operator":operator, **vla_runs.registry_view(root, include)})
+            return handler.json_reply(200, {"operator":operator, "revision": vla_runs.catalog()[2],
+                                            "config_revision": config.revision, **vla_runs.registry_view(root, include)})
         return handler.json_reply(200, vla_runs.overview(root, operator, handler.gpu_status, include=include))
     frame = re.fullmatch(r"/api/training/vla/runs/(vla-[a-f0-9]{32})/live-frame/[a-zA-Z0-9_]+/[0-9]+/[0-9]+/([a-f0-9]{64})\.png", path)
     if frame:
@@ -352,8 +325,7 @@ def get_research(handler, path, config):
         # A run counts as versioned when a dataset version the workspace can see pins it.
         if scope:
             versions = store.list(lambda key: scope.visible("dataset", key))
-            versioned = {s["run_id"] for version in versions
-                         for s in store.get(version["id"])["sources"]}
+            versioned = store.versioned_runs(version["id"] for version in versions)
         else:
             versioned = store.versioned_runs()
         rows = []
@@ -417,7 +389,7 @@ def get_research(handler, path, config):
         items = store.annotations(labels[1], full=True)
         schema = annotation_schema(item["label"] for item in items)
         for item in items:
-            del item["label"]
+            item["quality"] = item.pop("label")["quality"]
         return handler.json_reply(200, {"operator": operator, "schema": schema, "items": items})
     recipe = re.fullmatch(rf"{DATA}/({ID})/augmentation", path)
     if recipe:
@@ -463,7 +435,8 @@ def get_research(handler, path, config):
         queue = TrainingQueue(root, config)
         selection = scope.selection("training") if scope else None
         if parse_qs(urlsplit(handler.path).query).get("view") == ["registry"]:
-            return handler.json_reply(200, {"recipes": RECIPES, **queue.overview(selection, with_health=False)})
+            return handler.json_reply(200, {"operator": operator, "config_revision": config.revision,
+                                            "recipes": RECIPES, **queue.overview(selection, with_health=False)})
         return handler.json_reply(200, {"operator": operator, "recipes": RECIPES, "finetune_gpu": numerical_cuda.readiness(lambda: {"ready": True, "message": "GPU available"}
             if any(c["ready"] for c in gpu_devices.available(root, gpu_devices.inventory())) else {"ready": False, "message": "No available CUDA GPU."}), **queue.overview(selection)})
     inference = re.fullmatch(rf"{JOBS}/({ID})/prediction", path)
@@ -562,13 +535,14 @@ def post_research(handler, path, config):
     if expected != config.revision:
         raise ConfigChanged("Research settings changed. Refresh and review your configuration.")
     root = handler.server.launch_root
-    body = read_body(handler, config.api.max_body_bytes)
-    dependencies(handler, path, body)
+    body = request_body(handler, config.api.max_body_bytes)
+    inputs = dependencies(handler, path, body)
     if path == NODE_POLICY:
         from dozo.core.node_policy import save_policy
         if set(body) != {"expected", "values"}:
             raise ValueError("Supply node timings and the loaded revision.")
-        return handler.json_reply(200, save_policy(root, body["expected"], body["values"]))
+        return handler.json_reply(200, save_policy(root, body["expected"], body["values"],
+                                                    ownership=administrator_write(handler)))
     if path == DEFAULTS:
         if set(body) != {"expected", "overrides"}:
             raise ValueError("Supply workspace overrides and the previously loaded revision.")
@@ -584,10 +558,12 @@ def post_research(handler, path, config):
             return handler.json_reply(403, {"error": "Workspace access changed. Refresh before saving."})
         return handler.json_reply(200, workspace_receipt(handler, config, values, revision))
     if path == "/api/research/config":
-        return handler.json_reply(200, save_research_defaults(expected, body).public())
+        return handler.json_reply(200, save_research_defaults(
+            expected, body, ownership=administrator_write(handler)).public())
     checkpoint = re.fullmatch(rf"/api/training/checkpoints/({ID})", path)
     if checkpoint:
-        return handler.json_reply(200, checkpoints.update(root, config, checkpoint[1], body))
+        return handler.json_reply(200, checkpoints.update(root, config, checkpoint[1], body,
+                                                           ownership=ownership_write(handler)))
     if path == FOUNDATION_DATASETS:
         try:
             binding = register_foundation_dataset(handler, root, body)
@@ -604,9 +580,11 @@ def post_research(handler, path, config):
         if path.endswith("/cancel"):
             if body:
                 raise ValueError("Cancelling a job takes an empty object")
-            return handler.json_reply(200, vla_runs.cancel(root, path.split("/")[-2], revision))
+            with ownership_write(handler):
+                job = vla_runs.cancel(root, path.split("/")[-2], revision)
+            return handler.json_reply(200, job)
         scope = getattr(handler, "resource_scope", None)
-        with native_publication(handler, "vla") as reserve:
+        with native_publication(handler, "vla", inputs=inputs) as reserve:
             job = vla_runs.launch(root, body, revision, config, handler.gpu_status, actor=scope.user if scope else None,
                                   on_create=reserve,
                                   workspace=scope.workspace if scope else "legacy")
@@ -614,16 +592,17 @@ def post_research(handler, path, config):
             scope.require("vla", job["id"])
         return handler.json_reply(202, job)
     if path == DATA:
-        if not {"name", "run_ids"} <= set(body) <= {"name", "run_ids", "labels_from", "split_from", "split_groups", "split_seed"} or not isinstance(body["name"], str):
+        if not {"name", "run_ids"} <= set(body) <= {"name", "run_ids", "labels_from", "split_from", "split_groups", "split_seed", "keep_excluded"} or not isinstance(body["name"], str):
             raise ValueError("Supply a dataset name and the selected run IDs.")
         labels_from = body.get("labels_from")
         if labels_from is not None and (not isinstance(labels_from, str) or not re.fullmatch(ID, labels_from)):
             raise ValueError("labels_from must be a dataset version ID.")
         store = DatasetStore(root, config)
         ctx = getattr(handler, "resource_scope", None)
-        with native_publication(handler, "dataset") as reserve:
+        with native_publication(handler, "dataset", inputs=inputs) as reserve:
             version = store.create(body["name"], selected_sources(root, body["run_ids"], store), labels_from,
                                    split_from=body.get("split_from"), split_groups=body.get("split_groups"), split_seed=body.get("split_seed"),
+                                   keep_excluded=body.get("keep_excluded"),
                                    on_create=reserve,
                                    workspace=ctx.workspace if ctx and not ctx.legacy else None)
         if ctx:
@@ -634,12 +613,14 @@ def post_research(handler, path, config):
         if set(body) != {"label", "status", "revision"} or not isinstance(body["revision"], (str, type(None))):
             raise ValueError("Send label, status and the revision you loaded (null for a new label).")
         store = DatasetStore(root, config)
-        return handler.json_reply(200, store.save_annotation(label[1], label[2], body["label"], body["status"], body["revision"]))
+        return handler.json_reply(200, store.save_annotation(label[1], label[2], body["label"], body["status"], body["revision"],
+                                                                 ownership=ownership_write(handler)))
     recipe = re.fullmatch(rf"{DATA}/({ID})/augmentation", path)
     if recipe:
         if set(body) != {"recipe", "revision"} or not isinstance(body["revision"], (str, type(None))):
             raise ValueError("Send the recipe and the revision you loaded (null for a new recipe).")
-        return handler.json_reply(200, DatasetStore(root, config).save_augmentation(recipe[1], body["recipe"], body["revision"]))
+        return handler.json_reply(200, DatasetStore(root, config).save_augmentation(
+            recipe[1], body["recipe"], body["revision"], ownership=ownership_write(handler)))
     queue = TrainingQueue(root, config)
     if path == JOBS:
         allowed = {"workspace_revision", "version_id", "recipe", "epochs", "learning_rate", "parent_job_id", "request_id", "gpu_indices"}
@@ -657,7 +638,7 @@ def post_research(handler, path, config):
                 raise ScopeDenied("Resource unavailable in the selected workspace.")
             return True
 
-        with native_publication(handler, "training") as reserve:
+        with native_publication(handler, "training", inputs=inputs) as reserve:
             job = queue.enqueue(**body, gpu_status=lambda: numerical_cuda.readiness(lambda: handler.gpu_status(refresh=True)),
                                 request_scope=(ctx.workspace, ctx.user) if ctx else None, workspace=ctx.workspace if ctx else "legacy",
                                 owns_legacy_job=owns_legacy_job if ctx else None, on_create=reserve)
@@ -670,7 +651,7 @@ def post_research(handler, path, config):
     if job is None or body:
         raise ValueError("A job action takes an empty JSON object.")
     if job[2] == "cancel":
-        result = queue.cancel(job[1])
+        result = queue.cancel(job[1], ownership=ownership_write(handler))
     else:
         scope = getattr(handler, "resource_scope", None)
         # A retry re-reads the saved inputs, so they must still be granted to this workspace.
@@ -679,19 +660,28 @@ def post_research(handler, path, config):
             scope.require("dataset", saved["version_id"])
             if saved.get("parent_job_id"):
                 scope.require("training", saved["parent_job_id"])
-        result = queue.retry(job[1])
+        result = queue.retry(job[1], ownership=ownership_write(handler))
     handler.json_reply(200, result)
 
 
-def serve_research(handler, path, *, writing=False):
+def serve_research(handler, path, actor=None):
     """Dispatch a research, data or training request and translate errors into JSON replies.
 
-    ``writing`` selects ``post_research`` (POST or PUT after the operator checks) over ``get_research``.
+    POST and PUT dispatch to ``post_research`` after the operator checks. GET and HEAD use ``get_research``.
     Errors map to statuses as follows: a changed or archived configuration, a stale revision or an
     integrity failure is 409; a record outside the selected workspace (ScopeDenied) and an unknown ID
-    (KeyError) are both 404, the first without naming the record; an invalid configuration or storage fault is 503 and logged; a malformed request is 400.
+    (KeyError) are both 404, the first without naming the record; editor access that ended while the
+    request was read is 403; an invalid configuration or storage fault is 503 and logged; a malformed
+    request is 400.
     A client that disconnects mid-reply is recorded as ``disconnected`` without a reply.
     """
+    writing = handler.command not in ("GET", "HEAD")
+    if writing:
+        action = write_action(path, handler.command)
+        if action is None:
+            return handler.json_reply(404, {"error": "Unknown research operation."})
+        if not handler.operator_request(action):
+            return handler.json_reply(403, {"error": "This change requires an authorized workspace role and a same-origin request."})
     try:
         (post_research if writing else get_research)(handler, path, research_config())
     except (ConfigChanged, ArchivedConfigError, StaleWrite) as exc:
@@ -709,6 +699,5 @@ def serve_research(handler, path, *, writing=False):
         handler.json_reply(400, {"error": str(exc)})
     except (BrokenPipeError, ConnectionResetError):
         handler.response_outcome = "disconnected"
-    except (OSError, sqlite3.Error):
-        logging.exception("Research storage access failed")
-        handler.json_reply(503, {"error": "Research storage is unavailable. See the service log."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "Research storage is unavailable. See the service log.")

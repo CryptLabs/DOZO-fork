@@ -1,13 +1,15 @@
 # Research workbench configuration
 
+The footer names the edited section or counts all edited sections. A dot marks each one. Save all changes commits every edited section. Use Save workspace defaults or Save node policy to save only that part.
 
-Open **Settings** in the sidebar or mobile menu. The modal keeps the active scene or training workspace open. Under **Site administration**, an administrator opens **Site defaults**, edits training, dataset, loader or refresh defaults and chooses **Save changes**. Workspace editors set their own workspace's training defaults in **Research defaults**. The Simulation Computer returns the saved revision. A concurrent save returns a conflict and preserves your draft for review. **Reload shared defaults** replaces that draft with the current values. Existing records keep their pinned settings. A workspace with an older revision offers **Reload workspace defaults** before you start another job.
 
-Workspace defaults and shared defaults can be edited in the same window. **Save changes** applies workspace overrides first against the site revision you opened. If a later section fails, check the saved sections in the message and retry only the outstanding edits. A change in the account directory refreshes access without clearing unrelated drafts. A session or permission change can still close a protected editor.
+Open **Settings** from your account menu on desktop or **Menu** on a phone. The modal keeps the active scene or training workspace open. Under **Site administration**, an administrator opens **Site defaults**, edits training, dataset, loader or refresh defaults and chooses **Save all changes**. Workspace editors set their own workspace's training defaults in **Research defaults**. The Simulation Computer returns the saved revision. A concurrent save returns a conflict and preserves your draft for review. **Reload shared defaults** replaces that draft with the current values. Existing records keep their pinned settings. A workspace with an older revision offers **Reload workspace defaults** before you start another job.
 
-The workbench uses a single dark palette and compact tables. Old theme and row density choices are ignored. **Preferences → Time zone** (UTC by default, or Local) sets how this browser writes every time in the workbench and also requires **Save changes**. Notifications are set on the Notifications page. Closing with the header, backdrop, Escape or Back offers **Keep editing** and **Discard changes**. **Devices & access** displays configured endpoints and calibration, and links to **Hardware → Status** for the live hardware status of machines and devices and device participation.
+Workspace defaults and shared defaults can be edited in the same window. **Save all changes** applies workspace overrides first against the site revision you opened. If a later section fails, check the saved sections in the message and retry only the outstanding edits. A change in the account directory refreshes access without clearing unrelated drafts. A session or permission change can still close a protected editor.
 
-The research service validates editable parameters against the installed limits and writes `configs/research/workbench.overrides.json` by atomic replacement. This file contains just the operator's differences from `workbench.json` and survives code deployments. The corresponding HTTP operation is `PUT /api/research/config` with action `settings` and the current `X-Dozo-Config` revision. An authorized browser can use either workstation entry point.
+The workbench uses a single dark palette and compact tables. Old theme and row density choices are ignored. **Preferences → Time zone** (UTC by default, or Local) sets how this browser writes every time in the workbench and also requires **Save all changes**. Notifications are set on the Notifications page. Closing with the header, backdrop, Escape or Back offers **Keep editing** and **Discard changes**. **Devices & access** displays configured endpoints and calibration, and links to **Hardware → Status** for the live hardware status of machines and devices and device participation.
+
+The research service validates editable parameters against the installed limits and writes `configs/research/workbench.overrides.json` by atomic replacement. This file contains just the operator's differences from `workbench.json` and survives code deployments. A deployment checks these differences against the limits and recipes of the new release before it stops any service, and names each setting that no longer fits. The corresponding HTTP operation is `PUT /api/research/config` with action `settings` and the current `X-Dozo-Config` revision. An authorized browser can use either workstation entry point. Saving a setting does not end study runs that are waiting. A run that starts later reads the new values and [records their revision](studies.en.md).
 
 ## Change a setting
 
@@ -25,7 +27,7 @@ Examples below are values in the shipped file. The server rejects duplicate keys
 | `dataset.max_sources`, `max_name_length` | `256`, `100` | Maximum distinct runs per version and printable characters per dataset name. |
 | `dataset.preview_page_size`, `max_preview_page_size` | `8`, `64` | Default sample rows in the inspector and maximum rows per preview response. |
 | `dataset.capture_threads` | `4` | Concurrent capture threads shared by requests in one web process. |
-| `dataset.validation_fraction` | `0.2` | Hold out the first fraction of unique episode hashes in sorted order, rounded down. With at least two unique episodes, reserve at least one for validation. One unique episode remains in training. |
+| `dataset.validation_fraction` | `0.2` | Target share of independent groups held out for validation, rounded down but at least one of two or more groups. A group is one capture session or one unique episode. Groups that the split plan has already assigned keep their side. New groups are ordered by the SHA-256 digest of the split seed and the group, and the first of them fill the validation side up to the target. At least one group stays in training, so a single group is never held out. Older versions without a split plan held out the first fraction of unique episode hashes in sorted order. |
 | `training.default_recipe` | `state-transition-linear` | A new training run in the workbench uses this recipe only when available for the selected dataset. Otherwise choose a recipe. A direct API call that omits the recipe falls back to the first compatible numerical recipe. Fine-tuning inherits the parent recipe. |
 | `training.default_epochs`, `max_epochs` | `12`, `500` | Number of updates in a new training run and the largest accepted count. |
 | `training.default_learning_rate`, `finetune_learning_rate`, `max_learning_rate` | `0.03`, `0.01`, `1` | Initial values for training and fine-tuning and the highest accepted positive rate. |
@@ -52,6 +54,8 @@ Each newly published dataset or submitted job records the configuration revision
 
 [Data and training operations](data-training.en.md) · [Chinese configuration reference](research-config.zh-CN.md)
 
+New scene evaluation matrices record `dozo.scene.evaluator.v3`. On the pinned Python version, the evaluator revision covers executable syntax in the task, evidence, rollout, capture and backend modules. Changes to formatting, comments and leading docstrings leave it unchanged. Matrices with an earlier schema keep their original file checks. An execution that fails its recorded revision check requires a matching checkout or a new matrix.
+
 ## Registered studies
 
 `configs/robot_learning/studies.json` contains run limits and the internal RSI generation handler. A new workspace starts with no user studies. Install the recipe module and use [Register a study](studies.en.md#register-a-study-from-the-page) in each workspace that needs it. The gateway stores revisions in `var/dozo/studies/registry/<workspace>.json`. Use the catalog revision returned by that workspace in `X-Dozo-Study-Config` when starting or cancelling runs. It covers both the release and the workspace registrations. A malformed registry must be corrected before use.
@@ -61,8 +65,8 @@ A run keeps the registry revision, the digest of its study entry and the limits 
 | Field | Unit and range | Shipped value | Effect |
 | --- | --- | --- | --- |
 | `schema_version` | `1` | `1` | Registry format understood by the installed service. |
-| `limits.max_active_runs_per_study` | Runs, at least 1 | `1` | Queued or running runs of one study allowed in one workspace. A further start returns a conflict. |
-| `limits.run_timeout_s` | Seconds, at least 1 | `86400` | Wall-time limit from admission. The supervisor stops the recipe and records `timeout`. For example, `7200` stops a run after two hours. |
+| `limits.max_active_runs_per_study` | Runs, at least 1 | `1` | Queued or running runs of one study allowed in one workspace. A further start returns a conflict, or waits when the run is allowed to queue. Runs of a sweep or an RSI line are not counted. |
+| `limits.run_timeout_s` | Seconds, at least 1 | `86400` | Wall-time limit from the start of the run, or from its placement on a registered machine even while the agent has not started it. Time in the queue before that does not count. The supervisor stops the recipe and records `timeout`. For example, `7200` stops a run after two hours. |
 | `limits.max_request_bytes` | Bytes, at least 1 | `65536` | Largest accepted start request body. |
 | `limits.max_report_bytes` | Bytes, at least 1 | `4194304` | Largest `report.json` that is validated and shown. A larger report fails the run with `invalid_report`. |
 | `limits.max_artifact_files` | Files, at least 1 | `512` | Most files one run may leave in its folder. More files fail the run. |
@@ -72,9 +76,9 @@ A run keeps the registry revision, the digest of its study entry and the limits 
 | `limits.max_workspace_studies` | Studies, at least 1 | `64` | Most active studies a workspace may register from the page. Archived studies do not count. Lowering it keeps existing studies. |
 | `studies[].id` | Lowercase slug, 1 to 48 characters | — | Stable identifier stored in every run. Keep it when editing an entry. |
 | `studies[].title`, `description` | Text, up to 120 and 1200 characters | — | Shown on the page. |
-| `studies[].module` | Dotted Python module path | — | Module with a `__main__` entry, importable by the study interpreter. |
+| `studies[].module` | Dotted Python module path | — | Module with a `__main__` entry, on a Python path that both the gateway and the study interpreter read. |
 | `studies[].needs_gpu` | `true` or `false` | — | `true` reserves the research GPU for the run and exposes one card. `false` hides every card from the recipe. |
-| `studies[].gpu_memory_gb` | Number, above 0 and at most 1024 | Absent | Optional, GPU studies only. Free memory the recipe needs on one GPU, in GB, for example `18`. Placement on a registered machine requires that much after the machine's reserve. Existing runs are unaffected. |
+| `studies[].gpu_memory_gb` | Number, above 0 and at most 1024 | Absent | Optional, GPU studies only. Free memory the recipe needs on one GPU, in GB, for example `18`. Placement on a registered machine requires that much after the machine's reserve and the memory of runs already placed there. The agent checks it again before the recipe starts. Existing runs are unaffected. |
 | `studies[].phases[]` | `id`, `title`, `description`, `requires` | — | Run order. `requires` lists earlier phase IDs whose completed run must be chosen as a parent. |
 | `studies[].parameters[]` | `name`, `type`, `default`, `doc`, optional `unit` and `phases` | — | One form field. `type` is `int`, `float`, `string`, `choice` or, with RSI installed, `rsi_revision`. An RSI revision has an empty default and no bounds, choices or unit. Numbers need `min` and `max`. A choice needs `choices`. `phases` restricts the field to the listed phases. Omit it to offer the field in every phase. |
 

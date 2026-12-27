@@ -1,3 +1,4 @@
+import { needsReload, transferTimeout, writeJson } from "../write";
 import { siteLabels } from "../site";
 import { useEffect, useRef, useState } from "react";
 import { readJson, errorText, unavailableRead } from "../access/api";
@@ -11,7 +12,8 @@ const base = "/api/calibrations";
 type Row = {
   id: string;
   title: string;
-  status: "draft" | "validated" | "accepted";
+  /** "unreadable" marks a list row whose stored record is damaged. It cannot be opened. */
+  status: "draft" | "validated" | "accepted" | "unreadable";
   revision: number;
   pose_count: number;
   owner: string;
@@ -35,7 +37,7 @@ type Session = Row & {
   } | null;
 };
 
-function CalibrationDialog({ close }: { close: () => void }) {
+function useCalibrationDialog({ close }: { close: () => void }) {
   const admission = useDeviceParticipation();
   const canCapture = admission.current && admission.included("arm_A") && admission.included("camera");
   const [catalog, setCatalog] = useState<Catalog | null>(null),
@@ -79,7 +81,8 @@ function CalibrationDialog({ close }: { close: () => void }) {
     void (async () => {
       const list = await readJson<Catalog>(base, { signal: cancel.signal });
       if (cancel.signal.aborted) return;
-      const row = list.sessions.find(item => item.id === selected.current?.id) ?? list.sessions[0];
+      const readable = list.sessions.filter(item => item.status !== "unreadable");
+      const row = readable.find(item => item.id === selected.current?.id) ?? readable[0];
       setCatalog(list);
       if (row?.id !== selected.current?.id) show(null, list.fit_count + list.holdout_count);
       const data = row
@@ -128,13 +131,9 @@ function CalibrationDialog({ close }: { close: () => void }) {
     try {
       const path =
         step && session ? base + "/" + session.id + "/" + step : base;
-      const data = await readJson<Session>(path, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Workcell-Action": "calibrate",
-        },
-        body: JSON.stringify({ ...fields, revision: session?.revision }),
+      const data = await writeJson<Session>(path, {
+        action:"calibrate", body:{...fields, revision:session?.revision},
+        timeout:step === "capture" ? transferTimeout() : undefined,
       });
       show(data, total);
       setCreating(false);
@@ -143,7 +142,8 @@ function CalibrationDialog({ close }: { close: () => void }) {
         sessions: [data, ...catalog.sessions.filter((s) => s.id !== data.id)],
       });
     } catch (e) {
-      failed(e);
+      if (unavailableRead(e) || needsReload(e)) failed(e);
+      else setError(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -161,6 +161,121 @@ function CalibrationDialog({ close }: { close: () => void }) {
       (mode === "measured_offset" &&
         offset.every((v) => v.trim() && Number.isFinite(Number(v))) &&
         offset.some((v) => Number(v) !== 0)));
+  return {
+    admission, begin, busy, canCapture, canCreate, catalog, close, creating, current, dimensions, error,
+    mode, offset, pixel, poseName, select, session, setCreating, setDimensions, setMode, setOffset,
+    setPixel, setRefresh, setSlot, setTitle, slot, submit, title, total,
+  };
+}
+
+function NewCalibration({state}: {state: ReturnType<typeof useCalibrationDialog>}) {
+  const {
+    busy, canCreate, catalog, current, mode, offset, session, setCreating, setMode, setOffset, setTitle,
+    submit, title
+  } = state;
+  if (!catalog) return null;
+  return (
+    <form
+      className="cal-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit("", {
+          title,
+          mode,
+          ...(mode === "measured_offset"
+            ? { offset: offset.map(Number) }
+            : {}),
+        });
+      }}
+    >
+      <label>
+        Session name
+        <input
+          className="input"
+          required
+          maxLength={96}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+        />
+      </label>
+      <label>
+        Visible reference point
+        <Select
+          aria-label="Visible reference point"
+          value={mode}
+          onValueChange={setMode}
+        >
+          <option value="" disabled>
+            Select a measured reference
+          </option>
+          <option value="reported_tcp">
+            Visible point coincides with the reported tool center
+          </option>
+          <option value="measured_offset">
+            Marker with a measured offset to the tool center
+          </option>
+        </Select>
+      </label>
+      {mode === "measured_offset" && (
+        <>
+          <p className="label">
+            Enter the vector from the visible marker to the reported
+            tool center in arm-base axes at the first pose. Keep tool
+            tilt, wrist roll and jaw opening fixed throughout.
+          </p>
+          <div className="cal-row">
+            {["X", "Y", "Z"].map((a, i) => (
+              <label key={a}>
+                {a} offset (mm)
+                <input
+                  className="input"
+                  type="number"
+                  step="any"
+                  required
+                  value={offset[i]}
+                  onChange={(e) =>
+                    setOffset(
+                      offset.map((o, j) =>
+                        i === j ? e.target.value : o,
+                      ),
+                    )
+                  }
+                />
+              </label>
+            ))}
+          </div>
+        </>
+      )}
+      <p className="label">
+        {siteLabels.camera} {catalog.camera_serial} · {catalog.fit_count} fit poses ·{" "}
+        {catalog.holdout_count} independent holdouts. Keep the camera
+        and arm base fixed. Each capture reads two stationary RGB-D
+        frames and joint reports.
+      </p>
+      <div className="cal-row">
+        <button className="btn primary" disabled={busy || !current || !canCreate}>
+          Create draft
+        </button>
+        {session && (
+          <button
+            className="btn"
+            type="button"
+            onClick={() => setCreating(false)}
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function CalibrationDialog(props: Parameters<typeof useCalibrationDialog>[0]) {
+  const state = useCalibrationDialog(props);
+  const {
+    admission, begin, busy, canCapture, catalog, close, creating, current, dimensions, error, pixel,
+    poseName, select, session, setDimensions, setPixel, setRefresh, setSlot, slot, submit, total
+  } = state;
   return (
     <Dialog
       open
@@ -199,7 +314,7 @@ function CalibrationDialog({ close }: { close: () => void }) {
                 >
                   {creating && <option value="">New session</option>}
                   {catalog.sessions.map((s) => (
-                    <option key={s.id} value={s.id}>
+                    <option key={s.id} value={s.id} disabled={s.status === "unreadable"}>
                       {s.title} · {s.status}
                     </option>
                   ))}
@@ -212,98 +327,7 @@ function CalibrationDialog({ close }: { close: () => void }) {
               )}
             </div>
             {creating ? (
-              <form
-                className="cal-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void submit("", {
-                    title,
-                    mode,
-                    ...(mode === "measured_offset"
-                      ? { offset: offset.map(Number) }
-                      : {}),
-                  });
-                }}
-              >
-                <label>
-                  Session name
-                  <input
-                    className="input"
-                    required
-                    maxLength={96}
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Visible reference point
-                  <Select
-                    aria-label="Visible reference point"
-                    value={mode}
-                    onValueChange={setMode}
-                  >
-                    <option value="" disabled>
-                      Select a measured reference
-                    </option>
-                    <option value="reported_tcp">
-                      Visible point coincides with the reported tool center
-                    </option>
-                    <option value="measured_offset">
-                      Marker with a measured offset to the tool center
-                    </option>
-                  </Select>
-                </label>
-                {mode === "measured_offset" && (
-                  <>
-                    <p className="label">
-                      Enter the vector from the visible marker to the reported
-                      tool center in arm-base axes at the first pose. Keep tool
-                      tilt, wrist roll and jaw opening fixed throughout.
-                    </p>
-                    <div className="cal-row">
-                      {["X", "Y", "Z"].map((a, i) => (
-                        <label key={a}>
-                          {a} offset (mm)
-                          <input
-                            className="input"
-                            type="number"
-                            step="any"
-                            required
-                            value={offset[i]}
-                            onChange={(e) =>
-                              setOffset(
-                                offset.map((o, j) =>
-                                  i === j ? e.target.value : o,
-                                ),
-                              )
-                            }
-                          />
-                        </label>
-                      ))}
-                    </div>
-                  </>
-                )}
-                <p className="label">
-                  {siteLabels.camera} {catalog.camera_serial} · {catalog.fit_count} fit poses ·{" "}
-                  {catalog.holdout_count} independent holdouts. Keep the camera
-                  and arm base fixed. Each capture reads two stationary RGB-D
-                  frames and joint reports.
-                </p>
-                <div className="cal-row">
-                  <button className="btn primary" disabled={busy || !current || !canCreate}>
-                    Create draft
-                  </button>
-                  {session && (
-                    <button
-                      className="btn"
-                      type="button"
-                      onClick={() => setCreating(false)}
-                    >
-                      Cancel
-                    </button>
-                  )}
-                </div>
-              </form>
+              <NewCalibration state={state} />
             ) : session ? (
               <>
                 <div className="cal-row">

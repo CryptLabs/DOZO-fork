@@ -2,14 +2,14 @@
   "name": "@cyphai/dozo-assistant-runtime",
   "version": "0.0.1",
   "private": true,
-  "piCommit": "1a6ac0bd5f435e21e35f1f9314ac24765664820d",
+  "piCommit": "23b38e60d3506a7fefc2b31db65e680f4d7a8350",
   "type": "module",
   "scripts": {
     "build": "vite build --config vite.config.mjs"
   },
   "devDependencies": {
     "vite": "8.3.8",
-    "@earendil-works/pi-agent-core": "1.9.0",
-    "@earendil-works/pi-ai": "1.9.0"
+    "@earendil-works/pi-agent-core": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0"
   }
 }

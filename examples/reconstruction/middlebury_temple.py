@@ -18,7 +18,7 @@ from PIL import Image
 def prepare(directory):
     views = []
     centers, rays, used_centers = [], [], []
-    for index, line in enumerate((directory / 'templeSR_par.txt').read_text().splitlines()[1:]):
+    for line in (directory / 'templeSR_par.txt').read_text().splitlines()[1:]:
         if not line.strip():
             continue
         file, *values = line.split()

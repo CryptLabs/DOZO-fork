@@ -1,11 +1,10 @@
 """Acquire one complete, commit-pinned Hugging Face dataset package at a time."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-import fcntl
+from contextlib import nullcontext
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
@@ -13,16 +12,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
-
-
-def relative(value):
-    if (not isinstance(value, str) or not value or len(value) > 1024 or
-            any(ord(c) < 32 or c in '\\:' for c in value) or
-            any(part in ('', '.', '..') for part in value.split('/')) or PurePosixPath(value).is_absolute()):
-        raise ValueError("Expected a relative, package-local path.")
-    return value
+from dozo.core.records import digest_json as digest, locked, relative
 
 
 def validate_identity(source):
@@ -42,14 +32,6 @@ def validate_source(source):
         raise ValueError("Use a PNG or JPEG thumbnail inside the package.")
     if not isinstance(source.get('license'), str) or not 1 <= len(source['license'].strip()) <= 120:
         raise ValueError("Record the license specified by the asset's publisher.")
-
-
-@contextmanager
-def locked(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('a') as fp:
-        fcntl.flock(fp, fcntl.LOCK_EX)
-        yield
 
 
 def stream_hash(stream):
@@ -205,7 +187,7 @@ def read_install(directory):
     return manifest
 
 
-def install(cache, source, limits, interpreter, source_cache=None):
+def install(cache, source, limits, interpreter, source_cache=None, *, ownership=nullcontext()):
     key = package_key(source)
     target = cache / key
     cache.mkdir(parents=True, exist_ok=True)
@@ -241,7 +223,8 @@ def install(cache, source, limits, interpreter, source_cache=None):
             manifest = dict(source=source, cache_key=key, package_digest=digest(files), files=files,
                             preview_sha256=preview_sha, inspection_digest=digest([geometry, preview_sha]), geometry=geometry)
             (staging / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True, allow_nan=False))
-            staging.rename(target)
+            with ownership:
+                staging.rename(target)
             return manifest
 
 

@@ -56,8 +56,28 @@ class ArenaExchangeTest(unittest.TestCase):
             headers={"X-Workcell-Action": "arena", "X-Dozo-Workspace": "bench"},
             data=data,
         )
-        self.assertEqual(status, expected, raw)
+        self.assertEqual(status, expected, "Unexpected credential response" if path == "credentials/issue" else raw)
         return json.loads(raw)
+
+    def test_issue_retry_reconciles_once_without_returning_the_secret(self):
+        self.prepare()
+        body = {"request_id": "1" * 32, "name": "offline evaluator"}
+        path = "credentials/issue"
+        first = self.browser(path, body, expected=201)
+        retry = self.browser(path, body)
+        self.assertEqual(retry["id"], first["id"])
+        self.assertTrue(retry["already_issued"])
+        self.assertNotIn("token", retry)
+        self.assertEqual(len(self.browser("credentials")["credentials"]), 1)
+        self.browser(path, {**body, "name": "another label"}, expected=400)
+        self.browser(path, {**body, "request_id": "not-an-id"}, expected=400)
+        second = self.browser(path, body, token=self.admin, expected=201)
+        self.assertNotEqual(second["id"], first["id"])
+        self.browser("credentials/revoke", {"id": first["id"]})
+        self.browser(path, {"name": "clear retired rows"}, expected=201)
+        self.assertTrue(self.browser(path, body)["revoked"])
+        self.grant("viewer")
+        self.browser(path, body, expected=403)
 
     def raw(self, path, method="GET", data=None, headers=None):
         with closing(HTTPConnection(*self.research.server_address, timeout=8)) as conn:
@@ -359,3 +379,83 @@ class ArenaExchangeTest(unittest.TestCase):
             },
         )
         self.assertEqual(len(arena_imports.boards(self.root, "bench")), 1)
+
+    def test_the_inbox_names_accepted_results_of_the_same_weights_under_another_label(self):
+        self.prepare()
+        token = self.browser("credentials/issue", {"name": "test runner"}, expected=201)["token"]
+        protocol = self.api("protocols", token)["evaluation_runs"]["libero-spatial-smoke"]
+
+        def submit(label, sha, wins):
+            common = dict(schema_version=1, model_id="pi05", checkpoint_revision=label, checkpoint_sha256=sha * 64,
+                          evaluator_revision="b" * 64, protocol_sha256=protocol["protocol_sha256"])
+            trials = [(t, i) for t in protocol["tasks"] for i in protocol["initial_states"]]
+            episodes = [dict(task=t, seed=protocol["seed"], initial_state=i, outcome="success" if n < wins else "failure")
+                        for n, (t, i) in enumerate(trials)]
+            raw = json.dumps({**common, "environment_revision": protocol["environment_revision"], "episodes": episodes})
+            artifact = self.api("artifacts", token, raw.encode(), expected=201)["sha256"]
+            return self.api("submissions", token, json.dumps({**common, "kind": "evaluation_run", "protocol_id": "libero-spatial-smoke",
+                            "artifact_sha256": artifact}), expected=202, **{"Idempotency-Key": f"{label[-1]}-{sha}-{wins}"})["id"]
+
+        def review(key, decision):
+            self.browser("submissions/review", {"id": key, "decision": decision, "note": "Checked"})
+
+        def inbox():
+            return {r["id"]: r.get("same_weights") for r in self.browser("submissions")["submissions"]}
+
+        first = submit("run 1", "a", 1)
+        self.assertEqual(inbox(), {first: []})
+        review(first, "accept")
+        again, relabelled, rejected, other = submit("run 1", "a", 2), submit("run 2", "a", 2), submit("run 3", "a", 0), submit("run 2", "c", 1)
+        review(rejected, "reject")
+        found = inbox()
+        [match] = found[relabelled]
+        self.assertEqual((match["id"], match["checkpoint_revision"], match["value"], match["unit"]), (first, "run 1", 50, "%"))
+        self.assertIn("external", match["label"])
+        # Its own label, a rejected result and other weights are not a match.
+        self.assertEqual((found[first], found[again], found[other]), ([], [], []))
+        # The archived record of the board and the receipt of the evaluator keep their format.
+        self.assertNotIn("same_weights", self.api("submissions/" + relabelled, token))
+
+    def test_only_evidence_in_use_counts_and_unused_uploads_expire(self):
+        self.prepare()
+        token = self.browser("credentials/issue", {"name": "paper agent"}, expected=201)["token"]
+        settings = {**arena_imports.settings(), "agent_artifacts_per_workspace": 2}
+
+        def upload(text, expected=201):
+            return self.api("artifacts", token, text.encode(), expected=expected, **{"Content-Type": "text/plain"})
+
+        def claim(text, expected=202):
+            body = dict(schema_version=1, kind="published_claim", model_id="pi05", benchmark_id="libero", suite_id="spatial",
+                        source_url="https://example.org/paper", artifact_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                        protocol="Reported protocol", checkpoint_revision=text, value=2, locator="Table B")
+            return self.api("submissions", token, json.dumps(body), expected=expected, **{"Idempotency-Key": text})
+
+        def stored():
+            with arena_imports._db(self.root) as db:
+                return {row[0].decode() for row in db.execute("SELECT raw FROM agent_artifacts WHERE workspace='bench'")}
+
+        with patch.object(arena_imports, "settings", return_value=settings):
+            for name in ("first", "second", "third", "abandoned"):
+                upload(name)
+            first = claim("first")
+            claim("second")
+            for refused in (claim("third", 400), upload("fourth", 400)):
+                self.assertIn("agent_artifacts_per_workspace", refused["error"])
+                self.assertIn("configs/model_arena/imports.json", refused["error"])
+            # A rejected submission gives its place back and keeps its evidence.
+            self.browser("submissions/review", {"id": first["id"], "decision": "reject", "note": "Wrong table"})
+            claim("third")
+            self.assertEqual(stored(), {"first", "second", "third", "abandoned"})
+            old = time.time() - 3600 * settings["agent_artifact_expiry_hours"] - 1
+            with arena_imports._db(self.root) as db:
+                db.execute("UPDATE agent_artifact_uploads SET at=?", (old,))
+                # An upload of an earlier release has no recorded time. Its retention starts now.
+                db.execute("DELETE FROM agent_artifact_uploads WHERE sha=?", (hashlib.sha256(b"abandoned").hexdigest(),))
+            upload("fifth", 400)
+            self.assertEqual(stored(), {"first", "second", "third", "abandoned"})
+            with arena_imports._db(self.root) as db:
+                db.execute("UPDATE agent_artifact_uploads SET at=?", (old,))
+            upload("fifth", 400)
+            # The evidence of every submission stays, also of a rejected one.
+            self.assertEqual(stored(), {"first", "second", "third"})
+

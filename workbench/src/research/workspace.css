@@ -1,342 +1,31 @@
-/* Shared research workspace pieces (the `r-` classes), loaded with WorkspaceTools.tsx: its inline error, search
-   field, fact list, detail dialog and library panel, the dataset Signals tab (trajectory explorer and pager) and
-   the legend of SignalPlot. Colors come from theme tokens only; sizes stay on the shared 11–20 px type scale. */
-/* Page frame for a research workspace: centered, at most 1540 px wide, with room under the last card. */
-.r-workspace {
-  max-width: 1540px;
-  margin: 0 auto;
-  padding: 0 32px 56px;
-  color: var(--text);
-  min-width: 0;
-}
-/* Rows that place a heading or label beside its controls: one flex line with a 10 px gap. Heads, footers and
-   list-row headers then push their two ends apart. */
-.r-detailhead,
-.r-sectionhead,
+/* Dataset version details and the trajectory explorer on the Signals tab. */
 .r-actions,
-.r-foot,
-.r-dialog footer,
-.r-identity,
-.r-queueinfo,
-.r-losslegend,
-.r-item > span,
-.r-recipegrid > div > div {
+.r-losslegend {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
 }
-.r-foot,
-.r-dialog footer,
-.r-sectionhead,
-.r-detailhead,
-.r-item > span,
-.r-recipegrid > div > div {
-  justify-content: space-between;
-}
-/* Secondary text under a heading: --muted at 13 px with relaxed line height for wrapped sentences. */
-.r-caption,
-.r-detailhead p,
-.r-welcome p,
-.r-recipegrid p {
-  color: var(--muted);
-  font-size: 13px;
-  margin: 6px 0 0;
-  line-height: 1.5;
-}
-/* Headings and links inside a workspace or research dialog: 16 px section titles, 14 px subheads, and links in
-   --accent that underline only on hover. */
-.r-workspace h2,
-.r-dialog h2 {
-  font-size: 16px;
-  line-height: 22px;
-  margin: 0;
-  font-weight: 600;
-}
-.r-workspace h3 {
-  font-size: 14px;
-  margin: 0 0 6px;
-  font-weight: 570;
-}
-.r-workspace a,
-.r-dialog a {
-  color: var(--accent);
-  text-decoration: none;
-}
-.r-workspace a:hover {
-  text-decoration: underline;
-}
-/* The main action of a workspace or dialog: --primary fill with --on-primary text at the large control height
-   (--control-lg), darkening to --primary-hover. */
-.r-workspace .r-primary,
-.r-dialog .r-primary {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: 0;
-  border-radius: var(--radius-element);
-  background: var(--primary);
-  color: var(--on-primary);
-  font-weight: 600;
-  font-size: 14px;
-  line-height: 18px;
-  padding: 0 14px;
-  min-height: var(--control-lg);
-  white-space: nowrap;
-  text-decoration: none;
-}
-.r-workspace .r-primary:hover:not(:disabled),
-.r-dialog .r-primary:hover:not(:disabled) {
-  background: var(--primary-hover);
-  text-decoration: none;
-}
-/* Library column beside the detail column. The library keeps at least 235 px; the detail takes the rest. */
-.r-layout {
-  display: grid;
-  grid-template-columns: minmax(235px, 0.68fr) minmax(0, 2fr);
-  gap: 16px;
-  align-items: start;
-}
-/* Cards and dialogs share the container surface: --surface on a --rule border with --radius-container. Section
-   and detail heads sit on a hairline above their body. */
-.r-card,
-.r-dialog {
-  min-width: 0;
-  border: 1px solid var(--rule);
-  background: var(--surface);
-  border-radius: var(--radius-container);
-  overflow: hidden;
-}
-.r-sectionhead,
-.r-detailhead {
-  padding: 18px 20px;
-  border-bottom: 1px solid var(--rule);
-}
-/* A section title with its icon; icons in heads and chips stay --muted so the text leads. */
-.r-sectionhead h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 16px;
-  font-weight: 600;
-}
-.r-sectionhead svg,
-.r-queueinfo svg,
-.r-symbol {
-  color: var(--muted);
-}
-/* Pills for tags, run states and counts: 11 px monospace on --surface-raised. A state pill always shows its
-   state as text; the tint repeats it (--accent for running or completed, --danger failed, --warn queued). */
-.r-tag,
-.r-state,
-.r-count {
-  display: inline-flex;
-  align-items: center;
-  width: fit-content;
-  font: 11px/17px var(--mono);
-  border: 1px solid var(--stroke);
-  background: var(--surface-raised);
-  color: var(--muted);
-  padding: 0 8px;
-  border-radius: 999px;
-}
-.r-state {
-  text-transform: capitalize;
-}
-.r-state.completed,
-.r-state.running {
-  color: var(--accent);
-  background: var(--accent-dim);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-}
-.r-state.failed {
-  color: var(--danger);
-}
-.r-state.queued {
-  color: var(--warn);
-}
-/* SearchBox: an icon and a borderless input inside one --bg field whose border turns --accent while focused. */
-.r-searchwrap {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-}
-.r-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid var(--stroke);
-  border-radius: var(--radius-element);
-  padding: 0 12px;
-  background: var(--bg);
-  color: var(--faint);
-  min-width: 0;
-}
-.r-search:focus-within {
-  border-color: var(--accent);
-}
-.r-search input {
-  border: 0 !important;
-  outline: none;
-  background: transparent;
-  min-width: 0;
-  width: 100%;
-  padding: 8px 0;
-  color: var(--text);
-  font: inherit;
-}
-.r-workspace input,
-.r-dialog input {
-  font: inherit;
-}
-/* Library list: a scrolling column of full-width rows. The selected row (aria-pressed) gets --accent-soft and an
-   inset --accent bar on its leading edge. */
-.r-list {
-  max-height: 60vh;
-  overflow: auto;
-}
-.r-item {
-  display: flex;
-  position: relative;
-  align-items: stretch;
-  flex-direction: column;
-  width: 100%;
-  gap: 3px;
-  text-align: left;
-  padding: 12px 17px;
-  border-top: 1px solid var(--rule);
-  border-radius: 0;
-  color: var(--text);
-}
-.r-item strong {
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-.r-item :is(small, time, code) {
-  font-size: 11px;
-  color: var(--muted);
-}
-.r-item code {
-  word-break: break-all;
-}
-.r-item:hover,
-.r-source:hover {
-  background: var(--surface-raised);
-}
-.r-item[aria-pressed="true"] {
-  background: var(--accent-soft);
-  box-shadow: inset 3px 0 var(--accent);
-}
-/* A centered first-use message in the detail column, with a muted icon above a narrow text block. */
-.r-welcome {
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  text-align: center;
-  min-height: 290px;
-  padding: 34px;
-}
-.r-welcome > svg {
-  color: var(--muted);
-  margin-bottom: 15px;
-}
-.r-welcome p {
-  max-width: 390px;
-}
-/* A 40 px icon tile beside a record's name, and the name block of a detail head, which may wrap anywhere. */
-.r-symbol {
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-element);
-  width: 40px;
-  height: 40px;
-  background: var(--surface-raised);
-  flex: none;
-}
-.r-identity {
-  min-width: 0;
-}
-.r-detailhead h2 {
-  overflow-wrap: anywhere;
-}
-.r-detailhead p {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
-/* A right-aligned, wrapping row of outlined buttons and links at the standard control height (--control-md),
-   as in the trajectory pager and the Version details actions. */
 .r-actions {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
-.r-actions :is(button, a),
-.r-foot > a:not(.r-primary),
-.r-dialog .r-sectionhead > button {
+.r-actions :is(button, a) {
   border: 1px solid var(--stroke);
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   background: var(--surface-raised);
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   min-height: var(--control-md);
   padding: 0 12px;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
   text-decoration: none;
 }
-/* Facts: a band of labeled values that fits as many 98 px columns as the card allows; values in 20 px monospace. */
-.r-facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(98px, 1fr));
-  padding: 14px 20px;
-  margin: 0;
-  gap: 10px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--rule);
-}
-.r-facts dt,
-.r-lineage dt,
-.r-body > small {
-  font-size: 12px;
+.r-lineage dt {
+  font-size: var(--fs-12);
   color: var(--faint);
-}
-.r-facts dd {
-  font: 500 20px/28px var(--mono);
-  margin: 2px 0 0;
-  color: var(--text);
-}
-/* An underlined view switcher inside a card, scrolling sideways when its labels do not fit. */
-.r-switch {
-  display: flex;
-  gap: 12px;
-  padding: 0 20px;
-  border-bottom: 1px solid var(--rule);
-  overflow: auto;
-}
-.r-switch button {
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 14px;
-  font-weight: 500;
-  border-bottom: 2px solid transparent;
-  padding: 10px 0 8px;
-  border-radius: 0;
-}
-.r-switch button:hover {
-  color: var(--text);
-}
-.r-switch button[aria-pressed="true"] {
-  color: var(--text);
-  border-color: var(--text);
-}
-/* Card and dialog body padding, and the compact signal tables: they scroll sideways rather than wrap, with
-   tabular figures so columns of values line up and --rule hairlines between rows. */
-.r-body {
-  padding: 20px;
 }
 .r-tablewrap {
   max-width: 100%;
@@ -346,7 +35,7 @@
 .r-tablewrap table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 12px;
+  font-size: var(--fs-12);
   white-space: nowrap;
   text-align: left;
   font-variant-numeric: tabular-nums;
@@ -357,23 +46,15 @@
 }
 .r-tablewrap th {
   color: var(--faint);
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 400;
 }
 .r-tablewrap td small {
   display: block;
   color: var(--muted);
 }
-/* IDs, digests and JSON in 11 px monospace. A JSON block (the channel schema) scrolls inside a short --bg box. */
-.r-workspace code,
-.r-dialog code,
 .r-json {
-  font: 11px/1.5 var(--mono);
-}
-.r-digest {
-  display: block;
-  overflow-wrap: anywhere;
-  margin-top: 5px;
+  font: var(--fs-11)/1.5 var(--mono);
 }
 .r-json {
   padding: 12px;
@@ -382,84 +63,43 @@
   overflow: auto;
   max-height: 270px;
 }
-/* Card and dialog footers on a hairline, and the one-line inline messages: Notice's error in --danger with its
-   icon, and an empty note in --muted. */
-.r-foot,
-.r-dialog footer {
-  flex-wrap: wrap;
-  padding: 12px 20px;
-  border-top: 1px solid var(--rule);
-  font-size: 12px;
-  color: var(--muted);
-}
-.r-error,
-.r-empty {
+.r-error {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: var(--space-2);
   margin: 0;
   padding: 15px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .r-error {
   color: var(--danger);
 }
-/* A wrapping row of queue summary chips; the counts inside are monospace in --text. */
-.r-queueinfo {
-  margin: 0 0 16px;
-  flex-wrap: wrap;
-}
-.r-queueinfo span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  padding: 5px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.r-queueinfo strong {
-  color: var(--text);
-  font-family: var(--mono);
-}
-/* Label and value rows (Version details) and before/after rows: a fixed 94 px label column, values that wrap anywhere. */
 .r-lineage {
   display: grid;
-  gap: 6px;
+  gap: var(--space-1);
   margin: 12px 0 0;
 }
-.r-lineage > div,
-.r-diff {
+.r-lineage > div {
   display: flex;
   align-items: baseline;
-  gap: 12px;
+  gap: var(--space-3);
 }
-.r-lineage dt,
-.r-diff strong {
+.r-lineage dt {
   min-width: 94px;
 }
 .r-lineage dd {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   overflow-wrap: anywhere;
 }
-.r-diff {
-  margin: 10px 0;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-/* SignalPlot's chart and legend. A hidden series' legend button is dimmed and struck through, so its state does
-   not rest on color alone. */
 .r-loss {
   margin: 12px 0;
 }
 .r-losslegend {
-  gap: 14px;
+  gap: var(--space-3);
   flex-wrap: wrap;
-  font: 11px var(--mono);
+  font: var(--fs-11) var(--mono);
   color: var(--muted);
 }
 .r-losslegend button {
@@ -473,76 +113,14 @@
   opacity: 0.65;
   text-decoration: line-through;
 }
-/* Space between subsections of a body, and a grid of recipe cards separated by 1 px --rule gaps. */
-.r-body > h3:not(:first-child) {
-  margin-top: 22px;
-}
-.r-recipes {
-  margin-top: 16px;
-}
-.r-recipegrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
-  gap: 1px;
-  background: var(--rule);
-}
-.r-recipegrid > div {
-  padding: 16px 20px;
-  background: var(--surface);
-}
-.r-recipegrid h3 {
-  margin: 0;
-}
-.r-recipegrid p {
-  font-size: 12px;
-}
-/* The native research dialog: up to 560 px wide (DetailDialog can be resized), raised above the page with
-   --surface-raised, --shadow-pop and an --overlay backdrop. An open detail dialog is a flex column so only its
-   body scrolls and the scroll does not chain to the page. */
-.r-dialog {
-  width: min(560px, calc(100% - 20px));
-  padding: 0;
-  color: var(--text);
-  background: var(--surface-raised);
-  border-color: var(--stroke);
-  max-height: 90dvh;
-  overflow: auto;
-  box-shadow: var(--shadow-pop);
-}
-.r-detail-dialog[open] {
-  display: flex;
-  flex-direction: column;
-}
-.r-detail-dialog > .r-body {
-  flex: 1 1 auto;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-.r-dialog::backdrop {
-  background: var(--overlay);
-}
-/* Dialog forms and labeled fields: the label above a 40 px --bg input whose focus shows an --accent border and
-   an --accent-dim ring. */
-.r-dialog form > fieldset,
-.r-dialog form > .r-field,
-.r-dialog form > .r-formpair,
-.r-dialog form > .r-caption {
-  margin: 14px 20px;
-}
-.r-dialog fieldset {
-  min-width: 0;
-  padding: 0;
-  border: 0;
-}
-.r-dialog legend,
 .r-field {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 500;
 }
 .r-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: var(--space-1);
 }
 .r-field input {
   background: var(--bg);
@@ -559,119 +137,10 @@
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-dim);
 }
-/* A scrolling checklist of source runs: checkbox, name and details per row, with checkboxes in --accent. A form
-   pair puts two fields side by side. */
-.r-sourcelist {
-  margin-top: 6px;
-  max-height: 34dvh;
-  overflow: auto;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius-element);
-}
-.r-source {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(0, 0.65fr);
-  align-items: center;
-  gap: 10px;
-  padding: 7px 8px;
-  border-bottom: 1px solid var(--rule);
-  cursor: pointer;
-}
-.r-source input {
-  accent-color: var(--accent);
-}
-.r-source span {
-  display: grid;
-  gap: 3px;
-}
-.r-source strong {
-  font-size: 12px;
-  text-transform: capitalize;
-}
-.r-source :is(small, code) {
-  font-size: 11px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.r-dialog fieldset .r-search {
-  margin-top: 9px;
-}
-.r-formpair {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-/* Narrow windows: a slimmer library column, more room under the page, wrapping detail heads and two-column facts. */
-@media (max-width: 800px) {
-  .r-layout {
-    grid-template-columns: minmax(200px, 0.65fr) minmax(0, 1.35fr);
-  }
-  .r-workspace {
-    padding: 0 16px 96px;
-  }
-  .r-detailhead {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-  .r-facts {
-    grid-template-columns: 1fr 1fr;
-  }
-}
-/* Phones: one column with a short library list, 14 px padding throughout, and smaller queue chips without icons. */
-@media (max-width: 640px) {
-  .r-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .r-list {
-    max-height: 180px;
-  }
-  .r-workspace {
-    padding: 0 16px 96px;
-  }
-  .r-sectionhead,
-  .r-detailhead,
-  .r-body {
-    padding: 14px;
-  }
-  .r-switch {
-    gap: 13px;
-    padding-inline: 14px;
-  }
-  .r-foot {
-    padding: 11px 14px;
-  }
-  .r-formpair {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  .r-queueinfo {
-    gap: 4px;
-  }
-  .r-queueinfo span {
-    font-size: 11px;
-  }
-  .r-queueinfo svg {
-    display: none;
-  }
-}
-/* A wrapping row of download links, each an icon beside its label. */
-.r-rawlinks {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.r-rawlinks a {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-/* Trajectory explorer (Signals tab): the run picker gets the wider column beside the signal picker, the pager
-   line carries the range and the page form, and a row's expand button turns its chevron while open. One column
-   on phones. */
 .r-previewcontrols {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
-  gap: 12px;
+  gap: var(--space-3);
   margin: 10px 0;
 }
 .r-previewcontrols .dozo-select {
@@ -682,16 +151,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   flex-wrap: wrap;
   margin: 10px 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .r-pager form {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
 }
 .r-pager form input {
   width: 58px;
@@ -704,42 +173,19 @@
 .r-rowaction {
   color: var(--accent);
   display: inline-flex;
-  gap: 4px;
+  gap: var(--space-1);
   align-items: center;
 }
 .r-rowaction[aria-expanded="true"] svg {
   transform: rotate(180deg);
 }
-@media (max-width: 640px) {
+@media (width < 720px) {
   .r-previewcontrols {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-/* LibraryPanel's summary replaces the native marker with a count and a chevron that turns while collapsed.
-   Disclosures (Transition values, Channel schema) open below a hairline. */
-.r-library summary,.r-disclosure summary { cursor: pointer; }
-.r-library summary { display: flex; list-style: none; color: var(--text); font-size: 14px; font-weight: 600; }
-.r-library summary::-webkit-details-marker { display: none; }
-.r-library summary > span { display: inline-flex; align-items: center; gap: 8px; }
-.r-library details:not([open]) summary { border-bottom: none; }
-.r-library details:not([open]) .r-lib-count svg { transform: rotate(-90deg); }
+.r-disclosure summary { cursor: pointer; }
 .r-disclosure { margin-top: 16px; padding: 12px 0; border-top: 1px solid var(--rule); }
-.r-disclosure summary { color: var(--text); font-size: 13px; font-weight: 570; }
+.r-disclosure summary { color: var(--text); font-size: var(--fs-13); font-weight: 570; }
 .r-disclosure summary span { color: var(--muted); font-weight: 400; margin-inline-start: 8px; }
-/* Detail dialog content: parameter blocks, actions aligned to the start, recipes stacked in one column without
-   outer padding, 16 px headings and --accent links. */
-.r-parameters { margin: 12px 20px 2px; }
-.r-parameters .r-formpair { margin-top: 12px; }
 .r-dialog-actions { margin-top: 18px; justify-content: flex-start; }
-.r-recipegrid { grid-template-columns: 1fr; }
-.r-detail-dialog .r-recipegrid > div { padding: 14px 0; }
-.r-detail-dialog .r-recipegrid > div:first-child { padding-top: 0; }
-.r-detail-dialog .r-recipegrid > div:last-child { padding-bottom: 0; }
-.r-detail-dialog h3 { margin: 0; font-size: 16px; }
-.r-detail-dialog a { color: var(--accent); }
-/* A primary action inside an action row keeps its fill instead of the row's outlined button style. */
-.r-actions .r-primary { color: var(--on-primary); background: var(--primary); border: 0; font-size: 14px; font-weight: 600; min-height: var(--control-lg); border-radius: var(--radius-element); }
-/* On a phone an open library list stays short enough to leave the detail in view. */
-@media (max-width: 640px) {
- .r-library details[open] .r-list { max-height: min(38dvh, 320px); }
-}

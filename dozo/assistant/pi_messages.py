@@ -18,9 +18,11 @@ def project(message, priced, redact):
             ``output``, and ``usage["cost"]["total"]`` as a number of USD).
             A text block is ``{"type": "text", "text": str}``.
             A thinking block is ``{"type": "thinking", "thinking": str}``.
-        priced (bool): When false, the assistant row records ``usage["usd"]``
-            as ``None`` and the returned cost is still the provider number.
-            The caller uses the returned cost only when ``priced`` is true.
+        priced (bool): Whether the model has a known price. A reply also counts
+            as priced when ``usage["cost"]["totalFromProvider"]`` is true: the
+            total is then the amount the provider billed, as OpenRouter
+            reports it for every model. A reply that is not priced records
+            ``usage["usd"]`` as ``None`` and returns a cost of ``0``.
         redact (Callable[[str], str]): Applied to ``errorMessage`` before the
             message is stored. Use it to strip an API key.
 
@@ -36,8 +38,8 @@ def project(message, priced, redact):
                  "usage": {"input": int, "output": int, "usd": float|None}}
 
               ``usage["input"]`` is ``input + cacheRead + cacheWrite``.
-            * Cost in USD as a float. ``0`` when the message has no cost or
-              the role is not assistant.
+            * Cost in USD as a float. ``0`` when the message has no cost, the
+              reply is not priced or the role is not assistant.
 
     Example:
         An assistant message with ``usage.input == 10``, ``cacheRead == 2``,
@@ -53,7 +55,9 @@ def project(message, priced, redact):
 
     content = message.get("content", [])
     usage = message.get("usage") or {}
-    cost = (usage.get("cost") or {}).get("total") or 0
+    reported = usage.get("cost") or {}
+    priced = priced or reported.get("totalFromProvider") is True
+    cost = (reported.get("total") or 0) if priced else 0
     reply = {
         "type": "assistant",
         "text": "".join(b.get("text", "") for b in content if b.get("type") == "text"),

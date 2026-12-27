@@ -23,15 +23,32 @@ The workbench exports a pinned handover. The local station consumes it, obtains 
 | `max_joint_velocity_rad_s` | 0.12 rad/s | Velocity used to retime physical arm trajectory segments. The gripper action controller separately enforces its qualified speed and effort. |
 | `gripper_open_rad`, `gripper_closed_rad`, `gripper_max_effort` | 0.75 rad, 0 rad, 0.3 | Site-calibrated jaw endpoints and controller effort cap. Each approved step is also limited by the handover's joint-step envelope. |
 
-The process preserves the policy's world-frame action convention. It rotates the translation and rotation deltas into the actual arm base, checks the planned path and then waits for new measured encoder feedback. A model action arriving after `max_observation_age_s` expires without movement. A missing acknowledgement ends that trial. An interrupted trial retains its trace so an operator can inspect its last confirmed step. [Station runner](../dozo/hardware/deployment/physical_trial.py)
+The process preserves the policy's world-frame action convention. It rotates the translation and rotation deltas into the actual arm base, checks the planned path and then waits for new measured encoder feedback. A model action arriving after `max_observation_age_s` expires without movement. A missing acknowledgement ends that trial. An interrupted trial retains its trace so an operator can inspect its last confirmed step. Ctrl-C, a service stop or a lost terminal ends the trial, and the process asks the controller to cancel the goal. Further stop signals wait until the station is closed. The controller has at most twice `control_timeout_s` of that time to answer. If it does not confirm, the process says so and the arm may still move. Use the independent physical stop then. It works at any time. [Station runner](../dozo/hardware/deployment/physical_trial.py)
 
-Run `python3 -m dozo.hardware.deployment.physical_trial --help` to see local input options. The supplied unit suite uses simulated ROS messages and mocked service/action clients. Hardware-specific latency, controller cancellation under network loss, kinematic alignment and real task success require separate commissioning and physical trials.
+From the installed station directory (`/opt/dozo/current/workcell-policy` by default), run `python3 -m dozo.hardware.deployment.physical_trial --help` to see local input options. The supplied unit suite uses simulated ROS messages and mocked service/action clients. Hardware-specific latency, controller cancellation under network loss, kinematic alignment and real task success require separate commissioning and physical trials.
 
 The default SSH model deadline is 120 s for a complete request and reply, including partial pipe writes and reads. Each idle input on the worker also expires after 120 s. A separate 126 s process deadline (model plus control budget) bounds blocked native inference or checkpoint loading and releases its GPU lease. Each ROS dispatch has a 6 s budget for planning, action acknowledgement, completion and measured feedback; a capture older than 3 s cannot start dispatch. On exit the station allows up to 6 s for a pending goal acknowledgement and another 6 s for the cancel response. A lost controller connection still requires the site's independent physical stop.
 
 The native grasp policy measures the grasp site 0.113 m along link5 Z with the link orientation. MoveIt plans for its attached driver tool. The stock Waveshare hand_tcp sits 0.115428 m along link5 Z and uses XYZ roll/pitch/yaw [1.5708, −1.5708, 0] radians. Commission policy_parent_frame and the fixed driver_tcp_xyz_m and driver_tcp_rpy_rad with the robot description. DOZO verifies that static TF, applies each rotation around the policy grasp site, then converts the target pose back to the driver TCP. [Vendor fixed joint](../third_party/roarm_ws/src/roarm_main/roarm_description/urdf/roarm_m3/roarm_m3.xacro)
 
 The accepted D455 calibration maps optical points into firmware coordinates. Survey the firmware origin against the robot asset root using independent paired landmarks and include the fitted rigid registration and its held-out checks in the measured capture. In the pinned URDF, base_link is fixed 0.0701 m above that asset root. The handover composes these frames to obtain the driver-base camera transform and the driver-base orientation for actions. A measured capture lacking a surveyed registration can be retained and viewed. It cannot qualify a present-day physical handover.
+
+### Size the step budget
+
+`max_steps` in the [physical transfer budget](../configs/project/physical-transfer.json) limits one trial and its station-budget simulation (integer, 1 to 256, default 32). The whole grasp has to fit: reach the target, close the jaw, lift the target and hold it. Estimate the steps of each phase from the limits:
+
+| Phase | Steps | Default cube at X 257 mm, Y 13 mm |
+|---|---|---|
+| Reach | Distance from the home tool position to the grasp pose, divided by `max_translation_m` | 234 mm / 5 mm = 47 |
+| Close | Jaw travel to the contact, divided by `max_joint_step_rad` | about 0.63 rad / 0.08 rad = 8 |
+| Lift | `min_lift_mm` of the grasp profile, divided by `max_translation_m` | 50 mm / 5 mm = 10 |
+| Hold | `hold_seconds` of the grasp profile, divided by the control interval (0.5 s) | 1 s / 0.5 s = 2 |
+
+The sum is 67 steps. Add a reserve for corrections, for example 20%, which gives a `max_steps` of about 80. A target on a raised support near the home tool position needs fewer steps.
+
+DOZO also computes a lower bound before it starts a station-budget grasp or saves a station-budget matrix. The bound assumes a straight path, the longest commanded step and a jaw that closes during the approach. It leaves out that the tool can move farther than commanded in the few poses where the step limit of single joints takes effect. The default cube has a bound of 34 steps. A smaller budget is refused, and the message names the bound, the budget and the setting to change. A budget above the bound can still be too short, so use the table to choose the value.
+
+A handover pins these limits. After a change, use the same profile on the research host and on the station, evaluate the checkpoint again and prepare a new handover.
 
 ### Match the native starting pose
 

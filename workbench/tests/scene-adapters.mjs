@@ -24,6 +24,7 @@ export async function workspaceAdapterForm(page, origin) {
   await button("Place RoArm-M3").click();
   await button("Save scene").click();
   await page.waitForURL(u => u.searchParams.has("scene"));
+  await button("Run settings").click();
   await button("MuJoCo").click();
   assert.equal(registryReads,0);
   await button("Adapters").click();

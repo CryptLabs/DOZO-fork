@@ -3,9 +3,11 @@
 from functools import lru_cache
 import http.client
 import json
+import logging
 from pathlib import Path
 import os
 import ssl
+import time
 from urllib.parse import urlsplit
 
 from site_config import site
@@ -81,6 +83,22 @@ def ingress(root):
     return profile, origins
 
 
+def _warn_before_end(cert, policy):
+    """Only a deployment renews the release certificate, so the log is where a host that is never deployed learns of it."""
+    from cryptography import x509
+
+    try:
+        end = x509.load_pem_x509_certificates(Path(cert).read_bytes())[0].not_valid_after_utc
+    except ValueError:
+        return  # OpenSSL has loaded the file. A form that only this reader refuses must not stop the gateway.
+    left = end.timestamp() - time.time()
+    if left < policy["renew_before_days"] * 86400:
+        repair = ("Deploy the platform again to renew it." if policy["mode"] == "release_ca"
+                  else "Replace the certificate files and restart the gateway.")
+        logging.getLogger(__name__).warning("The gateway certificate %s %s. %s", "ends on" if left > 0 else "ended on",
+                                            end.date(), repair)
+
+
 def setup_listener(server, research_root=None):
     cert, key = os.environ.get("DOZO_TLS_CERT_FILE"), os.environ.get("DOZO_TLS_KEY_FILE")
     if research_root is not None:
@@ -107,6 +125,7 @@ def setup_listener(server, research_root=None):
             if not hasattr(server, "research_tls_context"):
                 raise TypeError("The research TLS gateway requires a WorkbenchHTTPServer.")
             server.research_tls_context = ctx
+            _warn_before_end(cert, policy)
         else:
             server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     return "https" if cert else "http"

@@ -25,7 +25,7 @@ The rules, matching ``access_capabilities.effective_access``:
   store writes and hides the record until it exists.
 - Site settings, node reclamation and installed scene assets are administrator-only.
 
-Route modules import ``visible_rows``, ``dependencies``, ``ownership_write``, ``native_publication``,
+Route modules import ``dependencies``, ``native_publication``,
 ``check_launch`` and the ``ScopeDenied`` and ``Conflict`` errors from here.
 """
 
@@ -33,13 +33,15 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import date
 from functools import lru_cache
 import json
-import logging
 import re
 import sqlite3
 from threading import BoundedSemaphore
 from urllib.parse import parse_qs, quote, urlsplit
 
 import audit_log
+from api_routes import (CREATE, DETAILS, LISTS, OWNED_LISTS, PREFERENCES, READ, SHARED_READS, SNAPSHOT)
+from session import visible_rows
+import write_routes
 from resource_catalog import (
     Conflict,
     ResourceCatalog,
@@ -49,67 +51,10 @@ from resource_catalog import (
     native_inventory,
     sql_inventory_page,
 )
+from workbench_http import SYSTEM_FAILURES, fault_reply
 
 # Kinds of record the catalog grants and /api/access/resources lists.
 KINDS = {"run", "scene", "scene-run", "dataset", "training", "vla", "file"}
-# List route -> (kind, response key of the rows) that ``response`` filters to the workspace.
-LISTS = {
-    "/api/runs/library": ("run", "records"),
-    "/api/data/sources": ("run", "sources"),
-    "/api/scenes": ("scene", "scenes"),
-    "/api/scenes/files": ("scene", "files"),
-    "/api/scenes/runs": ("scene-run", "runs"),
-    "/api/data/versions": ("dataset", "versions"),
-    "/api/training/jobs": ("training", "jobs"),
-    "/api/training/vla": ("vla", "runs"),
-}
-# Job lists name who started each visible row. The grant records the owner; the native stores do not.
-OWNED_LISTS = {"/api/runs/library", "/api/scenes/runs", "/api/training/jobs", "/api/training/vla"}
-# Routes of one record and its sub-resources, as (pattern, kind). Group 1 is the ID whose grant ``authorize``
-# checks. A scene revision ID resolves to its scene file through ``Scope.canonical``.
-DETAILS = (
-    (r"/api/runs/([^/]+)/(?:[^/]+)", "run"),
-    (r"/api/scenes/(?:files/)?(scene-[0-9a-f]{64})(?:/.*)?", "scene"),
-    (r"/api/scenes/runs/(scene-run-[0-9a-f]{32})(?:/.*)?", "scene-run"),
-    (r"/api/data/versions/(ds-[0-9a-f]{32})(?:/.*)?", "dataset"),
-    (r"/api/training/jobs/(train-[0-9a-f]{32})(?:/.*)?", "training"),
-    (r"/api/training/vla/runs/(vla-[0-9a-f]{32})(?:/.*)?", "vla"),
-    (r"/api/training/checkpoints/(train-[0-9a-f]{32})", "training"),
-    (r"/api/training/checkpoints/(vla-[0-9a-f]{32})", "vla"),
-)
-# Reads that are not records of one workspace: site settings and catalogs, the leaderboard, the launch status,
-# the foundation preflight and installed scene assets. Any workspace member may read them.
-SHARED_READS = {
-    "/api/arena",  # Published results are lab-wide; lab rows are filtered to the workspace below.
-    "/api/training/foundation/preflight",
-    "/mujoco.html",  # The static bookmark redirects to the authenticated Simulation page.
-    "/api/research/config",
-    "/api/research/settings",
-    "/api/sim/catalog",
-    "/api/launch",
-    "/api/scenes/catalog",
-    "/api/scenes/discover",
-    "/api/scenes/package",
-    "/api/scenes/asset-thumbnail",
-    "/api/scenes/asset-preview",
-    "/api/scenes/asset-mesh",
-    "/api/scenes/asset-material",
-}
-# Editor writes that create a record in the selected workspace. ``dependencies`` checks their inputs and
-# ``native_publication`` reserves the new record's grant.
-CREATE = {
-    "/api/arena/pull",
-    "/api/arena/stop",
-    "/api/arena/review",
-    "/api/scenes",
-    "/api/scenes/runs",
-    "/api/data/versions",
-    "/api/training/jobs",
-    "/api/training/vla/runs",
-    # Bindings are stored per workspace and resolve only that workspace's Hugging Face imports.
-    "/api/training/foundation/datasets",
-    "/api/launch",
-}
 
 
 class Scope:
@@ -239,17 +184,13 @@ def authorize(handler, path, principal, workspace_id):
     if path.startswith("/api/arena/"):
         # Leaderboard: members read results and snapshots and save their own preferences; exchange writes and
         # imports need an editor. Any other leaderboard path falls through to the rules below.
-        from arena_api import IMPORT_ACTIONS, PREFERENCES, SNAPSHOT
-        from arena_exchange import READ, WRITE
         if not write and READ.fullmatch(path):
-            return True
-        if handler.command == "POST" and path in WRITE and ctx.editor:
             return True
         if path == PREFERENCES and handler.command == "POST":
             return True
         if not write and SNAPSHOT.fullmatch(path):
             return True
-        if path in IMPORT_ACTIONS and handler.command == "POST" and ctx.editor:
+        if path.startswith("/api/arena/imports/") and ctx.editor and write_routes.match(handler.command, path):
             return True
     if write and not ctx.editor:
         handler.json_reply(403, {"error": "Workspace editor access is required."})
@@ -259,7 +200,7 @@ def authorize(handler, path, principal, workspace_id):
         return True
     if not write and (
         path in LISTS
-        or path in SHARED_READS
+        or path == "/mujoco.html" or path in SHARED_READS
         or path in {"/api/runs", "/api/runs/insights", "/api/training/checkpoints"}
         or re.fullmatch(r"/api/research/config/[a-f0-9]{64}", path)
         or re.fullmatch(r"/api/scenes/assets/[a-z0-9_-]+/(preview\.obj|thumbnail)", path)
@@ -365,45 +306,29 @@ def check_launch(handler, preset):
     return True
 
 
-def visible_rows(handler, kind, rows):
-    """Keep the rows of ``kind`` that the selected workspace may see, in their order.
+def administrator_write(handler):
+    """The form of ``ownership_write`` for a change that only a platform administrator may make.
 
-    ``rows`` holds record IDs or dicts with an ``id``. Without a resource scope (the unauthenticated fixture)
-    the rows are returned unchanged.
+    It also works on the routes of the whole site, which have a verified ``actor`` and no resource scope.
     """
     ctx = getattr(handler, "resource_scope", None)
-    if not ctx:
-        return rows
-    entries = ctx.grants(kind)
-    return [r for r in rows if ctx.allowed(kind, r if isinstance(r, str) else r["id"], entries)]
-
-
-def ownership_write(handler):
-    """Serialize a workspace store's first publication with retirement, after reading the request.
-
-    Returns a context manager that holds the account authority's writer lock and rechecks that the user is
-    still an active editor of the selected workspace (``AccountDirectory.ownership_write``). It raises
-    ``PermissionError`` without an ``errno`` when access was revoked while the request was being read. Workspace
-    deletion takes the same lock before it checks for remaining records, so nothing is written into a workspace
-    being retired. Callers enter it after validating and hashing their input, so the lock covers only the
-    write. Without a resource scope the unauthenticated fixture gets a no-op and anything else raises
-    ``PermissionError``.
-    """
-    ctx = getattr(handler, "resource_scope", None)
-    if ctx is None and getattr(handler.server, "allow_unauthenticated_fixture", False):
+    if ctx is not None:
+        return handler.server.accounts.ownership_write(ctx.workspace, ctx.user, ctx.user, assignment=True)
+    actor = getattr(handler, "actor", None)
+    if actor is None and getattr(handler.server, "allow_unauthenticated_fixture", False):
         return nullcontext()
-    if ctx is None:
-        raise PermissionError("Select an authorized workspace.")
-    return handler.server.accounts.ownership_write(ctx.workspace, ctx.user, ctx.user)
+    if actor is None:
+        raise PermissionError("Platform administrator access required.")
+    return handler.server.accounts.administrator_write(actor["user"])
 
 
 @contextmanager
-def native_publication(handler, kind):
+def native_publication(handler, kind, *, inputs=()):
     """Yield ``reserve(identity)`` for a native store that creates a record of ``kind``.
 
     The store calls ``reserve`` with the new ID before it writes. Each call takes the catalog's lock for that
     record and saves a grant for the selected workspace and user in the preparing state, rechecking editor
-    access (``ScopeDenied`` when it is gone or the ID is granted elsewhere). Until the block exits the grant
+    access and the canonical input grants returned by ``dependencies``. Until the block exits the grant
     counts as archived, so lists and record routes hide the half-written record. On exit, also after an error,
     each grant is published if the native record exists and marked failed otherwise. Without a resource scope
     ``reserve`` does nothing.
@@ -412,7 +337,7 @@ def native_publication(handler, kind):
     with ExitStack() as stack:
         def reserve(identity):
             if ctx:
-                stack.enter_context(ctx.catalog.publishing(kind, identity, ctx.workspace, ctx.user))
+                stack.enter_context(ctx.catalog.publishing(kind, identity, ctx.workspace, ctx.user, inputs))
         yield reserve
 
 
@@ -471,6 +396,43 @@ def response(handler, status, data):
     return data
 
 
+def require_inputs(scope, family, *, grants=None, inputs=None):
+    """Raise ScopeDenied unless every scene, scene run and checkpoint the family's events name is granted
+    to the caller's workspace. Built-in method selectors (``method:<id>``) have no artifact to check."""
+    from dozo.scenes.method_target import METHODS
+    # A new authorization check must see grants revoked or published since the last check.
+    # Only a single list traversal shares the same snapshot across multiple families.
+    if grants is None:
+        grants = {}
+
+    def require(kind, identity):
+        if kind not in grants:
+            grants[kind] = scope.catalog.entries(workspace=None if scope.legacy else scope.workspace, kind=kind)
+        if not scope.allowed(kind, identity, grants[kind]):
+            raise ScopeDenied("Resource unavailable in the selected workspace.")
+        if inputs is not None:
+            inputs.add((kind, scope.canonical(kind, identity)))
+
+    require("scene", family["scene_id"])
+    if family.get("measured_parent"):
+        require("scene", family["measured_parent"]["scene_id"])
+    for event in family["events"]:
+        if event["event"] == "position_check":
+            require("scene", event["receipt"]["observation_scene_id"])
+        if event["event"] == "matrix":
+            for cell in event["receipt"]["cells"]:
+                require("scene", cell["scene_id"])
+                require("vla", cell["checkpoint_id"])
+        for field, kind in (("scene_id", "scene"), ("revised_scene_id", "scene"), ("run_id", "scene-run"), ("checkpoint_id", "vla")):
+            value = event["receipt"].get(field)
+            if (kind == "vla" and event["event"] in ("development_started", "evaluation_reserved", "evaluation")
+                    and value in {"method:" + name for name in METHODS}):
+                # Built-in selectors have no VLA artifact. Their scene and run still require access.
+                continue
+            if value is not None:
+                require(kind, value)
+
+
 def dependencies(handler, path, body):
     """Validate every native input before reading it, queueing work, or pinning its bytes.
 
@@ -480,24 +442,29 @@ def dependencies(handler, path, body):
     scene recording, the dataset version and parent of a training run, and the scene recording and parent of a
     VLA run. Raises ``ScopeDenied`` (answered 404) for an input outside the workspace or a checkpoint purge by
     a non-administrator, and ``ValueError`` (400) for a malformed selection. Without a resource scope
-    nothing is checked. Called by ``research_api`` and ``scene_api`` after the body is read.
+    nothing is checked. Return the canonical input grant keys for revalidation at publication.
     """
+    inputs = set()
     ctx = getattr(handler, "resource_scope", None)
     if not ctx:
-        return
+        return inputs
+
+    def require(kind, identity):
+        ctx.require(kind, identity)
+        inputs.add((kind, ctx.canonical(kind, identity)))
+
     if path == "/api/data/versions":
         runs = body.get("run_ids")
         if not isinstance(runs, list):
             raise ValueError("Select the source runs.")
         for identity in runs:
-            ctx.require("run", identity)
+            require("run", identity)
         for field in ("labels_from", "split_from"):
             if body.get(field) is not None:
-                ctx.require("dataset", body[field])
+                require("dataset", body[field])
     if path == "/api/training/vla/runs" and "physical_sources" in body:
         from dozo.scenes.worlds import WorldStore
         from dozo.scenes.world_trials import development_export
-        from world_transfer_api import require_inputs
         store = WorldStore(ctx.catalog.root, ctx.workspace)
         rows = body["physical_sources"]
         if not isinstance(rows, list) or not 2 <= len(rows) <= store.profile["limits"]["max_worlds"]:
@@ -509,7 +476,7 @@ def dependencies(handler, path, body):
             # another workspace is missing from this workspace's store and answers like any denied input.
             try:
                 family = store.get(row.get("family_id"))
-                require_inputs(ctx, family)
+                require_inputs(ctx, family, inputs=inputs)
                 development_export(family, row.get("trial_id"))
             except FileNotFoundError as exc:
                 raise ScopeDenied("No accessible released physical episode.") from exc
@@ -526,15 +493,15 @@ def dependencies(handler, path, body):
                 raise ValueError("Invalid world training recording.")
             # The recording, the family's reference scene and the scene of the selected world. Each family is
             # read once per request.
-            ctx.require("scene-run", row.get("run_id"))
+            require("scene-run", row.get("run_id"))
             key = row.get("family_id")
             if not isinstance(key, str):
                 raise ValueError("Select a registered world family.")
             if key not in seen_families:
                 seen_families[key] = families.get(key)
             family = seen_families[key]
-            ctx.require("scene", family["scene_id"])
-            ctx.require("scene", selected_scene(family, row.get("world_id")))
+            require("scene", family["scene_id"])
+            require("scene", selected_scene(family, row.get("world_id")))
     # Body fields that name one native input, per create route.
     keys = {
         "/api/scenes": (("base_scene", "scene"), ("copy_from", "scene")),
@@ -544,13 +511,14 @@ def dependencies(handler, path, body):
     }
     for key, kind in keys.get(path, ()):
         if body.get(key) is not None:
-            ctx.require(kind, body[key])
+            require(kind, body[key])
     if path == "/api/training/jobs" and "request_id" in body:
         key = body["request_id"]
         if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,96}", key):
             raise ValueError("Invalid request identifier.")
     if path.startswith("/api/training/checkpoints/") and body.get("action") == "purge" and not ctx.admin:
         raise ScopeDenied("Permanent checkpoint removal requires administrator access.")
+    return inputs
 
 
 def assignment_inputs(ctx, kind, identity, target):
@@ -579,7 +547,7 @@ def assignment_inputs(ctx, kind, identity, target):
         if row.get("annotations"):
             parents.append(("dataset", row["annotations"]["from_version"]))
     if kind == "training":
-        from dozo.training import TrainingQueue
+        from dozo.training.queue import TrainingQueue
 
         job = TrainingQueue(root).get(identity)
         parents.append(("dataset", job["version_id"]))
@@ -717,7 +685,7 @@ def upload_slots():
     return BoundedSemaphore(limits()["max_parallel_uploads"])
 
 
-def serve_management(handler, path, principal, workspace_id):
+def serve_management(handler, path, principal):
     """Use only after session verification and origin/CSRF validation for writes.
 
     Serves resource management under ``/api/access/`` for ``access_gateway.allow``. Viewers and editors of the
@@ -739,6 +707,7 @@ def serve_management(handler, path, principal, workspace_id):
     Errors: 400 invalid input, 403 access, 404 unknown route or record, 409 conflicting state or a full quota,
     503 storage. The catalog rechecks the role under the account writer lock for every change.
     """
+    workspace_id = principal.get("workspace")
     ctx = Scope(handler, principal, workspace_id)
     if not (ctx.admin or ctx.role in ("viewer", "editor")):
         return handler.json_reply(403, {"error": "Select an authorized workspace."})
@@ -837,10 +806,10 @@ def serve_management(handler, path, principal, workspace_id):
             return handler.json_reply(201, {"file": row})
         if path != "/api/access/resources" or args:
             return handler.json_reply(404, {"error": "Unknown resource endpoint."})
-        from research_api import read_body
+        from json_request import request_body
         from dozo.core.research_config import research_config
 
-        body = read_body(handler, research_config().api.max_body_bytes)
+        body = request_body(handler, research_config().api.max_body_bytes)
         kind, identity, action = body.get("kind"), body.get("id"), body.get("action")
         extra = {
             "assign": {"workspace", "owner"},
@@ -886,14 +855,11 @@ def serve_management(handler, path, principal, workspace_id):
             actor=ctx.user,
         )
         return handler.json_reply(200, {"ok": True})
-    except PermissionError as exc:
-        return handler.json_reply(403, {"error": str(exc)})
     except Conflict as exc:
         return handler.json_reply(409, {"error": str(exc)})
     except KeyError:
         return handler.json_reply(404, {"error": "Resource unavailable."})
     except (ValueError, TypeError) as exc:
         return handler.json_reply(400, {"error": str(exc)})
-    except (OSError, sqlite3.Error):
-        logging.exception("Workspace storage unavailable")
-        return handler.json_reply(503, {"error": "Workspace storage is unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "Workspace storage is unavailable.")

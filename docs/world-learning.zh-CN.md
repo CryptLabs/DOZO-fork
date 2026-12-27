@@ -11,14 +11,14 @@
 
 ## 运行与复用
 
-在新的私有目录保存原生 MuJoCo 抓取场景的 `reference-plan.json`，复制 `configs/robot_learning/policies/agentic_robotics/world_learning/world-learning.json` 到该目录。研究主机需要原生 MuJoCo 环境、FFmpeg、Torch CUDA 和已经登录的 Agent 客户端。依次执行 `commit`、`develop`、`heldout`。第一个阶段封存划分、配置与参考场景。开发阶段保存模型和技能，评测阶段只允许启动一次。中断的评测保留预留记录。再次运行请使用新的研究 ID。仿真和拟合使用研究 GPU 租约，训练产物只含数值参数，可直接用 NumPy 读取，无需 pickle。`results.json` 列出各试次成绩、检查点标识、引擎版本以及原生回放和轨迹的校验和。每个试次包含真实原生回放、关节动作、接触轨迹及抬升指标。
+在新的私有目录保存原生 MuJoCo 抓取场景的 `reference-plan.json`，复制 `configs/robot_learning/policies/agentic_robotics/world_learning/world-learning.json` 到该目录。研究主机需要原生 MuJoCo 环境、FFmpeg、Torch CUDA 和已经登录的 Agent 客户端。依次执行 `commit`、`develop`、`heldout`。第一个阶段封存划分、配置、相机与参考场景。相机取自参考布局，在每次试验中都保持相对机械臂底座的位姿，重建布局也是如此。技能复用到自带采集相机的场景时，使用该场景的相机。开发阶段保存模型和技能，评测阶段只允许启动一次。中断的评测保留预留记录。再次运行请使用新的研究 ID。仿真和拟合使用研究 GPU 租约，训练产物只含数值参数，可直接用 NumPy 读取，无需 pickle。`results.json` 列出各试次成绩、检查点标识、引擎版本以及原生回放和轨迹的校验和。每个试次包含真实原生回放、关节动作、接触轨迹及抬升指标。
 
 `integrated` 阶段接受由 `dozo.robot_learning.policies.agentic_robotics.world_learning.world_learning_integration.sealed_cousins` 根据已登记迁移种子生成的 `--external-plans FILE`。它绑定已验收的相机重建、物理拟合和实际生成的原生表亲场景，用同一组检查点评测新世界族，并对整个延长保持阶段计分。复用时载入已冻结、通过开发集门槛的权重，为操作者选定的一个仿真场景提供原生计划和新的输出目录，产生独立记录。请查看封存评测成功率，再判断技能适合哪些新布局。
 
 | 配置 | 含义与默认值 |
 |---|---|
-| `schema`、`task`、`engine` | 契约版本、黄色积木任务、MuJoCo 引擎。 |
-| `seed` | 随机种子 261132。由它派生各组布局和初始姿态。 |
+| `schema`、`task`、`engine` | 契约版本、黄色积木任务、MuJoCo 引擎。使用 `dozo.world-learning.protocol.v2` 时，手臂初始姿态有独立的随机流，相机位姿在登记研究时固定。使用 `dozo.world-learning.protocol.v1` 时，第一次重置的手臂初始姿态随方块位置变化，相机会对每个布局重新取景。已保存的研究保留原版本。选择了 **Matched control study** 的研究使用对照研究的版本。 |
+| `seed` | 随机种子 261132。由它派生各组布局和初始姿态。从页面启动的研究会自行生成种子。选择了 **Matched control study** 时，沿用对照研究的种子和设置。 |
 | `base_examples`、`development_layouts`、`corrective_examples` | 初始示范 3 条、诊断布局 8 个、纠正示范预算 7 条。 |
 | `heldout_layouts`、`integrated_layouts`、`repetitions` | 首次封存布局 8 个、迁移布局 6 个、每布局配对测试 2 次。 |
 | `base_radius_m`、`radius_m` | X/Y 布局偏移上限。默认基线固定位置；开发与常规评测分别在 X ±12 mm、Y ±23 mm 范围取样。 |

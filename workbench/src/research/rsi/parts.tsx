@@ -5,7 +5,7 @@ import type { CustomSeriesOption } from "echarts/charts";
 import type { TooltipComponentOption } from "echarts/components";
 import { ChartInspector } from "../../ui/ChartInspector";
 import { ResearchPlot, type PlotTheme } from "../../ui";
-import type { ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { formatNumber } from "../studies/api";
 import { outcomeLabel, type RsiGeneration, type RsiLine, type RsiLineDetail, type RsiOutcome, type RsiRevisionKind } from "./api";
 import { plural } from "../../ui/plural";
@@ -46,30 +46,6 @@ export function rowSlots(row: RsiLine): Slot[] {
   if (row.pending && row.pending.generation < planned) slots[row.pending.generation] = "waiting";
   else if (row.state === "failed" && done < planned) slots[done] = "failed";
   else if (row.active_run && done < planned) slots[done] = "running";
-  return slots;
-}
-
-/**
- * The track of a line from its generation records, which carry the verdicts a list row lacks: a declined
- * promotion shows as a rejection and a completed generation without a verdict that waits for an editor as
- * `waiting`. A generation whose run has not been read into the line shows as running, or failed when the line
- * failed. Returns one slot per planned generation.
- */
-export function lineSlots(detail: RsiLineDetail): Slot[] {
-  const planned = detail.line.settings.generations;
-  const slots: Slot[] = Array.from({ length: planned }, () => "open");
-  for (const row of detail.generations) {
-    // A record past the plan cannot be drawn on a track of `planned` slots.
-    if (row.generation >= planned) continue;
-    if (!row.completed) slots[row.generation] = detail.line.state === "failed" ? "failed" : "running";
-    else if (row.verdict == null && detail.pending?.generation === row.generation) slots[row.generation] = "waiting";
-    else if (row.verdict === "decline") slots[row.generation] = "reject";
-    else slots[row.generation] = row.decision ? fromOutcome[row.decision.outcome] : "none";
-  }
-  // The next generation may have an active run before its folder is listed; mark it without overwriting a record.
-  const next = detail.line.generation;
-  if (detail.active_run && next < planned && slots[next] === "open") slots[next] = "running";
-  if (detail.line.state === "failed" && next < planned && slots[next] === "open") slots[next] = "failed";
   return slots;
 }
 
@@ -187,73 +163,79 @@ function generationAxes({ color, scale }: PlotTheme, labels: string[], readings:
  * zero and rounded up to a tenth, so positive and negative gains compare at a glance.
  */
 export function GainChart({ detail }: { detail: RsiLineDetail }) {
-  const gains = new Map(detail.gains.map((row) => [row.generation, row.measured_gain]));
-  const rows = [...detail.generations].sort((a, b) => a.generation - b.generation).flatMap(({ generation, decision, verdict, completed }) => {
-    // A generation still running, or one whose decision record has not been copied, has nothing to plot.
-    if (!completed || !decision) return [];
-    const slot = detail.pending?.generation === generation ? "waiting" : verdict === "decline" ? "reject" : fromOutcome[decision.outcome];
-    const status = slot === "waiting" ? "Awaiting approval" : verdict === "decline" ? "Declined" : outcomeLabel[decision.outcome];
-    return [{ label: "g" + generation, slot, status, gain: gains.get(generation), forecast: decision.proposal?.predicted_gain,
-      interval: decision.proposal?.interval }];
-  });
+  const { rows, readings, bound } = useMemo(() => {
+    const gains = new Map(detail.gains.map((row) => [row.generation, row.measured_gain]));
+    const rows = [...detail.generations].sort((a, b) => a.generation - b.generation).flatMap(({ generation, decision, verdict, completed }) => {
+      // A generation still running, or one whose decision record has not been copied, has nothing to plot.
+      if (!completed || !decision) return [];
+      const slot = detail.pending?.generation === generation ? "waiting" : verdict === "decline" ? "reject" : fromOutcome[decision.outcome];
+      const status = slot === "waiting" ? "Awaiting approval" : verdict === "decline" ? "Declined" : outcomeLabel[decision.outcome];
+      return [{ label: "g" + generation, slot, status, gain: gains.get(generation), forecast: decision.proposal?.predicted_gain,
+        interval: decision.proposal?.interval }];
+    });
+    const readings = rows.map(({ label, status, gain, forecast, interval }) =>
+      `${label} · ${status}\nMeasured  ${signed(gain)}\nForecast  ${signed(forecast)}\n95% interval  ${interval ? interval.map(signed).join(" to ") : "—"}`);
+    const extent = Math.max(0, ...rows.flatMap(({ gain, forecast, interval }) =>
+      [gain ?? 0, forecast ?? 0, ...interval ?? []].map(Math.abs)));
+    // All-zero data still gets a visible ±0.2 scale.
+    const bound = Math.ceil(extent * 10) / 10 || 0.2;
+    return { rows, readings, bound };
+  }, [detail]);
+  const option = useCallback((theme:PlotTheme) => {
+    const { color, scale, width } = theme;
+    const axes = generationAxes(theme, rows.map((row) => row.label), readings);
+    // Pixels per category; interval caps, markers and the status line under a label all shrink with it.
+    const spacing = Math.max(2, (width - 64 * scale) / rows.length);
+    const cap = Math.min(5 * scale, spacing * 0.3);
+    const intervals: CustomSeriesOption = {
+      type: "custom", name: "95% forecast interval", silent: true, tooltip: { show: false }, z: 3,
+      encode: { x: 0, y: [1, 2] },
+      data: rows.flatMap(({ label, interval }) => interval ? [[label, ...interval]] : []),
+      renderItem: (_, api) => {
+        const [x, low] = api.coord([api.value(0), api.value(1)]);
+        const high = api.coord([api.value(0), api.value(2)])[1];
+        const line = (x1: number, y1: number, x2: number, y2: number) => ({
+          type: "line" as const, shape: { x1, y1, x2, y2 }, style: { stroke: color("--text"), lineWidth: 1.4 * scale },
+        });
+        return { type: "group", children: [line(x, low, x, high), line(x - cap, low, x + cap, low), line(x - cap, high, x + cap, high)] };
+      },
+    };
+    return {
+      ...axes,
+      // A generation without a measured gain names its status under its label when there is room for it.
+      xAxis: { ...axes.xAxis, axisLabel: { ...axes.xAxis.axisLabel, lineHeight: 15 * scale,
+        formatter: (label: string, i: number) => spacing >= 74 * scale && rows[i].gain == null ? label + "\n" + rows[i].status : label } },
+      yAxis: { ...axes.yAxis, min: -bound, max: bound, interval: bound / 2, axisLabel: { ...axes.yAxis.axisLabel, formatter: signed } },
+      series: [
+        // "-" is ECharts' missing value: a generation without a measured gain draws no bar rather than a zero.
+        { type: "bar", name: "Measured", barWidth: "58%", barMaxWidth: 36 * scale,
+          data: rows.map(({ gain, slot }) => ({
+            value: gain ?? "-",
+            itemStyle: {
+              color: color(slot === "promote" ? "--accent" : slot === "waiting" ? "--warn-dim" : slot === "rollback" ? "--warn" : "--text"),
+              opacity: slot === "reject" || slot === "none" ? 0.3 : 1,
+              borderColor: color("--warn"), borderWidth: slot === "waiting" ? 1.5 * scale : 0,
+              borderRadius: (gain ?? 0) < 0 ? [0, 0, 4, 4] : [4, 4, 0, 0],
+            },
+          })) },
+        // A measured gain of exactly zero has no bar height, so a flat mark shows it was measured.
+        { type: "scatter", name: "Measured zero", silent: true, tooltip: { show: false },
+          symbol: "rect", symbolSize: [Math.min(24 * scale, spacing * 0.58), 2 * scale],
+          itemStyle: { color: color("--text") },
+          data: rows.map(({ label, gain }) => [label, gain === 0 ? 0 : "-"]) },
+        intervals,
+        { type: "scatter", name: "Forecast", z: 4, symbolSize: Math.min(9 * scale, spacing * 0.7),
+          itemStyle: { color: color("--surface"), borderColor: color("--text"), borderWidth: 1.5 * scale, opacity: 1 },
+          data: rows.map(({ label, forecast }) => [label, forecast ?? "-"]) },
+      ],
+    };
+  }, [rows, readings, bound]);
   if (!rows.length) return <p className="label">The chart appears once a generation is recorded.</p>;
-  const readings = rows.map(({ label, status, gain, forecast, interval }) =>
-    `${label} · ${status}\nMeasured  ${signed(gain)}\nForecast  ${signed(forecast)}\n95% interval  ${interval ? interval.map(signed).join(" to ") : "—"}`);
-  const extent = Math.max(...rows.flatMap(({ gain, forecast, interval }) =>
-    [gain ?? 0, forecast ?? 0, ...interval ?? []].map(Math.abs)));
-  // All-zero data still gets a visible ±0.2 scale.
-  const bound = Math.ceil(extent * 10) / 10 || 0.2;
   return <>
     <ResearchPlot className="rsi-gain" height={214} label={`Measured paired gain and forecast for ${plural(rows.length, "generation")}`}
-      option={(theme) => {
-        const { color, scale, width } = theme;
-        const axes = generationAxes(theme, rows.map((row) => row.label), readings);
-        // Pixels per category; interval caps, markers and the status line under a label all shrink with it.
-        const spacing = Math.max(2, (width - 64 * scale) / rows.length);
-        const cap = Math.min(5 * scale, spacing * 0.3);
-        const intervals: CustomSeriesOption = {
-          type: "custom", name: "95% forecast interval", silent: true, tooltip: { show: false }, z: 3,
-          encode: { x: 0, y: [1, 2] },
-          data: rows.flatMap(({ label, interval }) => interval ? [[label, ...interval]] : []),
-          renderItem: (_, api) => {
-            const [x, low] = api.coord([api.value(0), api.value(1)]);
-            const high = api.coord([api.value(0), api.value(2)])[1];
-            const line = (x1: number, y1: number, x2: number, y2: number) => ({
-              type: "line" as const, shape: { x1, y1, x2, y2 }, style: { stroke: color("--text"), lineWidth: 1.4 * scale },
-            });
-            return { type: "group", children: [line(x, low, x, high), line(x - cap, low, x + cap, low), line(x - cap, high, x + cap, high)] };
-          },
-        };
-        return {
-          ...axes,
-          // A generation without a measured gain names its status under its label when there is room for it.
-          xAxis: { ...axes.xAxis, axisLabel: { ...axes.xAxis.axisLabel, lineHeight: 15 * scale,
-            formatter: (label: string, i: number) => spacing >= 74 * scale && rows[i].gain == null ? label + "\n" + rows[i].status : label } },
-          yAxis: { ...axes.yAxis, min: -bound, max: bound, interval: bound / 2, axisLabel: { ...axes.yAxis.axisLabel, formatter: signed } },
-          series: [
-            // "-" is ECharts' missing value: a generation without a measured gain draws no bar rather than a zero.
-            { type: "bar", name: "Measured", barWidth: "58%", barMaxWidth: 36 * scale,
-              data: rows.map(({ gain, slot }) => ({
-                value: gain ?? "-",
-                itemStyle: {
-                  color: color(slot === "promote" ? "--accent" : slot === "waiting" ? "--warn-dim" : slot === "rollback" ? "--warn" : "--text"),
-                  opacity: slot === "reject" || slot === "none" ? 0.3 : 1,
-                  borderColor: color("--warn"), borderWidth: slot === "waiting" ? 1.5 * scale : 0,
-                  borderRadius: (gain ?? 0) < 0 ? [0, 0, 4, 4] : [4, 4, 0, 0],
-                },
-              })) },
-            // A measured gain of exactly zero has no bar height, so a flat mark shows it was measured.
-            { type: "scatter", name: "Measured zero", silent: true, tooltip: { show: false },
-              symbol: "rect", symbolSize: [Math.min(24 * scale, spacing * 0.58), 2 * scale],
-              itemStyle: { color: color("--text") },
-              data: rows.map(({ label, gain }) => [label, gain === 0 ? 0 : "-"]) },
-            intervals,
-            { type: "scatter", name: "Forecast", z: 4, symbolSize: Math.min(9 * scale, spacing * 0.7),
-              itemStyle: { color: color("--surface"), borderColor: color("--text"), borderWidth: 1.5 * scale, opacity: 1 },
-              data: rows.map(({ label, forecast }) => [label, forecast ?? "-"]) },
-          ],
-        };
-      }} />
+      table={() => ({headers:["Generation", "Status", "Measured", "Forecast", "Lower", "Upper"],
+        rows:rows.map(row => [row.label, row.status, row.gain, row.forecast, row.interval?.[0], row.interval?.[1]])})}
+      option={option} />
     <PlotReadings label="Gain readings" readings={readings} />
   </>;
 }
@@ -264,33 +246,39 @@ export function GainChart({ detail }: { detail: RsiLineDetail }) {
  * `--series-2` line with circles, so the two differ in more than color.
  */
 export function CalibrationChart({ rows }: { rows: RsiLineDetail["calibration"]["generations"] }) {
-  const byGeneration = new Map(rows.map((row) => [row.generation, row]));
-  // Every generation between the first and last record gets a column; a missing one reads "No record" and
-  // breaks both lines instead of joining across it.
-  const first = Math.min(...byGeneration.keys()), last = Math.max(...byGeneration.keys());
-  const generations = Array.from({ length: last - first + 1 }, (_, i) => first + i);
-  const readings = generations.map((generation) => {
-    const row = byGeneration.get(generation);
-    return `g${generation} · ${row ? row.cases + " cases" : "No record"}\nPredicted  ${formatNumber(row?.predicted)}\nObserved  ${formatNumber(row?.observed)}`;
-  });
+  const { generations, byGeneration, readings } = useMemo(() => {
+    const byGeneration = new Map(rows.map((row) => [row.generation, row]));
+    // Every generation between the first and last record gets a column; a missing one reads "No record" and
+    // breaks both lines instead of joining across it.
+    const first = Math.min(...byGeneration.keys()), last = Math.max(...byGeneration.keys());
+    const generations = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+    const readings = generations.map((generation) => {
+      const row = byGeneration.get(generation);
+      return `g${generation} · ${row ? row.cases + " cases" : "No record"}\nPredicted  ${formatNumber(row?.predicted)}\nObserved  ${formatNumber(row?.observed)}`;
+    });
+    return { generations, byGeneration, readings };
+  }, [rows]);
+  const option = useCallback((theme:PlotTheme) => {
+    const { color, scale, width } = theme;
+    const axes = generationAxes(theme, generations.map((g) => "g" + g), readings);
+    const size = Math.min(7 * scale, Math.max(3, (width - 50 * scale) / generations.length * 0.6));
+    return {
+      ...axes,
+      yAxis: { ...axes.yAxis, min: 0, max: 1, interval: 0.25 },
+      series: (["predicted", "observed"] as const).map((key, index) => ({
+        type: "line", name: index ? "Observed" : "Predicted", connectNulls: false,
+        symbol: index ? "circle" : "diamond", symbolSize: index ? size : size * 1.5,
+        showAllSymbol: true, lineStyle: { type: index ? "solid" : "dashed", width: 2 * scale },
+        itemStyle: { color: color(index ? "--series-2" : "--series-1") },
+        data: generations.map((g) => byGeneration.get(g)?.[key] ?? "-"),
+      })),
+    };
+  }, [generations, byGeneration, readings]);
   return <>
     <ResearchPlot className="rsi-calibration" height={158} label={`Predicted and observed deployment success over ${plural(rows.length, "generation")}`}
-      option={(theme) => {
-        const { color, scale, width } = theme;
-        const axes = generationAxes(theme, generations.map((g) => "g" + g), readings);
-        const size = Math.min(7 * scale, Math.max(3, (width - 50 * scale) / generations.length * 0.6));
-        return {
-          ...axes,
-          yAxis: { ...axes.yAxis, min: 0, max: 1, interval: 0.25 },
-          series: (["predicted", "observed"] as const).map((key, index) => ({
-            type: "line", name: index ? "Observed" : "Predicted", connectNulls: false,
-            symbol: index ? "circle" : "diamond", symbolSize: index ? size : size * 1.5,
-            showAllSymbol: true, lineStyle: { type: index ? "solid" : "dashed", width: 2 * scale },
-            itemStyle: { color: color(index ? "--series-2" : "--series-1") },
-            data: generations.map((g) => byGeneration.get(g)?.[key] ?? "-"),
-          })),
-        };
-      }} />
+      table={() => ({headers:["Generation", "Cases", "Predicted", "Observed"],
+        rows:generations.map(g => [g, byGeneration.get(g)?.cases, byGeneration.get(g)?.predicted, byGeneration.get(g)?.observed])})}
+      option={option} />
     <PlotReadings label="Calibration readings" readings={readings} />
   </>;
 }

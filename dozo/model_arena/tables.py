@@ -16,9 +16,25 @@ class _PlainText(HTMLParser):
     def __init__(self):
         super().__init__()
         self.text = []
+        self.hidden = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.hidden = tag
+        elif tag == "br":
+            self.text.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag == self.hidden:
+            self.hidden = None
+        elif tag in ("td", "th"):
+            self.text.append("\t")
+        elif tag in ("tr", "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"):
+            self.text.append("\n")
 
     def handle_data(self, value):
-        self.text.append(value)
+        if self.hidden is None:
+            self.text.append(value)
 
 
 def plain_text(value):

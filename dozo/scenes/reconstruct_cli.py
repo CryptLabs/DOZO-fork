@@ -11,6 +11,7 @@ from PIL import Image
 
 from dozo.core.paths import CONFIG_DIR
 from .base_registration import rigid_transform
+from .reconstruction_limits import profile
 
 
 
@@ -69,7 +70,7 @@ def frames(cv, files, stride, maximum, max_pixels):
 def prepare(settings, files, stride=20, holdout_every=4):
     cv = cv_module()
     cv.setNumThreads(1)
-    cfg = json.loads((CONFIG_DIR/'simulation/reconstruction.json').read_text())
+    cfg = profile()
     board = board_definition(cv, settings)
     detector = cv.aruco.CharucoDetector(board)
     board_xyz = board.getChessboardCorners()

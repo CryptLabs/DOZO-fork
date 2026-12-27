@@ -1,4 +1,5 @@
 // The conversation used by both the full page and the window: transcript, composer, approvals.
+import { unavailableRead } from "../access/api";
 import { submissionScope } from "../auth";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast, Banner, Icon } from "../ui";
@@ -107,6 +108,14 @@ export function Conversation({ id, place, settings, context, onCreated, onChange
   const sources = useSources(!!provider && !!model?.settings && needsSources(model.settings, provider));
   const convo = shared ?? own;
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
+  const unsent = useRef<string | null>(null);
+  useEffect(() => {
+    const clear = () => { unsent.current = null; };
+    clear();
+    window.addEventListener("dozo:session-changed", clear);
+    return () => window.removeEventListener("dozo:session-changed", clear);
+  }, [id, place]);
   const [picker, setPicker] = useState<Picker>(null);
   const toast = useToast();
   const follow = useRef(true);
@@ -139,7 +148,9 @@ export function Conversation({ id, place, settings, context, onCreated, onChange
 
   // The account owns a submitted turn. Only its original pane may follow the new conversation.
   async function submit(input: string | { seq: number }) {
-    if (!canSend) return false;
+    if (!canSend || sending.current) return false;
+    sending.current = true;
+    setBusy(true);
     const pane = scroller.current;
     const scope = submissionScope();
     const controller = new AbortController();
@@ -150,11 +161,13 @@ export function Conversation({ id, place, settings, context, onCreated, onChange
       const { signal } = controller;
       let sid = id, text: string, page: PageContext | null = null;
       if (typeof input === "string") {
-        setBusy(true);
         follow.current = true;
         text = input;
         page = context();
-        sid ??= (await ra.create(text.slice(0, 80), place === "window" ? "window" : "page", signal)).id;
+        if (!sid) {
+          sid = unsent.current ?? (await ra.create(text.slice(0, 80), place === "window" ? "window" : "page", signal)).id;
+          if (!signal.aborted && sameScope()) unsent.current = sid;
+        }
       } else {
         if (!id) return false;
         const branch = await ra.fork(id, input.seq, signal);
@@ -163,6 +176,7 @@ export function Conversation({ id, place, settings, context, onCreated, onChange
       }
       if (signal.aborted || !sameScope()) return false;
       await ra.send(sid, text, place, page, signal);
+      unsent.current = null;
       if (signal.aborted || !sameScope()) return true;
       if (pane?.isConnected && pane === scroller.current) {
         if (sid === id) convo.refresh();
@@ -176,18 +190,26 @@ export function Conversation({ id, place, settings, context, onCreated, onChange
       onChanged?.();
       return true;
     } catch (cause) {
+      if (unavailableRead(cause)) unsent.current = null;
       if (sameScope()) toast({ tone: "danger", title: controller.signal.aborted
         ? "Your session changed. Check the conversation before sending again."
         : cause instanceof Error ? cause.message : "The message could not be sent." });
       return false;
     } finally {
       window.removeEventListener("dozo:session-changed", cancel);
-      if (typeof input === "string") setBusy(false);
+      sending.current = false;
+      setBusy(false);
     }
   }
   async function decide(approval: string, decision: "approve" | "deny") {
     if (!id || locked) return;
     try { await ra.decide(id, approval, decision); } catch (cause) { toast({ tone: "danger", title: cause instanceof Error ? cause.message : "The answer was not recorded." }); }
+  }
+  async function stop() {
+    if (!id) return;
+    try { await ra.stop(id); } catch (cause) {
+      toast({ tone: "danger", title: "The stop request was not confirmed. The turn may still be running.", body: cause instanceof Error ? cause.message : undefined });
+    }
   }
   const turnRunning = convo.state === "running";
   const modelReason = model?.settings ? choiceReason(model.settings, sources.sources, model.personal.values.models[place]) : null;
@@ -210,10 +232,10 @@ export function Conversation({ id, place, settings, context, onCreated, onChange
   return <div className={"ra-conversation" + (compact ? " compact" : "") + (fresh && !compact ? " new" : "")}>
     <div className="ra-scroll" ref={scroller}>
       {fresh ? empty : convo.pending ? <LoadingState label="Opening conversation…" /> : <Transcript figure={settings?.personal.values.launcher.mark} events={convo.events} liveFrom={convo.liveFrom} partial={convo.partial} running={running} compact={compact}
-        nameOf={compact ? undefined : nameOf} onExpand={onExpand} onDecide={locked ? undefined : (a, d) => void decide(a, d)} onFork={compact || !canSend ? undefined : seq => void submit({ seq })} />}
+        nameOf={compact ? undefined : nameOf} onExpand={onExpand} onDecide={locked ? undefined : (a, d) => void decide(a, d)} onFork={compact || busy || !canSend ? undefined : seq => void submit({ seq })} />}
     </div>
     {convo.error && <Banner tone="warn" action={<button className="btn sm" onClick={convo.refresh}>Retry</button>}>{convo.session && "Showing the last verified conversation. "}{convo.error}</Banner>}
-    <Composer blocked={blocked} running={turnRunning} canStop={!busy && !locked} onSend={submit} onStop={() => id && void ra.stop(id)} autoFocus={autoFocus ?? !compact}
+    <Composer blocked={blocked} running={turnRunning} canStop={!busy && !locked} onSend={submit} onStop={() => void stop()} autoFocus={autoFocus ?? !compact}
       draftKey={draftKey(place, id)}
       placeholder={compact ? "Ask about this page…" : "Ask, or give a task"}
       extra={model && <ModelButton host={model} sources={sources} picker={picker} setPicker={setPicker} running={turnRunning}
@@ -236,7 +258,7 @@ export function steps(events: RAEvent[], liveFrom: number) {
       return [{ key: "t" + e.id, label: e.label, detail: e.state === "running" ? tone : e.summary ?? tone, at: e.at, tone }];
     }
     return e.type === "approval" ? [{ key: "a" + e.id, label: e.label, detail: e.state === "waiting" ? "waiting for your approval" : e.state, at: e.at, tone: e.state }]
-      : e.type === "assistant" && e.text ? [{ key: "m" + e.seq, label: "Answer", detail: fmtTokens(e.usage?.output ?? 0) + " tokens", at: e.at, tone: "answer" }]
+      : e.type === "assistant" && e.text ? [{ key: "m" + e.seq, label: "Answer", detail: e.stop === "aborted" ? "stopped before its end" : fmtTokens(e.usage?.output ?? 0) + " tokens", at: e.at, tone: "answer" }]
       : e.type === "user" ? [{ key: "u" + e.seq, label: e.context ? "Read the page" : "Your message", detail: e.context?.label ?? e.text.slice(0, 60), at: e.at, tone: "user" }] : [];
   });
 }

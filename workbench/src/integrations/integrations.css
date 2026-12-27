@@ -4,23 +4,23 @@
    integrations/api.ts. */
 /* The same frame as every other page (.page in ui.css): full width, 32px sides and 56px below, 16px sides and
    96px below on phones. It is a grid rather than a flex column so the PageHeader, the PageTabs and the open view
-   keep the 20px gap and start at the top. */
+   keep the 12px gap and start at the top. */
 .int-page {
   min-width: 0;
   padding: 0 32px 56px;
   box-sizing: border-box;
   display: grid;
-  gap: 20px;
+  gap: var(--space-3);
   align-content: start;
 }
-@media (max-width: 719px) {
+@media (width < 720px) {
   .int-page { padding: 0 16px 96px; }
 }
-/* A view's or a dialog's body: one column of sections 14px apart. min-width: 0 lets long IDs wrap inside it. */
+/* A view's or a dialog's body: one column of sections 10px apart. min-width: 0 lets long IDs wrap inside it. */
 .int-stack,
 .int-files {
   display: grid;
-  gap: 14px;
+  gap: var(--space-2);
   min-width: 0;
 }
 .int-stack h2,
@@ -29,16 +29,16 @@
 }
 /* Section titles at 16px, subsections at 14px, from the shared type scale. */
 .int-stack h2 {
-  font-size: 16px;
+  font-size: var(--fs-16);
 }
 .int-stack h3 {
-  font-size: 14px;
+  font-size: var(--fs-14);
 }
 /* Filters, search and actions above a list. The primary action (Register adapter, Import from Hugging Face) is
    pushed to the right end of the row. */
 .int-toolbar {
   display: flex;
-  gap: 12px;
+  gap: var(--space-3);
   align-items: center;
   flex-wrap: wrap;
 }
@@ -51,7 +51,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   padding: 10px 12px;
   border: 1px solid var(--stroke);
   border-radius: var(--radius-inner);
@@ -60,19 +60,19 @@
   flex: 1 1 260px;
 }
 /* The adapter search field: up to 260px, never narrower than 200px so its placeholder stays readable. */
-.int-toolbar > .input {
+.int-toolbar > input {
   flex: 0 1 260px;
   min-width: 200px;
 }
 .int-toolbar label {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
 }
 /* A list of adapters, imports or wheel sets; each entry is a bordered row. */
 .int-list {
   display: grid;
-  gap: 6px;
+  gap: var(--space-1);
 }
 /* One row: name with its ID and version below, kind, adapter or size, then the status badge. Minimum column widths
    keep the kind and badge legible; the name column takes twice the share. Adapter and import rows are buttons that
@@ -83,14 +83,14 @@
       100px,
       1fr
     ) minmax(70px, 0.6fr);
-  gap: 12px;
+  gap: var(--space-3);
   text-align: left;
   align-items: center;
   border: 1px solid var(--stroke);
   background: var(--surface);
   color: inherit;
   padding: 13px 16px;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   cursor: pointer;
 }
 .int-row:hover {
@@ -120,7 +120,7 @@
   background: var(--bg);
   color: inherit;
   border: 1px solid var(--stroke);
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   padding: 8px;
   font-family: var(--mono, monospace);
   resize: vertical;
@@ -130,11 +130,11 @@
 .int-page pre {
   max-height: 300px;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--fs-12);
   padding: 10px;
   background: var(--bg);
   border: 1px solid var(--stroke);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 .int-stack details > summary {
   cursor: pointer;
@@ -143,12 +143,12 @@
    tensor shows its name, dtype and shape, then features with units and the coordinate frame. */
 .int-spec {
   display: grid;
-  gap: 14px;
+  gap: var(--space-3);
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
 }
 .int-tensor {
   display: grid;
-  gap: 3px;
+  gap: var(--space-05);
   margin-top: 8px;
 }
 /* Term and value pairs: import details (revision, pinned commit, storage path) and the Integration guide. */
@@ -156,7 +156,7 @@
 .int-guide {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 10px 18px;
+  gap: var(--space-2) var(--space-4);
   margin: 0;
 }
 .int-meta dd,
@@ -174,14 +174,14 @@
 }
 .int-files > div {
   display: grid;
-  gap: 3px;
+  gap: var(--space-05);
   overflow-wrap: anywhere;
   border-bottom: 1px solid var(--stroke);
   padding-bottom: 6px;
 }
 /* Narrow windows: a row's four cells fold into two columns, the second sized to its content; the guide stacks
    each term over its text. */
-@media (max-width: 680px) {
+@media (width < 720px) {
   .int-row {
     grid-template-columns: 1fr auto;
   }

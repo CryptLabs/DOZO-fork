@@ -3,13 +3,14 @@
 // (the dozo-workcell:// desktop handler or dozo-review-wrist), and only that local supervisor moves the arm.
 // Server: jetson/src/workcell_controls.py, relayed by the gateway (web/access_gateway.py), which requires a platform
 // administrator. SceneTools places the Controls button in the scene toolbar.
+import { writeJson } from "../write";
 import { useRef, useState } from "react";
 import { useAuth } from "../auth";
 import { useDeviceParticipation } from "../hardware/DeviceParticipation";
 import { usePoll } from "../data";
 import { site } from "../site";
 import { Banner, Dialog, Icon, PanelPending, Time } from "../ui";
-import { readJson, errorText } from "../access/api";
+import { errorText } from "../access/api";
 
 const base = "/api/workcell-controls";
 // The supervisor's measurement of a finished test. Angles are the Arm A wrist joint in radians; measured_rad holds
@@ -35,10 +36,12 @@ type Request = {
   has_feedback: boolean;
 };
 // GET /api/workcell-controls: Arm A feedback seen within the last 2 s, whether the local supervisor's control
-// socket is listening, and the 50 most recent requests, newest first.
+// socket is listening, the review program of the station's own release (not sent by older stations), and the 50 most
+// recent requests, newest first.
 type Status = {
   arm_online: boolean;
   supervisor_armed: boolean;
+  review_command?: string;
   requests: Request[];
 };
 // The browser picks the request ID (32 lowercase hex characters, as the server requires). Preparing an ID that
@@ -83,10 +86,7 @@ function ControlDialog({ close }: { close: () => void }) {
     setBusy(true);
     setNotice("");
     try {
-      await readJson(base + "/" + id + "/" + action, {
-        method: "POST",
-        headers: { "X-Workcell-Action": "wrist-request" },
-      });
+      await writeJson(base + "/" + id + "/" + action, {action:"wrist-request"});
       if (action === "prepare") retryId.current = null;
     } catch (e) {
       setNotice(errorText(e));
@@ -174,11 +174,11 @@ function ControlDialog({ close }: { close: () => void }) {
                           Review on this station
                         </a>
                       )}
-                      {pending(r) && mayRequest && (
+                      {pending(r) && mayRequest && data.review_command && (
                         <details>
                           <summary>On-site command</summary>
                           <code>
-                            /opt/dozo/bin/dozo-review-wrist {r.id}
+                            {data.review_command} {r.id}
                           </code>
                         </details>
                       )}

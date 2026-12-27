@@ -11,6 +11,16 @@ try {
   assert.equal((await context.request.post(origin + "/api/auth/workspace", {
     headers:{Origin:origin,"X-Workcell-Action":"auth"}, data:{workspace:"legacy"},
   })).status(), 200);
+  // A failed optional window must not delay Home, replace the page or force a reload.
+  const isolated = await context.newPage();
+  let failed = 0, navigations = 0;
+  isolated.on("framenavigated", frame => { if (frame === isolated.mainFrame()) navigations++; });
+  await isolated.route("**/assets/AssistantWindow-*.js", route => { failed++; return route.abort(); });
+  await isolated.goto(origin + "/workbench/");
+  await isolated.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  assert.ok(failed > 0);
+  assert.equal(navigations, 1);
+  await isolated.close();
   const page = await context.newPage();
   const seen = [], errors = [];
   page.on("pageerror", e => errors.push(e.message));

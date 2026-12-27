@@ -27,8 +27,23 @@ try {
     if (items.length) state = "announced";
     return route.fulfill({response, json:{...data, items, latest:after+items.length}});
   });
-  await page.route(hosts.research + "/api/monitor", async route => {
+  // Research pages share the archive poll with the sidebar, even when alerts are enabled.
+  let liveReads = 0;
+  await page.route(hosts.research + "/workbench/site.js", async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, body: (await response.text()) + "\nwindow.dozoSite.ui.library_poll_ms=4000;"});
+  });
+  await page.route(hosts.research + "/api/telemetry?seconds=*", route => {
     reads++;
+    const now = Date.now() / 1000 - 120;
+    const stamp = state => ({state, observed_at:now, state_since:now, last_seen:now});
+    return route.fulfill({json:{now, stale_s:6, interval_s:2, samples:[], devices:{
+      workcell:stamp("online"), camera:stamp(camera ? "online" : "offline"),
+      arm_A:stamp("online"), arm_B:stamp("online"),
+    }}});
+  });
+  await page.route(hosts.research + "/api/monitor", async route => {
+    liveReads++;
     if (stalled) await stalled;
     if (denyMonitor) return route.fulfill({status:403,json:{error:"Access denied"}});
     if (!monitorAvailable) return route.fulfill({status:503,json:{error:"No monitor"}});
@@ -69,6 +84,7 @@ try {
   const firstStamp = reads;
   while (reads < firstStamp + 3 && Date.now() < deadline) await wait(60);
   assert.ok(reads >= firstStamp + 3);
+  assert.equal(liveReads, 0, "No separate live monitor poll on Checkpoints");
   assert.deepEqual(armAlerts, [], "Two healthy arms must stay quiet between slow reads on a research page");
   assert.equal(await falseArmAlert.count(), 0);
   camera = false;
@@ -110,7 +126,8 @@ try {
       "\nObject.assign(window.dozoSite.ui,{monitor_poll_ms:140,tasks_poll_ms:450,monitor_stale_s:2,request_timeout_ms:2500});"});
   });
   await page.reload();
-  const ui = await page.evaluate(()=>window.dozoSite.ui);
+  // The load event does not wait for the site settings, which the page imports.
+  const ui = await (await page.waitForFunction(()=>window.dozoSite?.ui)).jsonValue();
   assert.equal(ui.monitor_poll_ms,140);
   const horizon = ui.monitor_stale_s * 1000 + ui.request_timeout_ms + 3*ui.tasks_poll_ms;
   const stable = ui.monitor_stale_s * 1000 + 4*ui.tasks_poll_ms;

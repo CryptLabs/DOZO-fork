@@ -14,8 +14,9 @@ const rem = (value: string) =>
 const own = (node: { source?: { input: { file?: string } } }) => !!node.source?.input.file?.includes("/workbench/src/");
 const scaled = {
   postcssPlugin: "dozo-scaled-px",
-  Declaration(decl: { value: string; source?: { input: { file?: string } } }) {
-    if (own(decl)) decl.value = rem(decl.value);
+  Declaration(decl: { prop: string; value: string; source?: { input: { file?: string } } }) {
+    // The minimum hit area has a fixed CSS pixel floor even at compact density.
+    if (own(decl) && decl.prop !== "--target-min") decl.value = rem(decl.value);
   },
   // A container query's rem follows the root font size; a media query's does not, so viewport breakpoints stay in px.
   AtRule: {
@@ -25,11 +26,37 @@ const scaled = {
   },
 };
 
+// Keep the public error page free of profile and session reads. Group static imports
+// only, leaving every dynamic import (including charts and renderers) demand-loaded.
+function startupGroups() {
+  const src = fileURLToPath(new URL("./src/", import.meta.url));
+  const groups = new Map<string, string>();
+  // Preserve dynamic entry points, without generating extra redirect chunks for them.
+  const entries = new Set(["entry.ts", "AuthEntry.tsx", "main.tsx", "start/HomePage.tsx",
+    "assistant/AssistantWindow.tsx", "errors/HttpError.tsx"].map(path => src + path));
+  return (id: string, graph: { getModuleInfo(path: string): { importedIds: readonly string[] } | null }) => {
+    if (!groups.size) {
+      function include(path: string, group: string) {
+        if (groups.has(path)) return;
+        groups.set(path, group);
+        graph.getModuleInfo(path)?.importedIds.forEach(child => include(child, group));
+      }
+      include(src + "entry.ts", "public");
+      include(src + "errors/HttpError.tsx", "public");
+      include(src + "AuthEntry.tsx", "login");
+      include(src + "main.tsx", "shell");
+      include(src + "start/HomePage.tsx", "home");
+      include(src + "assistant/AssistantWindow.tsx", "assistant");
+    }
+    return entries.has(id) ? null : groups.get(id) ?? null;
+  };
+}
+
 // The development server presents the same public projection as the installed workbench.
 export default defineConfig({
   build: {
     license: { fileName: "assets/third-party-licenses.md" },
-    // Each small shared chunk costs a new TLS connection on the installed HTTP/1.0 gateway.
+    // Avoid successive network round trips for small shared modules at startup.
     // Each page loads when it opens and the rest download while the browser is idle (main.tsx).
     // Chart, video, search and 3D engines load inside their panels.
     rolldownOptions: {
@@ -38,7 +65,7 @@ export default defineConfig({
           includeDependenciesRecursively: false,
           groups: [
             { name: "react", test: /\/node_modules\/(?:react|react-dom|scheduler)\// },
-            { name: "session", test: /\/src\/(?:auth|site)\.ts$/ },
+            { name: startupGroups(), debugName: "startup" },
           ],
         },
       },

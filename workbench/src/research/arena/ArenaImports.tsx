@@ -7,6 +7,7 @@
 // read a linked source again (imports/refresh) or remove the board (imports/remove). Values count only after a
 // person maps them here. Boards, read jobs and the paper library belong to the active workspace; the page offers
 // writes only with workspace edit access (arena.operator). Source: design/prototype/ArenaImport.dc.html.
+import { transferTimeout, writeJson } from "../../write";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "../../auth";
 import { navigateInApp } from "../../appNavigation";
@@ -233,11 +234,10 @@ function Wizard({ arena, refresh, added, paperAdded }: { arena: Arena; paperAdde
       job = await arenaWrite<ReadJob>("/api/arena/imports/jobs/table", { id: preview.preview_id, table });
     } else if (kind === "file" && file && /\.pdf$/i.test(file.name)) {
       if (config && file.size > config.upload_pdf_bytes) throw new Error("The PDF exceeds the upload limit.");
-      const response = await fetch("/api/arena/imports/jobs/upload", {
-        method: "POST", headers: { "Content-Type": "application/pdf", "X-Workcell-Action": "arena", "X-Arena-Source": encodeURIComponent(source.trim()) }, body: file,
+      job = await writeJson<ReadJob>("/api/arena/imports/jobs/upload", {
+        action:"arena", headers:{"Content-Type":"application/pdf", "X-Arena-Source":encodeURIComponent(source.trim())},
+        body:file, timeout:transferTimeout(),
       });
-      job = await response.json();
-      if (!response.ok) throw new Error(job.error || "The PDF upload failed.");
     } else {
       const payload: { source_url: string; text?: string } = { source_url: source.trim() };
       if (kind === "file") {
@@ -355,7 +355,7 @@ function Wizard({ arena, refresh, added, paperAdded }: { arena: Arena; paperAdde
     {preview && <section className="card ai-card">
       <h3><span className="ai-n">4</span>Add</h3>
       <p>{plural(names.length - flagged.length, "value")} · <b>{Object.keys(mapping).length}</b> matched to arena models · {names.length - Object.keys(mapping).length} kept by name.
-        {preview.kind === "url" ? " Refresh reads the source again and keeps every earlier snapshot." : " An uploaded file is replaced by importing a new one."}</p>
+        {preview.kind === "url" ? " Refresh reads the source again. Older snapshots may expire when the archive fills." : " An uploaded file is replaced by importing a new one."}</p>
       <div className="ai-line"><button type="button" className="btn" disabled={!!busy} onClick={discard}>Discard</button>
         <button className="btn primary" type="submit" disabled={!!busy || !canSave}><Icon name="check" size={16} />{busy === "save" ? "Adding…" : "Add leaderboard"}</button></div>
     </section>}
@@ -401,11 +401,12 @@ function BoardDetail({ arena, board, refresh, updated }: { arena: Arena; board: 
   const hasRowEvidence = shown.some(row => row.publisher_url || row.publisher_verified != null);
   return <section className="card ai-card">
     {error && <Banner tone="danger">{error}</Banner>}
-    <div className="ai-line"><h2>{board.label}</h2>{board.source_url && <a href={board.source_url} target="_blank" rel="noreferrer">Publisher ↗</a>}<a href={snapshotUrl(board)} download>Download source snapshot</a></div>
+    <div className="ai-line"><h2>{board.label}</h2>{board.source_url && <a href={board.source_url} target="_blank" rel="noreferrer">Publisher ↗</a>}{!board.archive_error && <a href={snapshotUrl(board)} download>Download source snapshot</a>}</div>
     <p>{board.protocol}</p>
     {board.submission_kind && <p className="label">{board.submission_kind === "published_claim" ? "Reviewed publisher claims" : "Reviewed externally evaluated runs"} · latest accepted evidence per checkpoint</p>}
     <div className="ai-meta label"><span>{board.metric} · {board.unit} · {board.higher_is_better ? "Higher" : "Lower"} is better</span>
       <span>Source captured <Time at={board.updated_at} /> · Checked <Time at={board.checked_at} /></span></div>
+    {board.archive_error && <Banner tone="warn">{board.archive_error}</Banner>}
     {board.last_error && <Banner tone="warn">Latest refresh failed. Showing the last saved source. {board.last_error}</Banner>}
     <div className="ai-scroll"><table><thead><tr><th>Workspace rank</th><th>Model / checkpoint</th><th>{board.metric}{board.metric.includes(board.unit) ? "" : " (" + board.unit + ")"}</th><th>Arena model</th>{sourceColumns.map(k => <th key={k}>{k}</th>)}{hasRowEvidence && <th>Publisher evidence</th>}</tr></thead><tbody>
       {shown.map(r => <tr key={r.name}><td>{r.rank}</td><td>{r.name}{r.receipt && <small><a href={"/api/arena/imports/submissions/" + r.receipt + "/evidence"} download>Reviewed evidence</a></small>}</td><td className="mono">{r.reported_value ?? r.value}</td><td>{arena.models.find(m => m.id === r.model)?.name ?? "—"}</td>{sourceColumns.map(k => <td key={k}>{r.source_cells?.[k] ?? "—"}</td>)}

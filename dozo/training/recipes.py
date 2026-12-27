@@ -1,4 +1,4 @@
-"""Register CPU training recipes here. The workbench and worker use this same registry.
+"""Register numerical training recipes here. The workbench and worker use this same registry.
 
 A recipe may stream one or more passes over a pinned version. Its step returns a
 metrics dict and model state. Only its checkpoint_fields function needs to know
@@ -44,7 +44,7 @@ def _linear(spec, label, description):
                           "Normalized mean squared error per epoch.", partial(numerical_cuda.prepare, spec), predict_residual_linear)
 
 
-# Include any new numerical CPU recipe in this tuple on both the API host and
+# Include any new numerical recipe in this tuple on both the API host and
 # worker. Its compatible dataset channel must also be registered by the data store.
 REGISTERED = {r.id: r for r in (
     _linear(RESIDUAL_LINEAR_GRASP, "Measured-state dynamics",

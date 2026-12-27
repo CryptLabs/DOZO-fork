@@ -10,7 +10,7 @@ the ledger panel is ``ledger-g<generation>-<i:04d>-<token>`` with the token draw
 candidate are checked on the same key with the same streams. Credit rules, proposers and the predictor
 receive improver objects only; the evaluator module goes only into the gate rows.
 ``single_rule`` scores its options with the predictor only under ``paired_sequential``, which needs a
-predicted gain; under ``paired_fixed`` it draws the option. A rollback
+predicted gain; under ``paired_fixed``, which reads no prediction, it draws the option. A rollback
 resets the ledger, since the rolled-back artifact handled the cases charged to it.
 
 Verdicts. A decision is applied at the start of the next generation, from ``Carried.pending``:
@@ -38,9 +38,9 @@ Decision record ``dozo.rsi.decision.v1`` (every value is JSON):
 
 - ``schema``, ``replay``: ``dozo.rsi.decision.v1`` and ``records.REPLAY``. ``generation``: the index.
 - ``outcome``: ``promote`` (the gate promoted), ``reject`` (the gate did not; a fixed gate with no assigned
-  row counts as a rejection), ``skip`` (sequential gate: predicted gain below
-  ``min_signal`` prior standard deviations, not tested), ``rollback`` (editor mode: the rollback check
-  fired and the generation stopped) or ``none`` (no candidate).
+  row counts as a rejection), ``skip`` (sequential gate: predicted gain below ``min_signal`` prior standard
+  deviations, not tested), ``rollback`` (editor mode: the rollback check fired and the generation stopped)
+  or ``none`` (no candidate).
 - ``approval``: the approval mode; in ``editor`` mode ``promote`` and ``rollback`` await a verdict.
 - ``previous``: None or ``{generation, outcome, verdict}`` of the decision applied at the start; with
   ``manual``, of the pending decision it superseded (None, None without one).
@@ -77,6 +77,7 @@ import math
 from dataclasses import dataclass, field, fields
 from typing import Optional
 
+from dozo.core.records import digest_json
 from . import credit, gates, plugins, proposers, records
 
 DECISION = "dozo.rsi.decision.v1"
@@ -237,7 +238,7 @@ def _roll_back(carried, record):
 def _after_reject(plugin, incumbent, candidate, carried):
     hook = getattr(plugin.improver, "after_reject", None)
     adjusted = hook(incumbent, candidate) if hook is not None else None
-    if adjusted is None or records.digest(adjusted) == records.digest(incumbent):
+    if adjusted is None or digest_json(adjusted) == digest_json(incumbent):
         return None
     # Later deployments no longer measure the provisionally promoted artifact.
     if carried.provisional is not None:
@@ -268,7 +269,7 @@ def _apply_previous(plugin, incumbent, carried, previous, generation):
     if previous.verdict not in (("approve", "decline") if awaits else ("auto",)):
         raise ValueError(f"{pending['approval']} mode {outcome} cannot take verdict {previous.verdict!r}")
     applied = (previous.verdict == "approve") if awaits else outcome in ("promote", "rollback")
-    if records.digest(incumbent) != pending["applied_sha256" if applied else "kept_sha256"]:
+    if digest_json(incumbent) != pending["applied_sha256" if applied else "kept_sha256"]:
         raise ValueError("incumbent is not the revision the previous verdict leaves current")
     adjusted = None
     if applied and outcome == "promote":
@@ -286,7 +287,7 @@ def _apply_previous(plugin, incumbent, carried, previous, generation):
 
 def _collect(env, predictor, incumbent, settings, streams, generation, rule, carried, progress):
     attach = getattr(env, "attach_deployment", None)
-    sha = records.digest(incumbent)
+    sha = digest_json(incumbent)
     cases, fresh, forecasts = [], [], []
     counts = {"keys": settings.ledger_cases, "handled": 0, "succeeded": 0, "failed": 0, "abstained": 0,
               "executions": 0}
@@ -375,8 +376,8 @@ def _pending(generation, outcome, settings, kept, changed=None, candidate=None, 
             "prior_mean": gate["prior_mean"] if provisional else None,
             "prior_variance": gate["prior_variance"] if provisional else None,
             "outcomes": None if outcomes is None else list(outcomes),
-            "applied_sha256": None if applied is None else records.digest(applied),
-            "kept_sha256": records.digest(kept)}
+            "applied_sha256": None if applied is None else digest_json(applied),
+            "kept_sha256": digest_json(kept)}
 
 
 def run_generation(*, plugin, evaluator, settings, seed, stream_key, generation, incumbent, carried, previous,
@@ -423,7 +424,7 @@ def run_generation(*, plugin, evaluator, settings, seed, stream_key, generation,
         probability = gates.rollback_probability(provisional["prior_mean"], provisional["prior_variance"], fresh,
                                                  provisional["outcomes"])
         check = {"checked": True, "fired": probability <= threshold, "probability": probability,
-                 "parent_sha256": records.digest(provisional["parent"])}
+                 "parent_sha256": digest_json(provisional["parent"])}
         carried.provisional = None
         if check["fired"] and settings.approval == "editor":
             outcome = "rollback"
@@ -452,7 +453,7 @@ def run_generation(*, plugin, evaluator, settings, seed, stream_key, generation,
             gain, error = chosen.predicted_gain, chosen.standard_error
             interval = None if gain is None or error is None else [gain - Z95 * error, gain + Z95 * error]
             proposal = {"rule": "+".join(name for name, _ in changed), "changed": changed,
-                        "base_sha256": records.digest(base), "candidate_sha256": records.digest(chosen.artifact),
+                        "base_sha256": digest_json(base), "candidate_sha256": digest_json(chosen.artifact),
                         "predicted_gain": gain, "standard_error": error, "interval": interval,
                         "proposer": settings.proposer, "credit": settings.credit}
             rows = _rows(evaluator, base, chosen.artifact, streams, generation, settings, progress)
@@ -475,8 +476,8 @@ def run_generation(*, plugin, evaluator, settings, seed, stream_key, generation,
         "observed": _mean([s for _, s in forecasts])}
     decision = {
         "schema": DECISION, "replay": records.REPLAY, "generation": generation, "outcome": outcome,
-        "approval": settings.approval, "previous": applied, "incumbent_sha256": records.digest(incumbent),
-        "adjusted_sha256": None if adjusted is None else records.digest(adjusted), "proposal": proposal,
+        "approval": settings.approval, "previous": applied, "incumbent_sha256": digest_json(incumbent),
+        "adjusted_sha256": None if adjusted is None else digest_json(adjusted), "proposal": proposal,
         "considered": considered,
         "gate": gate, "rollback": check, "credit": scores, "cases": counts, "calibration": calibration,
         "executions": counts["executions"] + (gate["executions"] if gate else 0),

@@ -6,7 +6,7 @@ opens a live simulator file. Separate versions share blobs by byte identity.
 """
 
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 import fcntl
 from functools import lru_cache
 import hashlib
@@ -14,12 +14,14 @@ from itertools import islice
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
 import time
 from threading import Lock
 import uuid
 
+from dozo.core.sqlite_read import open_existing
 from dozo.core.research_config import recorded_settings, research_config
 from . import joint_control, preview_pages, split_plan, trajectory, trajectory_projection
 from .annotations import STATUSES, validate_label, validate_recipe
@@ -53,6 +55,15 @@ def _encode(value):
 
 class StaleWrite(RuntimeError):
     """Someone saved a newer revision since this client loaded the record."""
+
+
+def _database_path(root):
+    return Path(root) / "var/dozo/datasets/catalog.sqlite3"
+
+
+def has_version(root, identity):
+    with open_existing(_database_path(root)) as db:
+        return db is not None and db.execute("SELECT 1 FROM versions WHERE id=?", (identity,)).fetchone() is not None
 
 
 def _version_schema(db):
@@ -141,9 +152,9 @@ class DatasetStore:
     def __init__(self, root, config=None):
         self.config = config or research_config()
         self.root = Path(root)
-        self.directory = self.root / "var/dozo/datasets"
+        self.database = _database_path(self.root)
+        self.directory = self.database.parent
         self.objects = self.directory / "objects"
-        self.database = self.directory / "catalog.sqlite3"
 
     def _connect(self):
         return sqlite3.connect(self.database, timeout=self.config.api.sqlite_timeout_seconds)
@@ -158,13 +169,33 @@ class DatasetStore:
                 db.execute("PRAGMA journal_mode=WAL")
                 _version_schema(db)
 
+    @contextmanager
+    def _staging(self):
+        """Yield a folder for one capture and first remove the folders of captures that were killed."""
+        # The catalog lock keeps another process from judging a new folder before its own lock is held.
+        with (self.directory / "catalog.lock").open("a") as guard:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            for folder in self.directory.glob(".capture-*"):
+                try:
+                    with (folder / "lock").open("rb") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        shutil.rmtree(folder, ignore_errors=True)
+                except OSError:
+                    continue  # In use, or left by a release that held no lock.
+            temporary = TemporaryDirectory(prefix=".capture-", dir=self.directory)
+            lock = (Path(temporary.name) / "lock").open("wb")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        with lock, temporary:  # The folder goes first, while its lock is still held.
+            yield Path(temporary.name)
+
     def create(self, name, sources, labels_from=None, *, on_create=None, workspace=None,
-               split_from=None, split_groups=None, split_seed=None):
+               split_from=None, split_groups=None, split_seed=None, keep_excluded=None):
         """Pin a set of (archive row, native folder) pairs. An identical request is idempotent.
 
         With labels_from, the working labels of that earlier version of the same dataset are
         frozen into this version for every source whose pinned episode bytes are unchanged.
         A changed or new source starts unlabeled, because its frame indices may differ.
+        A source whose carried label says Exclude is refused unless keep_excluded names its run.
         """
         settings = self.config.dataset
         if not isinstance(name, str) or not (0 < len(name.strip()) <= settings.max_name_length) or not name.strip().isprintable():
@@ -180,6 +211,9 @@ class DatasetStore:
         if len(channels) != 1:
             raise ValueError("Choose runs from the same data channel")
         adapter = _CHANNELS[channels.pop()]
+        kept = [] if keep_excluded is None else keep_excluded
+        if not isinstance(kept, list) or any(not isinstance(i, str) for i in kept) or set(kept) - {row["id"] for row, _ in selected}:
+            raise ValueError("keep_excluded must list selected run IDs.")
         parent = None
         if labels_from is not None:
             parent = self.get(labels_from)
@@ -187,8 +221,7 @@ class DatasetStore:
                 raise ValueError("Labels can only carry over from an earlier version of the same dataset and channel")
         self.config.pin(self.root)
         self._initialize()
-        with TemporaryDirectory(prefix=".capture-", dir=self.directory) as tmp:
-            working = Path(tmp)
+        with self._staging() as working:
             def capture(row, folder, temp):
                 if adapter is trajectory:
                     return trajectory_projection.capture(self, workspace, row, folder, temp)
@@ -200,6 +233,10 @@ class DatasetStore:
             pins = list(pins)
             facts = [pin.pop("capture_facts") for pin in pins]
             carried = self._carried_labels(parent, pins) if parent else {}
+            excluded = [run for run, record in carried.items() if record["label"]["quality"] == "exclude" and run not in kept]
+            if excluded:
+                raise ValueError(f"Labeled Exclude in version {parent['version']} of this dataset: {', '.join(excluded)}. "
+                                 "Leave these episodes out or confirm that the new version should contain them.")
             annotations = None
             if carried:
                 snapshot = _encode({"from_version": parent["id"], "labels": carried}).encode()
@@ -464,10 +501,11 @@ class DatasetStore:
                 return manifest, source
         raise KeyError(run_id)
 
-    def annotations(self, version_id, *, full=False):
+    def annotations(self, version_id, *, full=False, source_id=None):
         """Working labels of one version: status and revision, or the complete records."""
-        rows = self._read("SELECT run_id,status,label,digest,updated_at FROM annotations WHERE version_id=? ORDER BY run_id",
-                          (version_id,))
+        query = "SELECT run_id,status,label,digest,updated_at FROM annotations WHERE version_id=?"
+        rows = (self._read(query + " ORDER BY run_id", (version_id,)) if source_id is None
+                else self._read(query + " AND run_id=?", (version_id, source_id)))
         result = []
         for run_id, status, label, digest, updated_at in rows:
             value = _sealed(digest, {"status": status, "label": json.loads(label)})
@@ -485,11 +523,15 @@ class DatasetStore:
 
     def annotation(self, version_id, run_id):
         self._source(version_id, run_id)
-        rows = [r for r in self.annotations(version_id, full=True) if r["run_id"] == run_id]
+        rows = self.annotations(version_id, full=True, source_id=run_id)
         return rows[0] if rows else dict(run_id=run_id, status=None, revision=None, updated_at=None, label=None)
 
-    def save_annotation(self, version_id, run_id, label, status, revision):
-        """Replace one episode's labels if the client saw the current revision (None: unlabeled)."""
+    def save_annotation(self, version_id, run_id, label, status, revision, *, ownership=nullcontext()):
+        """Replace one episode's labels if the client saw the current revision (None: unlabeled).
+
+        ``ownership`` rechecks the author's access. It is entered inside the write transaction, the order in
+        which ``create`` reserves the grant of a new version.
+        """
         _, source = self._source(version_id, run_id)
         if status not in STATUSES:
             raise ValueError("Status must be labeled or review")
@@ -498,12 +540,13 @@ class DatasetStore:
         self._initialize()
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT digest FROM annotations WHERE version_id=? AND run_id=?",
-                                 (version_id, run_id)).fetchone()
-            if (current[0] if current else None) != revision:
-                raise StaleWrite("These labels changed since you opened them. Reload the episode to see the saved version.")
-            db.execute("INSERT OR REPLACE INTO annotations VALUES (?,?,?,?,?,?)",
-                       (version_id, run_id, status, _encode(record["label"]), digest, now))
+            with ownership:
+                current = db.execute("SELECT digest FROM annotations WHERE version_id=? AND run_id=?",
+                                     (version_id, run_id)).fetchone()
+                if (current[0] if current else None) != revision:
+                    raise StaleWrite("These labels changed since you opened them. Reload the episode to see the saved version.")
+                db.execute("INSERT OR REPLACE INTO annotations VALUES (?,?,?,?,?,?)",
+                           (version_id, run_id, status, _encode(record["label"]), digest, now))
         return dict(run_id=run_id, status=status, revision=digest, updated_at=now, label=record["label"])
 
     def open_pinned_labels(self, version_id):
@@ -531,17 +574,19 @@ class DatasetStore:
         recipe, digest, updated_at = rows[0]
         return manifest, dict(recipe=_sealed(digest, json.loads(recipe)), revision=digest, updated_at=updated_at)
 
-    def save_augmentation(self, version_id, recipe, revision):
+    def save_augmentation(self, version_id, recipe, revision, *, ownership=nullcontext()):
+        """Replace the recipe if the client saw the current revision. ``ownership`` as in ``save_annotation``."""
         manifest = self.get(version_id)
         clean = validate_recipe(recipe, manifest["channel"])
         digest, now = digest_json(clean), time.time()
         self._initialize()
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            current = db.execute("SELECT digest FROM augmentations WHERE version_id=?", (version_id,)).fetchone()
-            if (current[0] if current else None) != revision:
-                raise StaleWrite("This recipe changed since you opened it. Reload to see the saved recipe.")
-            db.execute("INSERT OR REPLACE INTO augmentations VALUES (?,?,?,?)", (version_id, _encode(clean), digest, now))
+            with ownership:
+                current = db.execute("SELECT digest FROM augmentations WHERE version_id=?", (version_id,)).fetchone()
+                if (current[0] if current else None) != revision:
+                    raise StaleWrite("This recipe changed since you opened it. Reload to see the saved recipe.")
+                db.execute("INSERT OR REPLACE INTO augmentations VALUES (?,?,?,?)", (version_id, _encode(clean), digest, now))
         return dict(recipe=clean, revision=digest, updated_at=now)
 
     def legacy_job_augmentation(self, job_id):
@@ -553,10 +598,15 @@ class DatasetStore:
         return dict(version_id=version_id, recipe=_sealed(digest, json.loads(recipe)), revision=digest,
                     recorded_at=recorded_at)
 
-    def versioned_runs(self):
-        """Run IDs that appear in any saved version."""
-        rows = self._read("SELECT * FROM versions")
-        return {s["run_id"] for row in rows for s in self._manifest(row)["sources"]}
+    def versioned_runs(self, ids=None):
+        """Only project run IDs for the library badge. Detail and training reads still verify manifests."""
+        query = """SELECT DISTINCT json_extract(source.value, '$.run_id')
+                   FROM versions v, json_each(v.manifest, '$.sources') source"""
+        bindings = ()
+        if ids is not None:
+            query += " WHERE v.id IN (SELECT value FROM json_each(?))"
+            bindings = (json.dumps(list(ids)),)
+        return {row[0] for row in self._read(query, bindings)}
 
     def episodes(self, version_id, *, summaries_only=False, run_id=None):
         """Read indexed facts for a list. Only an explicit detail read backfills a legacy episode."""

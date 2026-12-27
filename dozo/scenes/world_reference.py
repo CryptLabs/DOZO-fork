@@ -3,7 +3,7 @@
 import base64
 from copy import deepcopy
 
-from .assets import digest
+from dozo.core.records import digest_json as digest
 from .base_registration import registered_camera
 from .store import SceneStore
 from .world_geometry import _world, inspect_world, role_objects, surface_match

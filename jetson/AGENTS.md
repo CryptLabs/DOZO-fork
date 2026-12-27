@@ -4,7 +4,7 @@ The [root guide](../AGENTS.md) applies here. The Jetson supplies D455 and RoArm 
 
 ## Trace a measurement
 
-1. Find the stable serial or camera identity, frame, polling rate and age limits in the [site profile](../configs/project/site.json). Arm A is camera-right and Arm B is camera-left in this installation. Applications should use the configured identity rather than USB enumeration order.
+1. Find the stable serial or camera identity, frame, polling rate and age limits in the [site profile](../configs/project/site.json). Arm A is camera-right (+X) and Arm B is camera-left (−X) in the reference layout, which the workbench draws for an arm base without a calibration. Applications should use the configured identity rather than USB enumeration order.
 2. Check [arm telemetry](src/arm_telemetry.py), [workcell telemetry](src/workcell_telemetry.py) and the [monitor](src/workbench_monitor.py). Preserve capture time, last accepted feedback and the reason a reading is unavailable. Report USB presence, recent valid joint feedback, verified supply and calibrated pose separately. An estimated base placement must remain identifiable in the UI.
 3. Keep API and permissions changes consistent with the [gateway](../web/access_gateway.py). Several shared files in `jetson/src/` are symlinks to their authored copies in `web/`. Preserve those links and verify the role overlay when changing a shared file. [Overlay checks](../scripts/check_repo.py)
 

@@ -17,7 +17,6 @@ from dozo.robot_learning.policies.agentic_robotics.profile import load_policy
 from dozo.robot_learning.policies.agentic_robotics.agentic_policy_base.agentic_policy_transport import make_decider
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--arm-a-preview", action="store_true")
 parser.add_argument("--yellow", action="store_true")
 parser.add_argument("--input", type=Path, default=Path(__file__).resolve().parent)
 args = parser.parse_args()
@@ -73,18 +72,6 @@ if args.yellow:
         "Select a pixel near the center of its visible upper face. Origin is top left, u right and v down. "
         "If absent or ambiguous return found=false and u=v=-1."
     )
-if args.arm_a_preview:
-    from arm_a_probe import TOOL, preview
-
-    schema["properties"]["name"]["enum"] = [TOOL, "hold"]
-    prompt = (
-        f"Real D455 image {width} by {height}. For an observation-only Arm A "
-        "rehearsal select arm_a_wrist_probe to preview a fixed two-degree wrist roll "
-        "if Arm A feedback is fresh and the yellow block is visible. Otherwise select hold. "
-        "Select a pixel inside the yellow block top, origin top left. If absent set found false "
-        "and u=v=-1. The preview does not authorize motion. "
-        f"Arm A telemetry: {json.dumps(status['arms']['arm_A'])}"
-    )
 decide = make_decider(config, prompt, {name: schema["properties"]["arguments"]
                                       for name in schema["properties"]["name"]["enum"]}, schema)
 observed_at = capture.get("snapshot_unix_s", capture.get("cloud_published_unix_s"))
@@ -98,18 +85,9 @@ if result["name"] not in schema["properties"]["name"]["enum"]:
 a = result["arguments"]
 if a["found"] and not (0 <= a["u"] < width and 0 <= a["v"] < height):
     raise ValueError("Reported pixel outside image")
-metadata = {}
-if args.arm_a_preview:
-    metadata["selected_tool"] = result["name"]
-    metadata["probe_preview"] = (
-        preview(TOOL, status["arms"]["arm_A"])
-        if result["name"] == TOOL and a["found"]
-        else None
-    )
 print(
     json.dumps(
         {
-            **metadata,
             "model": config["model"],
             "decision": a,
             "model_timing": timing,

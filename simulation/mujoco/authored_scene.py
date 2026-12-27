@@ -147,6 +147,8 @@ class Backend:
             self.data.ctrl[idx]=q
         mujoco.mj_forward(self.model,self.data)
         mujoco.mj_step(self.model,self.data,nstep=self.plan['settings']['settle_steps'])
+        # Refresh poses and contacts at the integrated state before the first observation.
+        mujoco.mj_forward(self.model,self.data)
 
     def advance(self,q):
         if self.selected:

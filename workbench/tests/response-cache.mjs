@@ -173,8 +173,20 @@ try {
   assert.equal(readInterval(registry,{runs:[{state:"completed"}]},2500),60000);
   assert.equal(readInterval(registry,{runs:[{state:"running"}]},2500),2500);
   assert.equal(readInterval("/api/monitor",{},650),650);
+  const campaign = value => value.jobs.some(job => job.pending);
+  assert.equal(readInterval("/api/studies/runs", {jobs:[{pending:true}]}, 750, campaign), 750);
+  assert.equal(readInterval("/api/studies/runs", {jobs:[]}, 750, campaign), 60000);
   assert.equal(relatedWrite(registry,"/api/ra/settings"),false);
   assert.equal(relatedWrite(registry,"/api/admin/directory"),true);
+  for (const path of ["/api/ra/sessions/demo/messages", "/api/ra/sessions/demo/stop", "/api/ra/sessions/demo/rename",
+    "/api/notifications/read", "/api/home/layout", "/api/calibrations", "/api/workcell-controls/arm", "/api/table/refit"]) {
+    assert.equal(relatedWrite(registry,path),false, path);
+    assert.equal(relatedWrite("/api/ra/sessions",path),path.startsWith("/api/ra/"), path);
+  }
+  assert.equal(relatedWrite("/api/home/layout","/api/home/layout"),true);
+  assert.equal(relatedWrite("/api/notifications","/api/notifications/read"),true);
+  assert.equal(relatedWrite("/api/studies/runs","/api/compute/machines"),true);
+  assert.equal(relatedWrite(registry,"/api/ra/sessions/demo/approvals"),true);
   const unrelated = new Event("dozo:catalog-write");
   unrelated.detail = "/api/ra/settings";
   window.dispatchEvent(unrelated);

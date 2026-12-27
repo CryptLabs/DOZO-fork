@@ -20,7 +20,7 @@ from dozo.data import DatasetStore
 from dozo.hub import provider
 from dozo.hub.imports import Imports
 from dozo.hub.worker import Worker
-from dozo.training import TrainingQueue
+from dozo.training.queue import TrainingQueue
 from dozo.training.worker import run_once
 from scripts.research_backup import backup, restore
 import test_hub_imports as hub_fixture
@@ -30,7 +30,7 @@ class RecoveryDrill(unittest.TestCase):
     def test_recovered_study_keeps_its_request_key_and_both_revision_formats(self):
         import test_study_runs as fixtures
         from dozo.core.records import write_json
-        from dozo.robot_learning.evaluation import study_runs
+        from dozo.robot_learning.evaluation import study_records, study_runs
 
         fixture = fixtures.StudyRunTests()
         fixture.setUp()
@@ -45,7 +45,7 @@ class RecoveryDrill(unittest.TestCase):
         old = fixture.wait(fixture.launch(flips=3))
         old["code_revision"] = {"source": "release", "revision": "a" * 64, "dirty": False}
         old.pop("runtime_environment")
-        write_json(study_runs.run_folder(fixture.root, old["id"]) / "job.json", old)
+        write_json(study_records.run_folder(fixture.root, old["id"]) / "job.json", old)
         with tempfile.TemporaryDirectory() as tmp:
             archive, recovered = (Path(tmp).resolve() / name for name in ("archive", "restored"))
             receipt = backup(fixture.root, archive)
@@ -53,10 +53,10 @@ class RecoveryDrill(unittest.TestCase):
             replay = study_runs.launch(recovered, "alpha", "alice", body)
             self.assertEqual(replay, completed)
             for expected in (old, completed):
-                folder, job = study_runs.get(recovered, "alpha", expected["id"])
+                folder, job = study_records.get(recovered, "alpha", expected["id"])
                 self.assertEqual(job, expected)
-                self.assertEqual(study_runs.verify(folder, job), expected["artifact_sha256"])
-            self.assertEqual(len(study_runs.runs(recovered, "alpha")), 2)
+                self.assertEqual(study_records.verify(folder, job), expected["artifact_sha256"])
+            self.assertEqual(len(study_records.runs(recovered, "alpha")), 2)
 
     def test_restore_roles_lineage_media_metrics_and_pinned_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:

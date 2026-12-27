@@ -1,4 +1,5 @@
 """Non-secret idle policy for the numerical worker and socket-activated Studio on this host."""
+from contextlib import nullcontext
 import fcntl
 import hashlib
 import json
@@ -27,7 +28,8 @@ def read_policy(root):
     return {"values": values, "revision": revision}
 
 
-def save_policy(root, expected, values):
+def save_policy(root, expected, values, *, ownership=nullcontext()):
+    """Compare the revision and store the timers. ``ownership`` rechecks the administrator around the write."""
     from dozo.core.research_config import ConfigChanged
     validate(values)
     folder = root / "var"
@@ -37,5 +39,6 @@ def save_policy(root, expected, values):
         if read_policy(root)["revision"] != expected:
             raise ConfigChanged("The node policy changed. Reload it before saving.")
         # Studio runs under a separate identity and reads these two non-secret timers.
-        write_json(folder / "node-reclamation.json", values, mode=0o644, sort_keys=True)
+        with ownership:
+            write_json(folder / "node-reclamation.json", values, mode=0o644, sort_keys=True)
         return read_policy(root)

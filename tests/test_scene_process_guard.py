@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from dozo.core.child_process import child_exit_code, signal_child_group
 from dozo.core.research_config import ConfigChanged
-from dozo.scenes import SceneStore, policy_registry, runtime
+from dozo.scenes import SceneStore, policy_registry, process_guard, runtime
 from dozo.training import vla_runs
 
 
@@ -69,6 +69,10 @@ class SceneProcessGuardTests(unittest.TestCase):
                 ],
             }
         )
+        # The cards of the host that runs the tests must not decide the outcome.
+        cards = patch.object(runtime.gpu_devices, "inventory", return_value=[])
+        cards.start()
+        self.addCleanup(cards.stop)
         self.gpu = self.root / "logs/simulation-gpu.lock"
         self.release_docker = self.root / "allow-docker-cleanup"
         # Never run a real Docker operation, including when an assertion fails.
@@ -179,6 +183,16 @@ time.sleep(30)
             signal_child_group(child.pid, signal.SIGKILL)
             self.assertEqual(child_exit_code(child.pid, block=True), -signal.SIGKILL)
             self.assertEqual(child.wait(), -signal.SIGKILL)
+
+    def test_cleanup_accepts_only_run_containers(self):
+        settings = {"command_timeout_s": 5, "retry_delay_s": 0.01}
+        for name in ("web-mujoco-123456abcdef", "scene-run-1", "postgres"):
+            with self.assertRaises(ValueError):
+                process_guard.remove_container(name, settings)
+        removed = subprocess.CompletedProcess([], 0, stderr="")
+        with patch.object(process_guard.subprocess, "run", return_value=removed) as command:
+            process_guard.remove_container("web-workcell-123456abcdef", settings)
+        self.assertEqual(command.call_args.args[0], ["docker", "rm", "-f", "dozo-web-workcell-123456abcdef"])
 
     def test_isaac_keeps_both_leases_while_cleaning_only_its_container(self):
         import json

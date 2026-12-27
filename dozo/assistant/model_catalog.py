@@ -175,7 +175,7 @@ def fetch(provider, key, profile, details=None):
     spec = profile["providers"][provider]
     endpoint = spec["models_url"]
     catalog_format = spec.get("catalog_format")
-    if catalog_format not in ("anthropic", "google", "bearer"):
+    if catalog_format not in registry.CATALOG_FORMATS:
         raise CatalogError("Unknown model catalog format.")
     params = {}
     headers = {"Accept": "application/json", **registry.key_headers(spec, key)}

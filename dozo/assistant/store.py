@@ -26,7 +26,7 @@ grants; the functions here trust it for those checks and only scope rows by the 
 ``routes`` reads settings and keys to admit a turn, ``runner`` records spend, and ``web/preview_server.py`` starts
 ``start_catalog_maintenance``.
 """
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import copy
 import fcntl
 import hashlib
@@ -393,7 +393,7 @@ def settings(root, user, workspace):
     return {"workspace": team, "personal": mine}
 
 
-def save_batch(root, user, workspace, changes):
+def save_batch(root, user, workspace, changes, *, ownership=nullcontext(), admission=nullcontext):
     """Save one or both scopes when each names the revision it read.
 
     The write takes the process settings lock and ``BEGIN IMMEDIATE``. A stale
@@ -409,6 +409,9 @@ def save_batch(root, user, workspace, changes):
         changes (dict): Keys are a non-empty subset of ``"workspace"`` and
             ``"account"``. Each value is ``{"values": dict, "revision": int}``.
             ``values`` must be a complete settings object for that scope.
+        ownership: Rechecks the caller's access after the provider checks. It
+            is held until the commit.
+        admission: Access check for a local key before probing its server.
 
     Returns:
         dict: The same shape as ``settings`` after the commit. Each saved
@@ -431,9 +434,9 @@ def save_batch(root, user, workspace, changes):
             saved = _view("workspace", _row(db, "workspace", workspace, user))["values"]["providers"]
         for provider, setting in values["providers"].items():
             if setting["enabled"] and not saved.get(provider, {}).get("enabled") and \
-                    not provider_verified(root, user, workspace, provider, values, saved):
+                    not provider_verified(root, user, workspace, provider, values, saved, admission=admission):
                 raise ValueError(f"Verify {profile()['providers'][provider]['label']} before turning it on.")
-    with _lock, _db(root) as db:
+    with ownership, _lock, _db(root) as db:
         db.execute("BEGIN IMMEDIATE")
         catalogs = provider_catalogs(root, workspace)
         for scope in ("workspace", "account"):
@@ -520,7 +523,7 @@ def check_endpoint(url):
         raise ValueError("Choose a local model endpoint allowed by the deployment profile.")
 
 
-def provider_verified(root, user, workspace, provider, values, saved):
+def provider_verified(root, user, workspace, provider, values, saved, *, admission=nullcontext):
     """Whether a provider has shown it works, so a workspace may turn it on.
 
     Args:
@@ -530,6 +533,7 @@ def provider_verified(root, user, workspace, provider, values, saved):
         provider (str): A provider in ``profile()["providers"]``.
         values (dict): The submitted workspace values. Local reads its server from them.
         saved (dict): Previously stored providers, including the endpoint that owns any legacy Local key.
+        admission: Access check for a local key before probing its server.
 
     Returns:
         bool: Hosted, the saved key fetched a model list. Local, the server answers. Plan, it is open to
@@ -544,7 +548,8 @@ def provider_verified(root, user, workspace, provider, values, saved):
         url = values["providers"]["local"]["base_url"]
         check_endpoint(url)
         previous = saved["local"]["base_url"]
-        return bool(local_servers.scan([url], lambda endpoint: local_key(root, workspace, endpoint, previous))[0]["running"])
+        return bool(local_servers.scan([url], lambda endpoint: local_key(
+            root, workspace, endpoint, previous, admission=admission))[0]["running"])
     state = plans.status(provider)
     return plan_allowed(root, provider, user) and state["installed"] and state["sign_in"] not in (None, "signed-out")
 
@@ -807,12 +812,34 @@ def _key_update(root):
         yield _read_keys(root)
 
 
+def forget(root, workspace=None, user=None):
+    """Forget one retired account or workspace after its directory transaction commits."""
+    from . import conversations
+
+    if bool(workspace) == bool(user):
+        raise ValueError("Specify one retired workspace or account.")
+    with _key_update(root) as stored:
+        if workspace:
+            stored.pop(workspace, None)
+        else:
+            for providers in stored.values():
+                for provider, record in list(providers.items()):
+                    if record.get("updated_by") == user:
+                        del providers[provider]
+        _write_keys(root, stored)
+    with _db(root) as db:
+        column = "workspace" if workspace else "account"
+        for table in ("settings", "spend"):
+            db.execute(f"DELETE FROM {table} WHERE {column}=?", (workspace or user,))
+    conversations.forget(root, workspace, user)
+
+
 def _write_keys(root, stored):
     """Durably replace keys.json with a private file."""
     write_json(_keys_path(root), stored)
 
 
-def set_key(root, user, workspace, provider, key, endpoint=None):
+def set_key(root, user, workspace, provider, key, endpoint=None, *, ownership=nullcontext()):
     """Set or clear one workspace provider key.
 
     A changed key drops the previous catalog. The same key keeps ``catalog``.
@@ -829,6 +856,7 @@ def set_key(root, user, workspace, provider, key, endpoint=None):
         endpoint (str | None): Local only: the server in
             ``worker.local_endpoints`` the key belongs to. Omitted, it is the
             workspace's Local server.
+        ownership: Rechecks the caller's access around the write.
 
     Returns:
         dict: ``key_status`` for the workspace after the write.
@@ -852,17 +880,25 @@ def set_key(root, user, workspace, provider, key, endpoint=None):
                     endpoint = _view("workspace", _row(db, "workspace", workspace, ""))["values"]["providers"][provider]["base_url"]
             endpoint = _base_url(endpoint)
             check_endpoint(endpoint)
-    with _key_update(root) as stored:
+    with ownership as allowed, _key_update(root) as stored:
         team = stored.setdefault(workspace, {})
         if key is None:
             team.pop(provider, None)
         else:
             old = team.get(provider, {})
+            if old.get("key") == key:
+                _require_key_owner(allowed, workspace, old)
             team[provider] = {**(old if old.get("key") == key and old.get("endpoint") == endpoint else {"catalog": {}}),
                               "key": key, "hint": key[-4:] if len(key) > 8 else None, "updated_at": time.time(),
                               "updated_by": user, **({"endpoint": endpoint} if endpoint else {})}
         _write_keys(root, stored)
     return key_status(root, workspace)
+
+
+def _require_key_owner(allowed, workspace, entry):
+    """A shared credential must still belong to an owner whose retirement is not pending."""
+    if allowed is not None and not allowed(workspace, entry.get("updated_by")):
+        raise ValueError("This provider key is unavailable. An editor can replace it in Settings.")
 
 
 def _catalog_due(catalog):
@@ -907,7 +943,7 @@ def _enabled_provider(root, workspace, provider):
     return team["providers"][provider]["enabled"]
 
 
-def refresh_catalog(root, workspace, provider, *, expected_key=None, scheduled=False):
+def refresh_catalog(root, workspace, provider, *, expected_key=None, scheduled=False, ownership=nullcontext()):
     """Fetch one provider's model list and store it on the key entry.
 
     The HTTP call runs outside the settings lock. A second caller for the same
@@ -924,6 +960,9 @@ def refresh_catalog(root, workspace, provider, *, expected_key=None, scheduled=F
         scheduled (bool): When true, skip if a fetch is already running, the
             catalog is not due, or the provider is disabled. A manual refresh
             passes false and raises when no key is saved.
+        ownership: Rechecks the caller's access when the fetch is admitted. The
+            gateway supplies a context yielding a check for the current workspace
+            and key owner. A running fetch is not stopped.
 
     Returns:
         None. On success ``catalog["models"]`` becomes ``list[str]`` from
@@ -935,7 +974,7 @@ def refresh_catalog(root, workspace, provider, *, expected_key=None, scheduled=F
         RuntimeError: A joined in-flight request is still running after 30 seconds.
     """
     _choice(provider, hosted(), "hosted provider")
-    with _key_update(root) as stored:
+    with ownership as allowed, _key_update(root) as stored:
         entry = stored.get(workspace, {}).get(provider)
         if expected_key is not None and (not entry or entry["key"] != expected_key):
             return
@@ -943,6 +982,13 @@ def refresh_catalog(root, workspace, provider, *, expected_key=None, scheduled=F
             if scheduled:
                 return
             raise ValueError("Save a provider key before refreshing its models.")
+        # Check the current owner, under the key lock, even if the key changed during this scan.
+        try:
+            _require_key_owner(allowed, workspace, entry)
+        except ValueError:
+            if scheduled:
+                return
+            raise
         key = entry["key"]
         catalog = entry["catalog"]
         active = _catalog_requests.get(catalog.get("request"))
@@ -989,13 +1035,14 @@ def refresh_catalog(root, workspace, provider, *, expected_key=None, scheduled=F
             _catalog_requests.pop(request).set()
 
 
-def refresh_due_catalogs(root, stop):
+def refresh_due_catalogs(root, stop, admission=nullcontext):
     """Refresh every due hosted catalog, one provider at a time.
 
     Args:
         root: Research data root.
         stop (threading.Event): Checked between providers. A set event returns
             before the next fetch. It does not cancel the fetch already running.
+        admission: A context factory for checking ownership at each scheduled fetch.
 
     Returns:
         None.
@@ -1008,10 +1055,10 @@ def refresh_due_catalogs(root, stop):
     for workspace, provider in pending:
         if stop.is_set():
             return
-        refresh_catalog(root, workspace, provider, scheduled=True)
+        refresh_catalog(root, workspace, provider, scheduled=True, ownership=admission())
 
 
-def start_catalog_maintenance(root):
+def start_catalog_maintenance(root, *, before_scan=None):
     """Start the single background refresher for this gateway process.
 
     The thread is named ``assistant-model-catalogs`` and is a daemon. It sleeps
@@ -1021,6 +1068,8 @@ def start_catalog_maintenance(root):
 
     Args:
         root: Research data root.
+        before_scan: Optional directory cleanup returning an admission context
+            factory. The gateway verifies each key against pending retirements.
 
     Returns:
         threading.Event: Set it to ask the loop to stop after the current wait
@@ -1040,7 +1089,8 @@ def start_catalog_maintenance(root):
         """
         while not stop.is_set():
             try:
-                refresh_due_catalogs(root, stop)
+                admission = before_scan() if before_scan is not None else nullcontext
+                refresh_due_catalogs(root, stop, admission)
             except (OSError, ValueError, sqlite3.Error):
                 logging.warning("Assistant model catalog maintenance could not read or save its workspace state.")
             stop.wait(max(1, profile()["worker"]["catalog_scan_s"]))
@@ -1048,7 +1098,16 @@ def start_catalog_maintenance(root):
     return stop
 
 
-def local_key(root, workspace, endpoint, default_endpoint):
+def route_credential(root, workspace, provider, *, allowed=None, endpoint=None, default_endpoint=None):
+    """Read a key and its owner together while the gateway holds the admission transaction."""
+    entry = _read_keys(root).get(workspace, {}).get(provider)
+    if not entry or (provider == "local" and entry.get("endpoint", default_endpoint) != endpoint):
+        return None, None
+    _require_key_owner(allowed, workspace, entry)
+    return entry["key"], entry.get("updated_by")
+
+
+def local_key(root, workspace, endpoint, default_endpoint, *, admission=nullcontext):
     """The workspace's local key, only when it was saved for ``endpoint``.
 
     Args:
@@ -1056,14 +1115,14 @@ def local_key(root, workspace, endpoint, default_endpoint):
         workspace (str): Workspace id.
         endpoint (str): The server a request goes to.
         default_endpoint (str): The workspace's Local server. A key saved before keys named their server belongs to it.
+        admission: Gateway transaction for the credential lookup, released before the probe.
 
     Returns:
         str | None: The key, or None when none is saved or it belongs to another server.
     """
-    entry = _read_keys(root).get(workspace, {}).get("local")
-    if not entry or entry.get("endpoint", default_endpoint) != endpoint:
-        return None
-    return entry["key"]
+    with admission() as allowed:
+        return route_credential(root, workspace, "local", allowed=allowed, endpoint=endpoint,
+                                default_endpoint=default_endpoint)[0]
 
 
 def provider_key(root, workspace, provider):

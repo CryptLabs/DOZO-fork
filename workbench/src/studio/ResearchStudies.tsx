@@ -22,11 +22,12 @@ export function ResearchStudies({revision,operator}:{revision:string;operator:bo
   const [comparison,setComparison] = useState("");
   const [trial, pick] = useState<number|null>(null);
   const [launchOpen, setLaunchOpen] = useState(false), [recording,setRecording] = useState("");
+  const [control,setControl] = useState("");
   const [prior,setPrior] = useState(false), [busy,setBusy] = useState(false), [error,setError] = useState("");
   const [transferScene,setScene] = useState(""), [contact,setContact]=useState("");
   const transfer=usePoll<{scenes:{id:string;name:string}[];calibrations:{calibration_id:string;source:string}[]}>(launchOpen&&operator?path+"/transfer-inputs":null,site.ui.catalog_poll_ms);
   const [refresh,bump] = useState(0);
-  const list = usePoll<{studies:{id:string;title:string}[]; jobs:Campaign[]}>(open ? path : null, launchOpen ? site.ui.run_poll_ms : site.ui.catalog_poll_ms, refresh);
+  const list = usePoll<{studies:{id:string;title:string;source_run?:string|null;transfer_scene_id?:string|null;prior_card?:boolean}[]; jobs:Campaign[]}>(open ? path : null, site.ui.run_poll_ms, refresh, true, {active: value => value.jobs.some(running)});
   const sources=usePoll<{runs:SceneRun[]}>(launchOpen && operator ? sceneApi+"/runs" : null,site.ui.catalog_poll_ms);
   const demos=(sources.data?.runs??[]).filter(r=>r.mode==="demonstrate"&&r.engine==="mujoco"&&r.state==="completed"&&r.task_id==="roarm.grasp-yellow-cube-hold.v1");
   async function send(url:string, data:Record<string,unknown>) {
@@ -40,6 +41,11 @@ export function ResearchStudies({revision,operator}:{revision:string;operator:bo
   const base = path + "/" + encodeURIComponent(id);
   const result = usePoll<Study>(open && id ? base : null, site.ui.catalog_poll_ms);
   const study = result.data?.id === id ? result.data : null;
+  const reuse = prior && study?.card?.status === "verified";
+  // A control has no prior card. The server refuses the others, and a control with another test scene or contact fit.
+  const plain = (list.data?.studies??[]).filter(s=>!s.prior_card);
+  const controls = plain.filter(s=>s.source_run===recording&&(s.transfer_scene_id??"")===transferScene);
+  const matched = reuse && controls.some(s=>s.id===control) ? control : "";
   const row = trial !== null ? study?.trials[trial] : null;
   return <details open={open} onToggle={e => toggle(e.currentTarget.open)} className="world-evaluation">
     <summary>Policy improvement studies</summary>
@@ -59,15 +65,21 @@ export function ResearchStudies({revision,operator}:{revision:string;operator:bo
             <option value="">Choose an accepted material fit</option>
             {transfer.data?.calibrations.map(c=><option value={c.calibration_id} key={c.calibration_id}>{c.source} · {c.calibration_id.slice(0,8)}</option>)}</Select></label>}
           {transfer.error && <p role="alert">{transfer.error}</p>}
-          <label><input type="checkbox" disabled={!study?.card||study.card.status!=="verified"||busy} checked={prior && study?.card?.status==="verified"} onChange={e=>setPrior(e.target.checked)}/> Reuse the selected study’s validated procedure</label>
+          <label><input type="checkbox" disabled={!study?.card||study.card.status!=="verified"||busy} checked={Boolean(reuse)} onChange={e=>setPrior(e.target.checked)}/> Reuse the selected study’s validated procedure</label>
+          {reuse && recording && <label className="field">Matched control study<Select aria-label="Matched control study" value={matched} onValueChange={setControl}>
+            <option value="">None. Draw new layouts</option>
+            {controls.map(s=><option value={s.id} key={s.id}>{s.title}</option>)}</Select>
+            <span className="label">Choose a study without a prior card that used the same recording, test scene and contact calibration. The new study repeats its seed, layouts and settings, so you can compare the effect of the card.</span></label>}
           <p className="label">Reserve unseen layouts, train on GPU, review development failures and compare against equal-budget random demonstrations. You can close this window during training.</p>
-          <button className="btn sm" disabled={!recording||Boolean(transferScene&&!contact)||busy||list.data?.jobs.some(running)} onClick={()=>void send(path+"/jobs",{run_id:recording,...(transferScene&&{transfer:{scene_id:transferScene,calibration_id:contact}}),...(prior&&study?.card?.status==="verified"&&{skill_study:id})})}>Start policy study</button>
-          {list.data?.jobs.map(job=><p key={job.id}>{job.id.slice(-8)} · {job.state} · {job.stage} {job.message}
+          <button className="btn sm" disabled={!recording||Boolean(transferScene&&!contact)||busy||list.data?.jobs.some(running)} onClick={()=>void send(path+"/jobs",{run_id:recording,...(transferScene&&{transfer:{scene_id:transferScene,calibration_id:contact}}),...(reuse&&{skill_study:id,...(matched&&{control_study:matched})})})}>Start policy study</button>
+          {list.data?.jobs.filter(job=>job.state!=="unreadable").map(job=><p key={job.id}>{job.id.slice(-8)} · {job.state} · {job.stage} {job.message}
             {running(job)&&<button className="btn sm" disabled={busy} onClick={()=>void send(path+"/jobs/"+job.id+"/cancel",{})}>Cancel study</button>}
             {job.study && <button className="btn sm" onClick={()=>{select(job.study!);pick(null);}}>View result</button>}</p>)}
           {error && <p role="alert">{error}</p>}
         </>}
       </details>}
+      {list.data?.jobs.filter(job=>job.state==="unreadable").map(job=>
+        <p key={job.id} role="status">Campaign {job.id.slice(-8)} · Unreadable record. {job.message}</p>)}
       {!list.data && !list.error && <p role="status">Loading studies…</p>}
       {list.data && !list.data.studies.length && <p>No completed study has been published in this workspace.</p>}
       {list.data && list.data.studies.length > 0 && <label className="field">Study
@@ -91,7 +103,7 @@ export function ResearchStudies({revision,operator}:{revision:string;operator:bo
         <label>Matched no-card control
           <Select value={comparison} onValueChange={setComparison}>
             <option value="">Choose a comparison study</option>
-            {list.data?.studies.filter(s=>s.id!==study.id).map(s=><option value={s.id} key={s.id}>{s.title}</option>)}
+            {plain.filter(s=>s.id!==study.id).map(s=><option value={s.id} key={s.id}>{s.title}</option>)}
           </Select>
         </label>
           {/^(study-[0-9a-f]{64})$/.test(comparison) && <a href={base+"/compare/"+comparison} target="_blank" rel="noreferrer">Inspect matched held-out card effect</a>}

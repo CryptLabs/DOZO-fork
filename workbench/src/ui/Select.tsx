@@ -24,7 +24,7 @@ export function Select({ id, className = "", value, onValueChange, disabled, chi
   });
   // The menu renders in a portal, so it cannot inherit the trigger's size: both carry the same data-size.
   const size = /(^|\s)input(\s|$)/.test(className) ? "form" : "compact";
-  const selected = items.find((item) => item.value === String(value ?? "")) ?? items[0];
+  const selected = items.find((item) => item.value === String(value ?? ""));
   // Radix reserves an empty value for its placeholder. Prefix every real key so that
   // “All”/“None” remain selectable without colliding with any user-supplied value.
   return (
@@ -34,7 +34,7 @@ export function Select({ id, className = "", value, onValueChange, disabled, chi
         if (open && trigger) setPortal(trigger.closest("dialog[open], [data-select-root]") ?? trigger.ownerDocument.fullscreenElement ?? trigger.ownerDocument.body);
       }} disabled={disabled || !items.length}>
       <Menu.Trigger ref={setTrigger} id={id} type="button" value={selected?.value ?? ""} {...aria} data-size={size} className={`dozo-select ${className}`.trim()}>
-        <span className="dozo-select-text">{selected?.label ?? "No options"}</span>
+        <span className="dozo-select-text">{selected?.label ?? (items.length ? "Select an option" : "No options")}</span>
         <Menu.Icon asChild><Icon className="dozo-select-arrow" name="down" size={13} /></Menu.Icon>
       </Menu.Trigger>
       <Menu.Portal container={portal}>

@@ -20,11 +20,12 @@ it is the detached worker that executes one admitted run (see ``execute``).
 """
 import argparse
 import errno
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
 from functools import lru_cache
 import fcntl
-import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -40,17 +41,17 @@ import time
 import uuid
 
 from dozo.robot_learning import registry as learning
-from dozo.core.records import write_json as write
+from dozo.core.records import digest_json as digest, file_hash, write_json as write
+from dozo.core.paths import RUN_ID, vla_run_path as run_path
+from .cards import artifact_manifest, _vla_card_raw, vla_card, vla_guard
 from dozo.data.integrity import IntegrityError
 from dozo.data.native import open_native
 from dozo.core.child_process import signal_child_group
 from dozo.training import gpu_devices, registry_index
 from dozo.robot_learning.training.publisher import registry as foundation
 from dozo.core.research_config import ConfigChanged, ConfigError, recorded_settings
-from dozo.simulation.protocols import digest
 
 from dozo.core.paths import CONFIG_DIR as CONFIG, PACKAGE_ROOT as PACKAGE
-RUN_ID = re.compile(r"vla-[a-f0-9]{32}")
 ACTIVE = {"starting", "running"}
 # Public artifact names, as used in /files/<name> links, mapped to their file in the run folder.
 FILES = {"configuration": "config.json", "metrics": "metrics.jsonl", "report": "report.json",
@@ -64,15 +65,6 @@ MODULE = {"foundation": "dozo.robot_learning.training.publisher.runner", "finetu
 def read(path):
     """Parse a JSON file. Raises OSError or ValueError when it is missing or malformed."""
     return json.loads(path.read_bytes())
-
-
-def file_digest(path):
-    """The hex SHA-256 of a file, read in 1 MiB blocks."""
-    with path.open("rb") as stream:
-        h = hashlib.sha256()
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-        return h.hexdigest()
 
 
 def catalog(source=CONFIG):
@@ -260,20 +252,6 @@ def readiness(profile, config):
     return {"ready": True, "message": "Bundled policy trainer available"}
 
 
-def run_path(root, identity):
-    """The folder of run ``identity``, which need not exist.
-
-    Raises KeyError for a value that is not a run ID and IntegrityError when the folder is a symbolic link.
-    Applies no workspace rule.
-    """
-    if not isinstance(identity, str) or not RUN_ID.fullmatch(identity):
-        raise KeyError("Unknown VLA run")
-    folder = root / "var/dozo/vla/runs" / identity
-    if folder.is_symlink():
-        raise IntegrityError("Invalid VLA run directory")
-    return folder
-
-
 def locked(file):
     """True when another process holds an exclusive lock on ``file``.
 
@@ -318,7 +296,6 @@ def record(folder, *, historical=False):
         except (OSError, KeyError, ValueError, IntegrityError):
             item["dataset_sha256"] = None
     if item["has_checkpoint"]:
-        from .checkpoints import _vla_card_raw, vla_card
         item["checkpoint_card"] = _vla_card_raw(folder) if historical else vla_card(folder)
         if historical and item["checkpoint_card"].get("purge_pending"):
             return None
@@ -370,20 +347,52 @@ def newest_first(job):
     return job["created_at"], bool(job.get("parent_artifact_digest")), job["id"]
 
 
+# The identity of each damaged job.json that was logged, by folder. The lists are polled.
+_damaged = {}
+
+
+def damage(exc):
+    """What readers of a damaged record are told.
+
+    A failed check, such as that of an interrupted purge, says what is wrong. A parser error does not.
+    """
+    return str(exc) if isinstance(exc, (IntegrityError, ConfigChanged)) else (
+        "The stored record of this run cannot be read. Restore its job.json or checkpoint-card.json from a backup.")
+
+
+def unreadable(folder, stamp, exc):
+    """The list row of a run whose record is damaged. It carries every field that the list pages read."""
+    return dict(dict.fromkeys(("kind", "recipe", "suite", "parent_id", "created_at")), id=folder.name, state="unreadable",
+                label="Unreadable record", has_checkpoint=False, cancel_requested=False, updated_at=stamp[2] / 1e9, error=damage(exc))
+
+
 def listed_runs(root, project, include=None):
-    """Every readable run, newest first (see ``newest_first``).
+    """Every run, newest first (see ``newest_first``).
 
     ``include(run_id)`` is the workspace filter from the resource scope; an evaluation is listed only when
-    its parent checkpoint's run is visible too. None lists every run.
+    its parent checkpoint's run is visible too. None lists every run. A damaged record is logged once and
+    returned after the others as a row in the state ``unreadable``.
     """
-    runs = []
+    runs, damaged = [], []
     for folder in (root / "var/dozo/vla/runs").glob("vla-*"):
         if include and not include(folder.name):
             continue
-        item = listed_run(folder, project)
-        if item is not None and (not include or item.get("kind") != "benchmark" or include(item.get("parent_id"))):
+        try:
+            item = listed_run(folder, project)
+            if item is not None and (type(item["created_at"]) not in (int, float) or not isinstance(item["kind"], str)):
+                raise ValueError("Invalid creation time or kind")
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            stamp = registry_index.stamp(folder / "job.json")
+            if stamp is None:
+                continue  # Removed while the list was read.
+            if _damaged.get(folder) != stamp:
+                _damaged[folder] = stamp
+                logging.getLogger(__name__).warning("VLA run %s has an unreadable record (%s)", folder.name, type(exc).__name__)
+            damaged.append(unreadable(folder, stamp, exc))
+            continue
+        if item is not None and (not include or item["kind"] != "benchmark" or include(item.get("parent_id"))):
             runs.append(item)
-    return sorted(runs, key=newest_first, reverse=True)
+    return sorted(runs, key=newest_first, reverse=True) + sorted(damaged, key=lambda row: row["id"])
 
 
 def _notice_receipt(folder):
@@ -525,16 +534,8 @@ def inventory(folder):
     candidates =[folder / name for name in FILES.values() if name != "artifacts.json"]
     for name in ("checkpoint", "replays"):
         candidates.extend((folder / name).rglob("*"))
-    return {p.relative_to(folder).as_posix(): file_digest(p) for p in sorted(candidates)
+    return {p.relative_to(folder).as_posix(): file_hash(p) for p in sorted(candidates)
             if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(folder.resolve())}
-
-
-def artifact_manifest(folder, job):
-    """The sealed ``artifacts.json``; raises IntegrityError when it no longer matches ``artifact_digest``."""
-    manifest = read(folder / "artifacts.json")
-    if digest(manifest) != job.get("artifact_digest"):
-        raise IntegrityError("VLA artifact inventory failed its digest check")
-    return manifest
 
 
 def checkpoint(folder, expected=None, *, foundation_model=None, verify_weights=True):
@@ -585,7 +586,7 @@ def checkpoint(folder, expected=None, *, foundation_model=None, verify_weights=T
         if name.startswith("checkpoint/") or name in ("config.json", "profile.json", "dataset.json", "report.json"):
             path = folder / name
             if not path.is_file() or path.is_symlink() or (
-                    (verify_weights or not name.startswith("checkpoint/")) and file_digest(path) != sha):
+                    (verify_weights or not name.startswith("checkpoint/")) and file_hash(path) != sha):
                 raise IntegrityError(f"Parent artifact failed verification: {name}")
     return job
 
@@ -615,7 +616,7 @@ def resource(folder, job, name, *, verify=True):
         snapshot(folder, job)
     if job["state"] == "completed":
         manifest = artifact_manifest(folder, job)
-        if name != "manifest" and (filename not in manifest or (verify and file_digest(path) != manifest[filename])):
+        if name != "manifest" and (filename not in manifest or (verify and file_hash(path) != manifest[filename])):
             raise IntegrityError("VLA artifact failed verification")
     return path
 
@@ -734,10 +735,16 @@ def detail(root, identity):
     """One run for ``GET /api/training/vla/runs/<id>``: the record, its evidence and ``artifact_links``.
 
     A completed run's evidence is cached in the registry index, keyed by the record and the stamps of its
-    source files. Raises KeyError for an unknown run; the gateway has already authorized the run ID.
+    source files. Raises KeyError for an unknown run and IntegrityError for a damaged record; the gateway has
+    already authorized the run ID.
     """
     folder = run_path(root, identity)
-    item = record(folder)
+    try:
+        item = record(folder)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        if not (folder / "job.json").is_file():
+            raise
+        raise IntegrityError(damage(exc)) from exc
     links = {"catalog": f"/api/training/vla/runs/{identity}/files/catalog"}
     for name, filename in FILES.items():
         if (folder / filename).is_file():
@@ -779,6 +786,31 @@ def _require_staging_space(directory, required_bytes):
                             f"and an available file entry ({available} bytes free). Check the run volume and quota.")
 
 
+@contextmanager
+def _staging(directory):
+    """Yield a folder for the inputs of one launch and first remove the folders of launches that were killed."""
+    # The common lock keeps another process from judging a new folder before its own lock is held.
+    with (directory.parent / "prepare.lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        for folder in directory.glob(".prepare-*"):
+            try:
+                with (folder / "lock").open("rb") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    shutil.rmtree(folder, ignore_errors=True)
+            except FileNotFoundError:
+                # Left by a release that held no lock. Its launch may still copy when the folder is recent.
+                with suppress(OSError):
+                    if time.time() - folder.stat().st_mtime > 86400:
+                        shutil.rmtree(folder, ignore_errors=True)
+            except OSError:
+                continue  # In use.
+        temporary = TemporaryDirectory(prefix=".prepare-", dir=directory)
+        lock = (Path(temporary.name) / "lock").open("wb")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    with lock, temporary:  # The folder goes first, while its lock is still held.
+        yield Path(temporary.name)
+
+
 def pin_scene_recording(root, run_id, target):
     """Snapshot manifested bytes into the training run before admitting the worker.
 
@@ -807,7 +839,7 @@ def pin_scene_recording(root, run_id, target):
             raise IntegrityError("Missing or invalid pinned scene input: " + name)
         _require_staging_space(target, source.stat().st_size)
         shutil.copyfile(source, dest)
-        if file_digest(dest) != expected:
+        if file_hash(dest) != expected:
             raise IntegrityError("Scene input differs from the finalized recording: " + name)
     copy("demonstrations.json", status.get("demonstrations_sha256"))
     manifest = read(target / "demonstrations.json")
@@ -856,14 +888,17 @@ def launch(root, body, vla_revision, config, gpu_status, *, on_create=None, work
         raise
 
 
-def _launch(root, body, vla_revision, config, gpu_status, on_create, workspace, identity):
-    """Validate, pin inputs, reserve GPUs and start the detached worker for one run.
+@dataclass(frozen=True)
+class _PreparedRun:
+    """Inputs, worker interpreter and devices to reserve for a detached GPU worker."""
 
-    Order matters: catalog and settings revisions are checked first, then the parent checkpoint (held
-    by its guard against purge), runtime readiness and GPU allocation, then scene inputs are staged on
-    the run volume. The GPUs are reserved and rechecked, and both revisions checked again, before the
-    run folder is created and ``owner.lock`` taken. The worker inherits the GPU and owner leases.
-    """
+    protocol: dict
+    worker_python: str
+    cards: list
+    fields: dict
+
+
+def _operation(body):
     kind = body.get("kind")
     if kind not in MODULE:
         raise ValueError("Select a registered training or benchmark operation")
@@ -880,77 +915,121 @@ def _launch(root, body, vla_revision, config, gpu_status, on_create, workspace, 
         fields.update(selection)
     if set(body) - {"gpu_indices", "wall_time_s"} != fields or not isinstance(body.get(key), str):
         raise ValueError("Choose a registered protocol and compatible checkpoint")
+    return kind, key, group
+
+
+def _openvla_cards(profile, body, native, protocol, devices):
+    kind = body["kind"]
+    ready = readiness(profile, native)
+    if not ready["ready"]:
+        raise ConfigChanged(ready["message"])
+    cards = gpu_devices.allocation(devices, body.get("gpu_indices"), profile["gpu_index"],
+                                   distributed=kind == "finetune" and "multi_gpu" in learning.policy_spec(protocol, "finetune")["capabilities"])
+    if len(cards) > 1 and not gpu_devices.supports_ddp(profile["python"]):
+        raise ConfigChanged("The installed OpenVLA runtime requires NCCL for multi-GPU training.")
+    return cards
+
+
+def _prepare_finetune(profile, body, target, protocol):
+    scene_recipe = protocol.get("input") == "scene_demonstrations"
+    if scene_recipe != bool({"scene_run_id", "world_sources", "physical_sources"} & body.keys()):
+        raise ValueError("RGB-action recipes require an eligible demonstration source")
+    devices = gpu_devices.inventory(refresh=True)
+    cards = _openvla_cards(profile, body, protocol, protocol, devices)
+    fields = dict(label=target["label"], parent_artifact_digest=None)
+    return _PreparedRun(protocol, profile["python"], cards, fields)
+
+
+def _prepare_foundation(root, workspace, profile, body, configs):
+    protocol = configs.get(body["recipe"], {})
+    if not protocol.get("model") or not protocol.get("stage"):
+        raise ValueError("Choose a published foundation-model stage")
+    model, stage = protocol["model"], protocol["stage"]
+    label = model["label"] + (" · Pre-training" if stage == "pretrain" else " · Fine-tuning")
+    devices = gpu_devices.inventory(refresh=True)
+    worker_python = sys.executable
+    current = foundation.preflight(root, workspace, model, stage, body["dataset_id"],
+                                   devices=devices, home=protocol["home"], parameters=body.get("parameters"))
+    if not current["ready"]:
+        raise ConfigChanged(current["message"])
+    cards = gpu_devices.allocation(devices, body.get("gpu_indices"), profile["gpu_index"],
+                                   distributed=current["max_gpus"] != 1)
+    if (len(cards) < current["min_gpus"] or
+        current["max_gpus"] is not None and len(cards) > current["max_gpus"] or
+        sum(c["memory_mib"] for c in cards) < current["min_total_memory_gib"] * 1024 or
+        any(c["memory_mib"] < current["min_memory_gib"] * 1024 for c in cards)):
+        raise ConfigChanged("The selected cards do not meet the native recipe requirements")
+    binding = foundation.read_binding(root, workspace, model["id"], stage, body["dataset_id"])
+    selected = foundation.with_parameters(model["stages"][stage], binding, body.get("parameters", {}))
+    context = foundation.context(Path(protocol["home"]), model, stage, selected, root, len(cards))
+    foundation.adapter(model).validate(context)
+    protocol = {**protocol, "binding": binding}
+    if body.get("parameters"):
+        protocol["parameters"] = body["parameters"]
+    job = dict(label=label, parent_artifact_digest=None)
+    if protocol.get("parameters"):
+        job["parameters"] = protocol["parameters"]
+    settings = {**model["stages"][stage].get("sample_settings", {}), **selected["settings"]}
+    job["requested_steps"] = settings.get("steps", settings.get("max_steps"))
+    job.update(binding_digest=digest(binding), dataset_sha256=binding["digest"], model_id=model["id"], stage=stage, dataset_id=binding["id"])
+    return _PreparedRun(protocol, worker_python, cards, job)
+
+
+def _prepare_benchmark(root, stack, profile, body, target, protocol):
+    scene_recipe = protocol.get("input") == "scene_demonstrations"
+    parent_folder = run_path(root, body["parent_id"])
+    if not (parent_folder / "job.json").is_file():
+        raise KeyError("Parent checkpoint not found")
+    stack.enter_context(vla_guard(parent_folder))
+    # The worker fully verifies weights immediately before inference. Keep multi-GB reads off the HTTP thread.
+    parent = checkpoint(parent_folder, foundation_model=protocol.get("foundation_model"),
+                        verify_weights=not protocol.get("foundation_model"))
+    if parent and not protocol.get("foundation_model") and parent.get("policy_id", "openvla") != "openvla":
+        raise ValueError("This benchmark requires an OpenVLA checkpoint")
+    if parent and bool(parent.get("scene_input")) != scene_recipe:
+        raise ValueError("The benchmark uses a different robot action space than this checkpoint")
+    native = snapshot(run_path(root, parent["id"]), parent) if parent else protocol
+    devices = gpu_devices.inventory(refresh=True)
+    worker_python = profile["python"]
+    if protocol.get("foundation_model"):
+        from dozo.robot_learning.evaluation.pi05_heldout import worker_context
+        ctx, _, _ = worker_context(protocol, native, parent_folder)
+        worker_python = str(ctx.python)
+        cards = gpu_devices.allocation(devices, body.get("gpu_indices"), profile["gpu_index"], distributed=False)
+        if cards[0]["memory_mib"] * 2**20 <= protocol["publisher_min_memory_gb_exclusive"] * 10**9:
+            raise ConfigChanged("The selected GPU lacks memory for the native π0.5 evaluator.")
+    else:
+        cards = _openvla_cards(profile, body, native, protocol, devices)
+    fields = dict(label=target["label"], parent_artifact_digest=parent["artifact_digest"] if parent else None)
+    return _PreparedRun(protocol, worker_python, cards, fields)
+
+
+def _launch(root, body, vla_revision, config, gpu_status, on_create, workspace, identity):
+    """Validate, pin inputs, reserve GPUs and start the detached worker for one run.
+
+    Order matters: catalog and settings revisions are checked first, then the parent checkpoint (held
+    by its guard against purge), runtime readiness and GPU allocation, then scene inputs are staged on
+    the run volume. The GPUs are reserved and rechecked, and both revisions checked again, before the
+    run folder is created and ``owner.lock`` taken. The worker inherits the GPU and owner leases.
+    """
+    kind, key, group = _operation(body)
     with ExitStack() as stack:
         (root / "logs").mkdir(parents=True, exist_ok=True)
         profile, configs, rev = catalog()
         if rev != vla_revision:
             raise ConfigChanged("Training and evaluation settings changed. Reload and review the selected protocol.")
         config.require_current()
-        target = next((o for o in profile[group] if o["id"] == body[key]), None)
         if kind == "foundation":
-            spec = configs.get(body[key], {})
-            if not spec.get("model") or not spec.get("stage"):
-                raise ValueError("Choose a published foundation-model stage")
-            model, stage = spec["model"], spec["stage"]
-            target = {"label": model["label"] + (" · Pre-training" if stage == "pretrain" else " · Fine-tuning")}
-        if target is None:
-            raise ValueError("Unknown VLA protocol")
-        protocol = configs[body[key]]
-        scene_recipe = protocol.get("input") == "scene_demonstrations"
-        if kind == "finetune" and scene_recipe != bool({"scene_run_id", "world_sources", "physical_sources"} & body.keys()):
-            raise ValueError("RGB-action recipes require an eligible demonstration source")
-        parent = None
-        if kind == "benchmark":
-            from .checkpoints import vla_guard
-            parent_folder = run_path(root, body["parent_id"])
-            if not (parent_folder / "job.json").is_file():
-                raise KeyError("Parent checkpoint not found")
-            stack.enter_context(vla_guard(parent_folder))
-            # The worker fully verifies weights immediately before inference. Keep multi-GB reads off the HTTP thread.
-            parent = checkpoint(parent_folder, foundation_model=protocol.get("foundation_model"),
-                                verify_weights=not protocol.get("foundation_model"))
-        if parent and kind == "benchmark" and not protocol.get("foundation_model") and parent.get("policy_id", "openvla") != "openvla":
-            raise ValueError("This benchmark requires an OpenVLA checkpoint")
-        if parent and bool(parent.get("scene_input")) != scene_recipe:
-            raise ValueError("The benchmark uses a different robot action space than this checkpoint")
-        native = snapshot(run_path(root, parent["id"]), parent) if parent else protocol
-        devices = gpu_devices.inventory(refresh=True)
-        worker_python = profile["python"]
-        if kind == "benchmark" and protocol.get("foundation_model"):
-            from dozo.robot_learning.evaluation.pi05_heldout import worker_context
-            ctx, _, _ = worker_context(protocol, native, parent_folder)
-            worker_python = str(ctx.python)
-            cards = gpu_devices.allocation(devices, body.get("gpu_indices"), profile["gpu_index"], distributed=False)
-            if cards[0]["memory_mib"] * 2**20 <= protocol["publisher_min_memory_gb_exclusive"] * 10**9:
-                raise ConfigChanged("The selected GPU lacks memory for the native π0.5 evaluator.")
-        elif kind == "foundation":
-            worker_python = sys.executable
-            current = foundation.preflight(root, workspace, model, stage, body["dataset_id"],
-                                           devices=devices, home=protocol["home"], parameters=body.get("parameters"))
-            if not current["ready"]:
-                raise ConfigChanged(current["message"])
-            cards = gpu_devices.allocation(devices, body.get("gpu_indices"), profile["gpu_index"],
-                                           distributed=current["max_gpus"] != 1)
-            if (len(cards) < current["min_gpus"] or
-                current["max_gpus"] is not None and len(cards) > current["max_gpus"] or
-                sum(c["memory_mib"] for c in cards) < current["min_total_memory_gib"] * 1024 or
-                any(c["memory_mib"] < current["min_memory_gib"] * 1024 for c in cards)):
-                raise ConfigChanged("The selected cards do not meet the native recipe requirements")
-            binding = foundation.read_binding(root, workspace, model["id"], stage, body["dataset_id"])
-            selected = foundation.with_parameters(model["stages"][stage], binding, body.get("parameters", {}))
-            context = foundation.context(Path(protocol["home"]), model, stage, selected, root, len(cards))
-            foundation.adapter(model).validate(context)
-            protocol = {**protocol, "binding": binding}
-            if body.get("parameters"):
-                protocol["parameters"] = body["parameters"]
+            prepared = _prepare_foundation(root, workspace, profile, body, configs)
         else:
-            ready = readiness(profile, native)
-            if not ready["ready"]:
-                raise ConfigChanged(ready["message"])
-            cards = gpu_devices.allocation(devices, body.get("gpu_indices"), profile["gpu_index"],
-                                           distributed=kind == "finetune" and "multi_gpu" in learning.policy_spec(protocol, "finetune")["capabilities"])
-            if len(cards) > 1 and not gpu_devices.supports_ddp(profile["python"]):
-                raise ConfigChanged("The installed OpenVLA runtime requires NCCL for multi-GPU training.")
+            target = next((o for o in profile[group] if o["id"] == body[key]), None)
+            if target is None:
+                raise ValueError("Unknown VLA protocol")
+            if kind == "benchmark":
+                prepared = _prepare_benchmark(root, stack, profile, body, target, configs[body[key]])
+            else:
+                prepared = _prepare_finetune(profile, body, target, configs[body[key]])
+        protocol, cards, worker_python = prepared.protocol, prepared.cards, prepared.worker_python
         limits = profile["execution"]
         wall_time = body.get("wall_time_s", limits["default_wall_time_s"])
         if type(wall_time) is not int or not 1 <= wall_time <= limits["max_wall_time_s"]:
@@ -958,10 +1037,11 @@ def _launch(root, body, vla_revision, config, gpu_status, on_create, workspace, 
         run_directory = root / "var/dozo/vla/runs"
         run_directory.mkdir(parents=True, exist_ok=True)
         inputs = None
-        if kind == "finetune" and scene_recipe:
-            _require_staging_space(run_directory, len(json.dumps(protocol, indent=2).encode()) + 1)
+        if kind == "finetune" and protocol.get("input") == "scene_demonstrations":
             # Atomic rename and filesystem/project quota accounting both require the destination volume.
-            staging = Path(stack.enter_context(TemporaryDirectory(prefix=".prepare-", dir=run_directory)))
+            staging = stack.enter_context(_staging(run_directory))
+            # Checked after the removal of abandoned folders, because their copies may be what fills the volume.
+            _require_staging_space(run_directory, len(json.dumps(protocol, indent=2).encode()) + 1)
             inputs = staging / "inputs"
             inputs.mkdir()
             if "physical_sources" in body:
@@ -973,7 +1053,7 @@ def _launch(root, body, vla_revision, config, gpu_status, on_create, workspace, 
             else:
                 source = pin_scene_recording(root, body["scene_run_id"], inputs)
             protocol = {**protocol, "scene_input": source}
-        if inputs and file_digest(inputs / "demonstrations.json") != source["manifest_sha256"]:
+        if inputs and file_hash(inputs / "demonstrations.json") != source["manifest_sha256"]:
             raise IntegrityError("Prepared scene manifest changed before device admission.")
         config.pin(root)
         pin_catalog(root, profile, configs, rev)
@@ -1005,17 +1085,10 @@ def _launch(root, body, vla_revision, config, gpu_status, on_create, workspace, 
         distributed_mode = "native" if kind == "foundation" else "ddp"
         job = dict(id=identity, kind=kind, state="starting", created_at=now, updated_at=now,
                    recipe=body.get("recipe"), suite=body.get("suite"), parent_id=body.get("parent_id"),
-                   parent_artifact_digest=parent["artifact_digest"] if parent else None,
-                   has_checkpoint=False, error=None, label=target["label"], config_revision=rev,
+                   **prepared.fields, has_checkpoint=False, error=None, config_revision=rev,
                    research_revision=config.revision, config_digest=digest(protocol), gpu_index=cards[0]["index"],
                    gpu_indices=[c["index"] for c in cards], gpu_uuids=[c["uuid"] for c in cards],
                    wall_time_s=wall_time, parallelism=distributed_mode if len(cards) > 1 else "single")
-        if kind == "foundation":
-            if protocol.get("parameters"):
-                job["parameters"] = protocol["parameters"]
-            settings = {**model["stages"][stage].get("sample_settings", {}), **selected["settings"]}
-            job["requested_steps"] = settings.get("steps", settings.get("max_steps"))
-            job.update(binding_digest=digest(binding), dataset_sha256=binding["digest"], model_id=model["id"], stage=stage, dataset_id=binding["id"])
         if kind == "finetune":
             job["policy_id"] = learning.policy_spec(protocol, "finetune")["id"]
         if inputs:

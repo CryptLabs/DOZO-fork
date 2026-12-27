@@ -1,4 +1,4 @@
-import { readJson } from "../../access/api";
+import { writeJson } from "../../write";
 
 import { submitRun } from "../../runSubmission";
 
@@ -45,6 +45,7 @@ export type Catalog = {
   interpreter: { path: string; available: boolean };
   /** Registered machines this workspace may place runs on, with availability for a GPU and for a CPU study. */
   machines?: StudyMachine[];
+  compute_error?: string;
 };
 export type Availability = { available: boolean; auto: boolean; reason: string | null };
 export type StudyMachine = {
@@ -60,7 +61,7 @@ export type StudyMachine = {
   /** Whether each registered study can be placed here now, by name (available) or as any free machine (auto). */
   studies: Record<string, Availability>;
 };
-export type RunState = "waiting" | "queued" | "running" | "completed" | "failed" | "cancelled";
+export type RunState = "unreadable" | "waiting" | "queued" | "running" | "completed" | "failed" | "cancelled";
 export type Run = {
   id: string;
   study_id: string;
@@ -70,6 +71,7 @@ export type Run = {
   parents: Record<string, { run_id: string; artifact_sha256: Record<string, string> }>;
   actor: string;
   state: RunState;
+  error?:string;
   reason: string | null;
   message: string | null;
   exit_code: number | null;
@@ -81,6 +83,8 @@ export type Run = {
   module: string;
   python: string;
   code_revision: { source: string; revision: string; dirty: boolean } | null;
+  /** Revision of the research settings at admission and when the recipe started. Older runs have none. */
+  settings_revision?: { admitted: string | null; started: string | null };
   /** Set when the run was placed on a registered machine instead of the Simulation Computer. */
   remote?: {
     machine: string;
@@ -90,6 +94,8 @@ export type Run = {
     connection?: "offline";
     log_capture?: { original_bytes: number; stored_bytes: number; tail_bytes: number; truncated: boolean };
   } | null;
+  /** What the recipe's interpreter found at the start and, for a local run, again when the recipe ended. */
+  runtime_environment?: { code_revision?: { revision?: string } | null; code_revision_at_end?: { revision?: string; error?: string } | null };
   placement?: string;
   sweep?: string | null;
   position?: number | null;
@@ -171,6 +177,15 @@ export type RunDetail = Run & {
   needs_gpu?: boolean;
 };
 
+/** Whether the recipe sources changed while the run was active, so its result may include other code. */
+export function sourcesMoved({ runtime_environment: seen }: Pick<Run, "runtime_environment">) {
+  return Boolean(seen?.code_revision_at_end?.revision && seen.code_revision_at_end.revision !== seen.code_revision?.revision);
+}
+
+/** Why the recipe sources could not be read again when the run ended, if they could not. */
+export function sourcesUnread({ runtime_environment: seen }: Pick<Run, "runtime_environment">) {
+  return seen?.code_revision_at_end?.error;
+}
 export const active = (run: Pick<Run, "state">) => run.state === "queued" || run.state === "running";
 /** Admitted and not ended: started runs and those still waiting for room. */
 export const pending = (run: Pick<Run, "state">) => active(run) || run.state === "waiting";
@@ -182,15 +197,7 @@ export const filePath = (id: string, name: string) =>
   runPath(id) + "/files/" + name.split("/").map(encodeURIComponent).join("/");
 
 function write<T>(path: string, revision: string, body?: object) {
-  return readJson<T>(path, {
-    method: "POST",
-    headers: {
-      ...(body ? { "Content-Type": "application/json" } : {}),
-      "X-Workcell-Action": "study",
-      "X-Dozo-Study-Config": revision,
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  return writeJson<T>(path, {action:"study", headers:{"X-Dozo-Study-Config":revision}, body});
 }
 export function launchRun(
   revision: string,
@@ -267,9 +274,12 @@ export const reasons: Record<string, string> = {
   exit_code: "The recipe exited with an error.",
   invalid_report: "The recipe finished without a valid report.",
   timeout: "The run reached the configured wall-time limit.",
-  supervisor_lost: "The supervising process stopped before the recipe finished.",
+  supervisor_lost: "The supervising process stopped before the run was closed.",
   supervisor_error: "The supervisor could not close the run normally.",
   launch_failed: "The supervisor could not be started.",
+  code_changed: "The code changed between the submission and the run.",
+  input_changed: "A pinned input file changed before the run closed.",
+  machine_removed: "The machine was removed while it held the run.",
 };
 
 export function readParam(name: string) {

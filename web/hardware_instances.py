@@ -1,5 +1,6 @@
 """Read-only instance acquisition on the research gateway. Publishers keep ownership of their sensors."""
 
+from workbench_http import SYSTEM_FAILURES, fault_reply
 import json
 import logging
 import math
@@ -59,8 +60,8 @@ def snapshot(db, now):
     return {"revision":policy["revision"], "instances":instances}
 
 
-def serve(handler, actor):
-    from auth_routes import session_token
+def serve(handler, path, actor):
+    from session import session_token
     if handler.command not in ("GET", "HEAD"):
         return handler.json_reply(405, {"error":"Use GET to read the registered device states."})
     try:
@@ -70,14 +71,16 @@ def serve(handler, actor):
             if not current or not effective_access(current)["workcell_view"] or current["workspace"] != actor["workspace"]:
                 return handler.json_reply(403, {"error":"Current workcell access is required."})
             state = snapshot(db, time.time())
-        from access_gateway import _json_result
+        from session import _json_result
         return _json_result(handler, 200, state, etag=True)
-    except (sqlite3.Error, ValueError):
-        return handler.json_reply(503, {"error":"Device readings are temporarily unavailable."})
+    except ValueError:
+        return handler.json_reply(503, {"error": "Device readings are temporarily unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "Device readings are temporarily unavailable.")
 
 
 def _peer_read(server, path):
-    from access_gateway import _service_key, _workcell_json, _workcell_signature
+    from session import _service_key, _workcell_json, _workcell_signature
     key = _service_key(server.launch_root)
     if not key:
         return {}

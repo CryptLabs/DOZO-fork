@@ -12,7 +12,7 @@ import unittest
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
 from dozo.core import notifications
-from dozo.robot_learning.evaluation import study_runs
+from dozo.robot_learning.evaluation import study_records, study_runs
 import test_study_runs
 
 
@@ -162,7 +162,7 @@ class StudyRunNotifications(unittest.TestCase):
         self.assertIn("exited with status 3", items[failed["id"]]["detail"])
         self.assertEqual(self.listing("beta"), [])
         # Reading the runs again, as the dispatcher does every few seconds, announces nothing new.
-        study_runs.runs(self.root, None)
+        study_records.runs(self.root, None)
         study_runs.dispatch(self.root)
         self.assertEqual(len(self.listing()), 2)
 
@@ -170,7 +170,7 @@ class StudyRunNotifications(unittest.TestCase):
         sweep = study_runs.create_sweep(self.root, "alpha", "alice", {"study_id": "coin-flip", "phase": "pilot",
                                                                        "params": {"flips": 3}, "vary": {"seed": [1, 2]}, "max_parallel": 2})
         deadline = time.monotonic() + 30
-        while study_runs.sweep_detail(self.root, "alpha", sweep["id"])["state"] != "completed" and time.monotonic() < deadline:
+        while study_records.sweep_detail(self.root, "alpha", sweep["id"])["state"] != "completed" and time.monotonic() < deadline:
             study_runs.dispatch(self.root)
             time.sleep(0.05)
         study_runs.dispatch(self.root)

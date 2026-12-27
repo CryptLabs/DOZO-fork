@@ -1,7 +1,7 @@
 """Registered compute machines, one-time join codes, live samples, a per-minute history and the GPU-hour ledger.
 
 The registry is a small SQLite file. Live samples and history are kept in memory on the gateway:
-they describe the present and the last day, and a restart starts a new history. The ledger of
+they describe the present and the last `history_minutes`, and a restart starts a new history. The ledger of
 GPU time held by each run is in the file and kept for the configured retention.
 """
 from collections import deque
@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS machines(
 CREATE TABLE IF NOT EXISTS join_codes(
  code_hash TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, rules TEXT NOT NULL,
  created_by TEXT NOT NULL, expires REAL NOT NULL, used_at REAL);
+CREATE TABLE IF NOT EXISTS removals(machine TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS flags(name TEXT PRIMARY KEY, value TEXT NOT NULL, changed_by TEXT, changed_at REAL);
 CREATE TABLE IF NOT EXISTS usage(
  job TEXT PRIMARY KEY, kind TEXT NOT NULL, workspace TEXT, machine TEXT NOT NULL, gpu_index INTEGER, gpus INTEGER NOT NULL,
@@ -134,7 +135,9 @@ def clean_sample(raw, limit):
     for g in raw.get("gpus", [])[:16] if isinstance(raw.get("gpus"), list) else []:
         if isinstance(g, dict):
             gpus.append({k: _finite(g.get(k)) for k in ("index", "util", "memory_used", "memory_total", "temperature", "power", "power_limit")}
-                        | {"shared_memory": g.get("shared_memory") is True})
+                        | {"shared_memory": g.get("shared_memory") is True}
+                        # Agents from 0.3.4 say whether a study run holds the card.
+                        | ({"held": g["held"]} if type(g.get("held")) is bool else {}))
     procs = []
     for p in raw.get("processes", [])[:limit] if isinstance(raw.get("processes"), list) else []:
         if isinstance(p, dict) and _finite(p.get("pid")) is not None:
@@ -164,7 +167,7 @@ def clean_hardware(raw):
              "mac": i["mac"].lower() if isinstance(i.get("mac"), str) and MAC.fullmatch(i["mac"].lower()) else None,
              "ips": [a for a in map(_address, i["ips"][:8]) if a] if isinstance(i.get("ips"), list) else []}
             for i in raw["interfaces"][:8] if isinstance(i, dict)] if isinstance(raw.get("interfaces"), list) else []
-    return {"agent": text("agent", 16), "hostname": text("hostname", 64), "os": text("os", 80), "cpu_model": text("cpu_model", 120),
+    return {"agent": text("agent", 16), "python": text("python", 16), "hostname": text("hostname", 64), "os": text("os", 80), "cpu_model": text("cpu_model", 120),
             "cpu_count": _finite(raw.get("cpu_count"), 0, 4096), "memory_total": _finite(raw.get("memory_total")), "driver": text("driver", 32),
             "cuda": text("cuda", 16), "jetson": raw.get("jetson") is True, "gpus": gpus, "interfaces": nics}
 
@@ -384,14 +387,28 @@ class Registry:
             db.execute("COMMIT")
 
     def remove(self, machine, confirmation):
+        """Delete a machine with its key, and note the removal until ``finish_removal``.
+
+        The caller releases the runs of the machine and writes the audit entry afterwards, in other stores. When it
+        stops before that, the same request passes here again. Any other unknown machine raises KeyError.
+        """
         if confirmation != machine:
             raise ValueError("Confirm with the exact machine ID.")
         with closing(self._db()) as db:
-            if not db.execute("DELETE FROM machines WHERE id=?", (machine,)).rowcount:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("DELETE FROM machines WHERE id=?", (machine,)).rowcount:
+                db.execute("INSERT OR REPLACE INTO removals VALUES(?)", (machine,))
+            elif not db.execute("SELECT 1 FROM removals WHERE machine=?", (machine,)).fetchone():
+                db.execute("ROLLBACK")
                 raise KeyError(machine)
+            db.execute("COMMIT")
         with self.lock:
             self.live.pop(machine, None)
             self.history.pop(machine, None)
+
+    def finish_removal(self, machine):
+        with closing(self._db()) as db:
+            db.execute("DELETE FROM removals WHERE machine=?", (machine,))
 
     def numerical_cursor(self):
         with closing(self._db()) as db:
@@ -402,14 +419,19 @@ class Registry:
         """Record the GPU time each run holds, from its lifecycle and the telemetry of its machine.
 
         `jobs` are the queue rows of compute_api.jobs. A run without a reported start counts from the first
-        time it was seen running. Each closed minute of machine history adds to the run's sampled, busy
-        and idle seconds once; a run whose GPU index is not reported uses the busiest GPU of its machine.
+        time it was seen running, and an ended run without a finish time until the last. Each closed minute of
+        machine history adds to the run's sampled, busy and idle seconds once; a run whose GPU index is not
+        reported uses the busiest GPU of its machine.
         """
         with self.account_lock:
             gpu_usage.account(self, jobs, time.time() if now is None else now, numerical_cursor)
 
     def usage(self, since, workspace=None, until=None):
-        """Ledger rows that overlap `since`..now; with a workspace, only that workspace's rows."""
+        """Ledger rows that overlap `since`..`until` (now without it); with a workspace, only that workspace's rows.
+
+        With `until`, the sampled, busy and idle seconds of a row that crosses a bound are measured inside the
+        window. They are 0 for a row without recorded devices.
+        """
         query, args = "SELECT usage.*,EXISTS(SELECT 1 FROM usage_v1 v WHERE v.job=usage.job) AS legacy_record FROM usage WHERE end > ?", [since]
         if workspace is not None:
             query, args = query + " AND workspace = ?", [since, workspace]

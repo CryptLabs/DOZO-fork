@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useAction } from "../write";
+import { useState } from "react";
 import { usePoll } from "../data";
 import { Banner } from "../ui";
 import { Select } from "../ui/Select";
@@ -19,8 +20,8 @@ export function PhysicalTraining({ episodes, revision, refreshMs }: {
   const recipe = index.data?.recipes.find(r => r.id === "openvla-world-lora");
   const compute = useComputeAllocation(index.data?.execution, recipe?.multi_gpu ?? false);
   const [train, setTrain] = useState(""), [validation, setValidation] = useState("");
-  const [busy, setBusy] = useState(false), [error, fail] = useState(""), [job, setJob] = useState("");
-  const working = useRef(false);
+  const [job, setJob] = useState("");
+  const {busy, error, run} = useAction();
   const eligible = episodes.filter(row => row.imitation_eligible);
   const locate = (id: string) => eligible.find(row => row.family_id + "/" + row.trial_id === id);
   const ready = !busy && train !== validation && locate(train) && locate(validation) && compute.valid && index.data?.operator &&
@@ -28,18 +29,17 @@ export function PhysicalTraining({ episodes, revision, refreshMs }: {
   if (!eligible.length) return null;
   return <details><summary>Fine-tune on human demonstrations</summary><form className="world-form" onSubmit={async event => {
     event.preventDefault();
-    if (!ready || working.current || !recipe || !index.data) return;
-    working.current = true; setBusy(true); fail("");
-    try {
+    const vla = index.data?.revision;
+    if (!ready || !recipe || !vla) return;
+    await run(async () => {
       const physical_sources = ([["train", train], ["validation", validation]] as const).map(([split, id]) => {
         const row = locate(id)!;
         return {family_id:row.family_id, trial_id:row.trial_id, episode_sha256:row.episode_sha256, split};
       });
       const result = await submitVlaRun({kind:"finetune",recipe:recipe.id,physical_sources,...compute.request},
-        {settings:revision,vla:index.data.revision});
+        {settings:revision,vla});
       setJob(result.id);
-    } catch (err) { fail(err instanceof Error ? err.message : String(err)); }
-    finally { working.current = false; setBusy(false); }
+    });
   }}>
     {([["Training demonstration", train, setTrain], ["Validation demonstration", validation, setValidation]] as const).map(([label, value, set]) =>
       <label className="field" key={label}>{label}<Select value={value} onValueChange={set}><option value="">Select recorded trial</option>

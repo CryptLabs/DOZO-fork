@@ -145,7 +145,7 @@ int main(int argc, char** argv) {
         const int snapshot_lease = live_service ? ::open((output / "snapshot.lease").c_str(),
             O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0644) : -1;
         if (live_service && snapshot_lease < 0) throw std::runtime_error("Cannot publish snapshot lease");
-        bool rgb_needed = true, depth_needed = true, raw_needed = true, cloud_needed = true;
+        bool rgb_needed = true, depth_needed = true, raw_needed = true, cloud_needed = true, snapshot_reader = false;
         bool demand_driven = false;
         unsigned long long count = 0, gaps = 0, previous = 0, published = 0;
         double minimum_fill = 1.0, maximum_fill = 0.0, sum_fill = 0.0;
@@ -171,15 +171,16 @@ int main(int argc, char** argv) {
                 << depth.get_timestamp() << ',' << color.get_timestamp() << ',' << elapsed << ',' << fill << '\n';
             if (elapsed >= next_publish_s || (seconds > 0 && elapsed >= seconds)) {
                 ++published;
-                const bool had_raw = raw_needed, had_cloud = cloud_needed;
+                const bool had_raw = raw_needed, had_cloud = cloud_needed, had_reader = snapshot_reader;
                 if (live_service && elapsed >= next_demand_check) {
                     next_demand_check = elapsed + 0.2;
                     demand_driven = fs::is_directory(requests);
                     rgb_needed = !demand_driven || camera_product_requested(requests, "rgb.request");
                     depth_needed = !demand_driven || camera_product_requested(requests, "depth.request");
                     raw_needed = !demand_driven || camera_product_requested(requests, "sample.request");
+                    snapshot_reader = camera_snapshot_reader(snapshot_lease);
                     cloud_needed = !demand_driven || camera_product_requested(requests, "cloud.request") ||
-                        fs::exists(requests / "refit.request") || camera_snapshot_reader(snapshot_lease);
+                        fs::exists(requests / "refit.request") || snapshot_reader;
                 }
                 if (rgb_needed) {
                     cv::Mat bgr;
@@ -194,7 +195,7 @@ int main(int argc, char** argv) {
                     image(output / "depth.jpg", colored_bgr);
                 }
                 if (raw_needed && (!had_raw || seconds > 0 || published % 15 == 1)) image(output / "depth_raw.png", raw_depth);
-                if (published == 1 || (cloud_needed && (!had_cloud || published % 15 == 1))) point_cloud(output, depth, rgb);
+                if (camera_cloud_due(published, cloud_needed, had_cloud, snapshot_reader, had_reader)) point_cloud(output, depth, rgb);
                 std::vector<unsigned short> values;
                 const cv::Rect box(raw_depth.cols/2-20, raw_depth.rows/2-20, 40, 40);
                 for (int y=box.y; y<box.y+box.height; ++y)

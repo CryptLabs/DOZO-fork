@@ -1,7 +1,8 @@
 """Isolate native PDF extraction and rasterization from the gateway process.
 
 The Model Arena paper import reads result tables from a publisher PDF with PyMuPDF, a native
-library that parses untrusted bytes. ``dozo.model_arena.imports._pdf_worker`` therefore runs
+library that parses untrusted bytes, and the research assistant reads the text of a paper with
+it. ``dozo.model_arena.imports._pdf_worker`` therefore runs
 this module as a child process (``python -m dozo.model_arena.paper_reader OPERATION OUTPUT
 SELECTOR``) on the Simulation Computer, writes the PDF bytes to its standard input and reads
 the single result file it leaves at ``OUTPUT``. Limits come from
@@ -11,6 +12,7 @@ Output protocol, one file per run:
 
 - ``tables``: UTF-8 JSON ``[tables, page_count]`` where each table is a normalized grid from
   ``dozo.model_arena.tables.normalize_grid``.
+- ``text``: UTF-8 JSON ``[[[page, text], ...], page_count]`` with the pages that hold text.
 - ``preview``: PNG bytes of one table region.
 - A failure the operator can act on: ``ERROR `` followed by a message of at most 500 bytes.
   Any other exception, or a resource limit that kills the process, leaves a nonzero exit
@@ -66,6 +68,25 @@ def tables(doc):
     return json.dumps([output, doc.page_count], allow_nan=False).encode()
 
 
+def text(doc):
+    """Extract the text of an open PDF.
+
+    Args:
+        doc: An open ``pymupdf.Document``.
+
+    Returns:
+        bytes: UTF-8 JSON ``[rows, page_count]``. A row is ``[page, text]`` with a 1-based page
+        number. Pages without text are left out.
+
+    Raises:
+        ValueError: The document needs a password or has more pages than ``paper_pages``.
+    """
+    if doc.needs_pass or doc.page_count > settings()["paper_pages"]:
+        raise ValueError("It requires a password or exceeds the configured page limit.")
+    rows = [[page.number + 1, page.get_text()] for page in doc]
+    return json.dumps([[row for row in rows if row[1].strip()], doc.page_count]).encode()
+
+
 def preview(doc, selection):
     """Render one table region of an open PDF as a PNG for the import review.
 
@@ -106,8 +127,8 @@ def main():
     """Run one operation from the command line under the configured resource limits.
 
     Reads the PDF from standard input and takes ``OPERATION OUTPUT SELECTOR`` from argv, where
-    ``OPERATION`` is ``tables`` or ``preview`` and ``SELECTOR`` is the JSON selection for
-    ``preview`` (``null`` for ``tables``). Writes the result or an ``ERROR`` message to
+    ``OPERATION`` is ``tables``, ``text`` or ``preview`` and ``SELECTOR`` is the JSON selection
+    for ``preview`` (``null`` for the others). Writes the result or an ``ERROR`` message to
     ``OUTPUT``; see the module docstring for the format.
     """
     config = settings()
@@ -132,13 +153,12 @@ def main():
         import pymupdf
 
         with pymupdf.open(stream=sys.stdin.buffer.read(), filetype="pdf") as doc:
-            result = (
-                tables(doc)
-                if operation == "tables"
-                else preview(doc, json.loads(selector))
-            )
+            if operation == "preview":
+                result = preview(doc, json.loads(selector))
+            else:
+                result = {"tables": tables, "text": text}[operation](doc)
         if len(result) > config["paper_output_bytes"]:
-            raise ValueError("The extracted tables exceed the configured output limit.")
+            raise ValueError("The extracted content exceeds the configured output limit.")
     except ImportError:
         result = b"ERROR Install the PDF reader dependency (PyMuPDF) on the Simulation Computer."
     except (ValueError, RuntimeError, OverflowError, MemoryError) as exc:

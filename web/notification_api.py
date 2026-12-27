@@ -16,6 +16,7 @@ machines, reach platform administrators, who manage the machines. Study runs, sw
 announced by their writers. This watcher announces training runs, whose writers are separate workers and whose
 workspace is held by the resource catalog, and machines, whose silence is the absence of a report.
 """
+from workbench_http import SYSTEM_FAILURES, fault_reply
 import logging
 from pathlib import Path
 import re
@@ -64,10 +65,11 @@ def serve(h, path, actor):
                                      after if "after" in query else None, limit or None, query.get("cursor", [None])[0],
                                      dismissed == "1")
                 names = {w["id"]: w["name"] for w in actor.get("workspaces") or []}
+                available = {}
                 for item in data["items"]:
                     item["workspace_name"] = names.get(item["workspace"]) if item["workspace"] else "Platform"
                     # The listing only holds events of workspaces this account reads, so this reveals nothing new.
-                    item["available"] = _available(h.server, item["resource"])
+                    item["available"] = _available(h.server, item["resource"], available)
                 return h.json_reply(200, {**data, **store.preferences(user)})
             if path == "/api/notifications/preferences":
                 return h.json_reply(200, store.preferences(user))
@@ -98,31 +100,37 @@ def serve(h, path, actor):
         return h.json_reply(409, {"error": str(error)})
     except (ValueError, TypeError) as error:
         return h.json_reply(400, {"error": str(error)})
-    except (OSError, sqlite3.Error):
-        return h.json_reply(503, {"error": "Notifications are unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(h, exc, "Notifications are unavailable.")
 
 
-def _available(server, resource):
+def _available(server, resource, cache=None):
     """False only when the record a notification links to is known to be gone. Review requests link to the review
     list, which always exists; unknown types also keep their link."""
     root = Path(server.launch_root)
+    if cache is None:
+        cache = {}
     kind, identity = resource.get("type"), resource.get("id")
     try:
         if kind == "study-run":
-            from dozo.robot_learning.evaluation.study_runs import run_folder
+            from dozo.robot_learning.evaluation.study_records import run_folder
             return (run_folder(root, identity) / "job.json").is_file()
         if kind == "study-sweep":
-            from dozo.robot_learning.evaluation.study_runs import _sweep_path
+            from dozo.robot_learning.evaluation.study_records import _sweep_path
             return _sweep_path(root, identity).is_file()
         if kind == "vla":
             return isinstance(identity, str) and "/" not in identity and (root / "var/dozo/vla/runs" / identity / "job.json").is_file()
         if kind == "training":
             from dozo.training.queue import TrainingQueue
-            return TrainingQueue(root).get(identity) is not None
+            if kind not in cache:
+                cache[kind] = TrainingQueue(root).job_ids()
+            return identity in cache[kind]
         if kind == "machine":
             from dozo.compute.registry import Registry
-            reg = getattr(server, "compute_registry", None) or Registry(root)  # A plain read; no sampler starts.
-            return any(m["id"] == identity for m in reg.machines())
+            if kind not in cache:
+                reg = getattr(server, "compute_registry", None) or Registry(root)
+                cache[kind] = {machine["id"] for machine in reg.machines()}
+            return identity in cache[kind]
     except KeyError:
         return False  # The ID cannot name a record.
     except Exception as exc:  # A store that cannot answer now is not evidence of deletion.

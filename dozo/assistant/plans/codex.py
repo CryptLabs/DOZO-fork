@@ -2,7 +2,8 @@
 
 One long-lived ``codex app-server`` child speaks JSON-RPC lines over stdio. DOZO starts one ephemeral, read-only
 thread per conversation with Codex's shell, web, file, plugin and MCP features off, and asks for each step as a
-structured decision. A follow-up request continues the thread that already holds its earlier turns.
+structured decision. A follow-up request continues the thread that already holds its earlier turns. A thread DOZO
+will not continue is unsubscribed, so that Codex can unload it.
 """
 from collections import OrderedDict
 import json
@@ -117,7 +118,7 @@ class AppServer:
         self._stderr = ""
         self._plugins = []
         self._servers = []
-        self._threads = OrderedDict()
+        self._threads = OrderedDict()  # Prefix key: (thread id, generation, start of its last turn, effort it holds).
         self.generation = 0
 
     # ----- process -----
@@ -301,12 +302,13 @@ class AppServer:
 
     # ----- models -----
 
-    def models(self, command, env):
+    def models(self, command, env, cancelled=None):
         """The picker-visible models as Codex's live list reports them.
 
         Args:
             command (str): Absolute path of the ``codex`` command.
             env (dict[str, str]): Environment from ``plans.tool_env``.
+            cancelled (threading.Event | None): Set to stop waiting for the list.
 
         Returns:
             list[dict]: ``{"id", "name", "efforts", "effort_default", "default"}`` for each model that is not
@@ -314,10 +316,10 @@ class AppServer:
             ``effort_default`` is ``defaultReasoningEffort`` when it is one of them, else None.
 
         Raises:
-            PlanError: Codex could not start or refused the request.
+            PlanError: Codex could not start or refused the request, or ``cancelled`` was set.
         """
         self.ensure(command, env)
-        data = self._call("model/list", {}).wait().get("data")
+        data = self._call("model/list", {}).wait(cancelled).get("data")
         listed = []
         for model in data if isinstance(data, list) else []:
             if not isinstance(model, dict) or not isinstance(model.get("id"), str) or model.get("hidden") is True:
@@ -334,6 +336,9 @@ class AppServer:
 
     def decide(self, command, env, workdir, *, model, effort, system, tools, turns, cancelled, timeout):
         """One decision, continuing the thread that already holds the longest earlier part of the conversation.
+
+        Codex keeps the effort of a turn for the later turns of its thread. When ``effort`` is None and the thread
+        holds one, the model's default is sent by name, or a new thread starts if Codex reports no default.
 
         Args:
             command (str): Absolute path of the ``codex`` command.
@@ -360,32 +365,73 @@ class AppServer:
         seed = protocol.dumps(["codex", model, system, tools])
         keys = protocol.prefix_keys(seed, turns)
         now = time.monotonic()
-        thread, start = None, 0
+        thread, start, held = None, 0, None
         with self._lock:
+            dropped = [self._threads.pop(key) for key, known in list(self._threads.items())
+                       if known[1] != self.generation or now - known[2] >= THREAD_AGE_S]
             for k in range(len(turns) - 1, 0, -1):
-                known = self._threads.get(keys[k - 1])
-                if known and known[1] == self.generation and now - known[2] < THREAD_AGE_S:
-                    # The thread moves on with this turn, so its earlier key no longer describes it.
-                    del self._threads[keys[k - 1]]
-                    thread, start = known[0], k
+                # The thread moves on with this turn, so its earlier key no longer describes it.
+                known = self._threads.pop(keys[k - 1], None)
+                if known:
+                    thread, start, held = known[0], k, known[3]
                     break
+        level = effort
+        if held and not effort:
+            level = self._default_effort(command, env, model, cancelled)
+            # The list may have restarted Codex.
+            if level is None or cancelled.is_set() or known[1] != self.generation:
+                dropped.append(known)
+                thread, start = None, 0
+        self._release(dropped)
+        if cancelled.is_set():
+            raise _error("The run was stopped.")
         decision, usage, kept, generation = self._turn(
-            model=model, effort=effort, system=system, tools=tools, messages=turns[start:], earlier=turns[:start],
+            model=model, effort=level, system=system, tools=tools, messages=turns[start:], earlier=turns[:start],
             thread=thread, cancelled=cancelled, timeout=timeout, workdir=workdir)
         if kept:
             key = protocol.prefix_keys(seed, [*turns, protocol.echoed(decision)])[-1]
             with self._lock:
-                self._threads[key] = (kept, generation, now)
+                replaced = self._threads.pop(key, None)
+                dropped = [replaced] if replaced else []
+                self._threads[key] = (kept, generation, now, effort)
                 while len(self._threads) > THREADS:
-                    self._threads.popitem(last=False)
+                    dropped.append(self._threads.popitem(last=False)[1])
+            self._release(dropped)
         return decision, usage
+
+    def _default_effort(self, command, env, model, cancelled):
+        """The default effort Codex reports for ``model``, or None when it reports none or ``cancelled`` was set."""
+        from . import PlanError
+        try:
+            return next((m["effort_default"] for m in self.models(command, env, cancelled) if m["id"] == model), None)
+        except PlanError:
+            return None
+
+    def _release(self, entries):
+        """Unsubscribe from the threads of removed table entries without waiting for the answers.
+
+        Codex unloads a thread some time after its last subscriber left. A version without this method answers with
+        an error, which nothing waits for. The threads of an earlier child ended with it.
+        """
+        for thread, generation, *_ in entries:
+            if not thread or generation != self.generation:
+                continue
+            try:
+                self._call("thread/unsubscribe", {"threadId": thread})
+            except Exception:
+                pass  # The app-server already stopped, which ends its threads too.
+
+    def _release_late(self, waiter, generation):
+        """Unsubscribe from a thread that Codex names after DOZO stopped waiting for it."""
+        if waiter.done.wait(RPC_TIMEOUT_S) and waiter.error is None:
+            self._release([(_ident(waiter.result, "thread"), generation)])
 
     def _turn(self, *, model, effort, system, tools, messages, earlier, thread, cancelled, timeout, workdir):
         """Run one turn in ``thread``, or in a new thread when it is None.
 
         Returns:
             tuple: ``(decision, usage, thread or None, generation)``. The thread is None when the app-server
-            restarted during the turn.
+            restarted during the turn. The thread of a turn that failed is released.
         """
         with self._lock:
             generation = self.generation
@@ -394,14 +440,17 @@ class AppServer:
             config = overrides()
             for name in servers:
                 config[f"mcp_servers.{name}.enabled"] = False
-            started = self._call("thread/start", {
+            waiter = self._call("thread/start", {
                 "model": model, "cwd": str(workdir), "approvalPolicy": "never", "sandbox": "read-only",
                 "ephemeral": True, "serviceName": "dozo", "baseInstructions": protocol.instructions(system, tools),
                 "config": config,
-            }).wait(cancelled)
-            info = started.get("thread")
-            ident = info.get("id") if isinstance(info, dict) else None
-            thread = "" if ident is None else str(ident)
+            })
+            try:
+                started = waiter.wait(cancelled)
+            except Exception:
+                threading.Thread(target=self._release_late, args=(waiter, generation), daemon=True).start()
+                raise
+            thread = _ident(started, "thread")
             if not thread:
                 raise _error("Codex didn't start a conversation.")
         events = queue.Queue()
@@ -424,9 +473,9 @@ class AppServer:
                 started = waiter.wait(cancelled)
             except Exception:
                 if cancelled.is_set() and waiter.done.wait(1) and waiter.error is None:
-                    self._interrupt(thread, _turn_id(waiter.result))
+                    self._interrupt(thread, _ident(waiter.result, "turn"))
                 raise
-            turn_id = _turn_id(started)
+            turn_id = _ident(started, "turn")
             answer, usage = None, None
             deadline = time.monotonic() + timeout
             while True:
@@ -467,6 +516,9 @@ class AppServer:
                     with self._lock:
                         same = self.generation == generation
                     return protocol.parse_decision(answer, tools), usage, thread if same else None, generation
+        except Exception:
+            self._release([(thread, generation)])
+            raise
         finally:
             with self._lock:
                 self._listeners.discard(events.put)
@@ -481,10 +533,10 @@ class AppServer:
             pass  # The app-server already stopped, which ends the turn too.
 
 
-def _turn_id(started):
-    """The turn id in a ``turn/start`` result, or ``""``."""
-    turn = started.get("turn") if isinstance(started, dict) else None
-    ident = turn.get("id") if isinstance(turn, dict) else None
+def _ident(started, kind):
+    """The id in a ``thread/start`` or ``turn/start`` result, or ``""``. ``kind`` is ``"thread"`` or ``"turn"``."""
+    record = started.get(kind) if isinstance(started, dict) else None
+    ident = record.get("id") if isinstance(record, dict) else None
     return "" if ident is None else str(ident)
 
 

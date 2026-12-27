@@ -25,7 +25,7 @@ RSI 是需要显式启用的研究组件。它不包含在 `full` 中，只有�
 4. 在 **How each generation improves it** 中，从 plug-in 提供的卡片里选择 **Credit rule**、**Proposer** 和 **Gate**。每个 gate 值都标出默认值，或标为 **Required: no default**。
    - Credit 规则。`outcome` 把一个案例中查询过的每条规则都记一次，部署的纠正未成功时记为一次失败。`forecast_miss` 在某个读数落在查询过该规则的决策所承诺的预测区间之外时记该规则一次。`random` 随机选择一条可修改的规则。分数相同时按 artifact 的审查优先级决定。
    - Proposer。`single_rule` 修改 credit 选出的那条规则。在 `paired_sequential` 下，它选择 plug-in 的 predictor 在已存案例上评分最高的选项；否则随机抽取选项。`search` 用 predictor 为语法能到达的每个 artifact 评分，当最佳候选的预测增益达到 `min_predicted_gain` 时提交它。搜索最多允许 65,535 种组合。每条规则都有保持不变的选项，全部不变的组合不计入上限。超出上限会在评分前停止，请缩小语法范围或改用 `single_rule`。只对排名前 `shortlist` 的候选做全库评分，同分时优先保留先枚举的修改。
-   - Gate。`paired_fixed` 运行 `promotion_cases` 次成对开发检查，当候选版本的验证通过率比 incumbent 高出至少 `gain_margin`，且从通过变为失败的健康起始不超过 `healthy_loss_tolerance` 时提升候选版本。这两个值没有默认值，必须填写。`paired_sequential` 需要 predictor。它逐个加入成对检查，在 `accept` 处提升、在 `reject` 处拒绝；检查用完时按 `final_accept` 提升。最后一代会用完整评估集按 `final_accept` 判定。在此前各代中，提前停止的提升是临时的（provisional），下一代若发现它优于父版本的概率降到 `rollback` 或更低，就会回滚。若调整改变了 incumbent，后续测量属于新的版本，原版本尚未执行的临时回滚检查随即结束。预测增益低于 `min_signal` 个先验标准差的候选版本会被跳过，不做检查。
+   - Gate。`paired_fixed` 运行 `promotion_cases` 次成对开发检查，当候选版本的验证通过率比 incumbent 高出至少 `gain_margin`，且从通过变为失败的健康起始不超过 `healthy_loss_tolerance` 时提升候选版本。这两个值没有默认值，必须填写。`paired_sequential` 需要 predictor。它逐个加入成对检查，在 `accept` 处提升、在 `reject` 处拒绝；检查用完时按 `final_accept` 提升。提升还要求原先通过的健康起始中变为失败的比例不超过 `healthy_loss_tolerance`。最后一代会做完全部成对检查，再按 `final_accept` 判定。在此前各代中，提前停止的提升是临时的（provisional），下一代若发现它优于父版本的概率降到 `rollback` 或更低，就会回滚。若调整改变了 incumbent，后续测量属于新的版本，原版本尚未执行的临时回滚检查随即结束。预测增益低于 `min_signal` 个先验标准差的候选版本会被跳过，不做检查。
 5. 在 **Who keeps the result** 中选择 **Approval** 模式。选择 **An editor approves** 时，提升或自动回滚在改变当前修订版本之前要等待编辑者批准。选择 **Automatic** 时，gate 的决定立即生效。
 6. 在 **Length and replay** 中填写 **Generations**（1 到 `limits.max_generations`，表单默认 8）、**Seed** 和 **Stream key**（默认 `line_defaults.stream_key`）。同样的种子和 stream key 会重放同一条 line。
 7. 查看表单旁的 **This line** 面板。它按一代的执行顺序复述各项选择，并列出仍为空的必填 gate 值。选择 **Start line**。页面打开新的 line，并把其 ID 保留在地址中（`?line=<id>#rsi`），因此刷新或重新登录后，该链接仍能打开它。
@@ -34,7 +34,7 @@ line 会固定 plug-in 条目的摘要、配置版本和所有设置。案例数
 
 ## 查看 line
 
-页面顶部是 **Needs an editor**：每条等待审批、已暂停或已失败的 line 各有一张卡片，并附处理它的链接。四个统计块分别显示正在运行的代运行数与 `limits.max_active_lines_per_workspace` 的对比、等待编辑者的 line 数、已记录的代数和保留下来的提升数。
+页面顶部是 **Needs an editor**：每条等待审批、已暂停或已失败的 line 各有一张卡片，并附处理它的链接。页面只显示前三张，其余给出数量。四个统计块分别显示正在运行的代运行数与 `limits.max_active_lines_per_workspace` 的对比、等待编辑者的 line 数、已记录的代数和保留下来的提升数。
 
 **Lines in this workspace** 可筛选为 All、Active、Needs an editor 或 Ended。每行显示 line 的 **Title** 和 plug-in、**State** 及其详情（待审批的提升、暂停或失败的原因）、**Generations**（每个计划代一个标记的轨道，以及已完成代数与计划代数）、**Current revision** 及其类型、**Last decision**（最近记录的一代的 gate 结果，不论编辑者如何裁定）和 **Updated**（最近更新时间）。轨道上的标记表示该代被提升或批准、被拒绝、无变化、已回滚、等待编辑者、正在运行或失败。记录无法读取的 line 仍留在列表中，显示为 **Unreadable** 并给出原因，其他 line 不受影响。
 
@@ -46,8 +46,8 @@ line 会固定 plug-in 条目的摘要、配置版本和所有设置。案例数
 - 活动的代运行及其进度，以及到 Studies 中该运行的链接；
 - **Current revision**：按审查优先级列出其规则，并标出待审批将修改的规则；
 - **Gain per generation**：每个候选版本实测的成对增益，以及 proposer 的预测及其 95% 区间；旁边是各决定的计数、目标执行次数和平均预测残差；
-- **Generations**：每代一行，包括运行、候选版本及其修改的规则、预测增益及其 95% 区间、实测的成对结果（候选版本与 incumbent 验证通过率之差，并附计数）、gate 概率、消耗的目标执行次数、**Decision**（Promote、Reject、Skip、Roll back 或 No candidate；提前停止的提升会标注 provisional）和 **Verdict**（Automatic、Approved、Declined、Replaced by a rollback 或 Awaiting approval）；
-- plug-in 有 predictor 时，显示各代预测与实测部署成功率的校准图，以及平均预测残差； 悬停可查看该代实测值和预测值。校准曲线的断点表示没有读数，增益图零轴上的短横线表示实测增益为零。
+- **Generations**：每代一行，连续多代没有候选版本时合并为一行，包括运行、候选版本及其修改的规则、预测增益及其 95% 区间、实测的成对结果（候选版本与 incumbent 验证通过率之差，并附计数）、gate 概率、消耗的目标执行次数、**Decision**（Promote、Reject、Skip、Roll back 或 No candidate；提前停止的提升会标注 provisional）和 **Verdict**（Automatic、Approved、Declined、Replaced by a rollback 或 Awaiting approval）；
+- plug-in 有 predictor 时，显示各代预测与实测部署成功率的校准图，以及平均预测残差。悬停可查看该代实测值和预测值。校准曲线的断点表示没有读数，增益图零轴上的短横线表示实测增益为零；
 - **Credit**：最近一次已完成的代之后的 credit 表，每条规则一行，分数从高到低；
 - **Lineage**：从新到旧，每个修订版本显示类型（Initial、Promoted、Approved、Rolled back 或 Adjusted after a rejection）、代数、父版本、它恢复的版本、下载链接和 **Roll back to this revision**。当前修订版本标有 **Current**；
 - **Settings** 列出所有固定的值、plug-in 和配置摘要以及 line ID；**History** 列出每次状态变化及其操作者和时间。
@@ -62,10 +62,10 @@ Studies 的 credit 预览最多显示 2,000 行，行数据上限为 2 MiB。超
 
 | 状态 | 含义 | 编辑者操作 |
 | --- | --- | --- |
-| `running` | 驱动程序接纳下一代运行，并记录每次已结束的运行。 | **Pause**、**Cancel** |
-| `awaiting_approval` | 编辑者审批模式：某一代提出了提升或回滚。编辑者答复之前不会运行新的一代。 | **Approve**、**Decline**、**Pause**、**Cancel**、**Roll back to this revision** |
-| `paused` | 编辑者暂停了 line，回滚结束了待审批，或代码发生变化（`code_changed`）。暂停时仍在进行的代运行照常记录；不会接纳新的一代。 | **Resume**、**Cancel**、**Roll back to this revision** |
-| `failed` | 代运行失败或被取消，或驱动程序无法接纳或记录一代。页面显示原因。 | **Retry**、**Cancel**、**Roll back to this revision** |
+| `running` | 驱动程序接纳下一代运行，并记录每次已结束的运行。 | **Pause**、**Cancel line** |
+| `awaiting_approval` | 编辑者审批模式：某一代提出了提升或回滚。编辑者答复之前不会运行新的一代。 | **Approve promotion** 或 **Approve rollback**、**Decline**、**Pause**、**Cancel line**、**Roll back to this revision** |
+| `paused` | 编辑者暂停了 line，回滚结束了待审批，或代码发生变化（`code_changed`）。暂停时仍在进行的代运行照常记录；不会接纳新的一代。 | **Resume**、**Cancel line**、**Roll back to this revision** |
+| `failed` | 代运行失败或被取消，或驱动程序无法接纳或记录一代。页面显示原因。 | **Retry**、**Cancel line**、**Roll back to this revision** |
 | `completed` | line 已记录最后一代，最后一次待审批也已答复。 | 无 |
 | `cancelled` | 编辑者取消了 line。其活动的代运行也已取消。 | 无 |
 
@@ -89,9 +89,9 @@ any but completed or cancelled --cancel-----------> cancelled
 
 ## 批准、拒绝与回滚
 
-**编辑者审批模式。** gate 提升候选版本时，line 变为 Awaiting approval，卡片显示候选版本的摘要、修改的规则、预测增益、gate 概率和成对结果。**Approve** 把候选版本设为当前修订版本（类型 Approved）。**Decline** 保留当前修订版本，并把该修改记为已拒绝；下一代可能通过 plug-in 的 `after_reject` 调整 incumbent，并新增一个 Adjusted 修订版本。临时提升未通过回滚检查时，这一代以 Roll back 决定停止，不再提出候选版本。此时 **Approve** 以新的 Rolled back 修订版本恢复父版本，**Decline** 保留当前修订版本。每次答复只写一次，保存在 `approvals/<g>.json`；若另一位编辑者已先答复，操作会因冲突被拒绝。在等待审批时被暂停的 line 会保留待审批，**Resume** 后回到 Awaiting approval。例外是暂停期间的回滚：回滚会丢弃待审批，之后 **Resume** 进入 Running。
+**编辑者审批模式。** gate 提升候选版本时，line 变为 Awaiting approval，卡片显示候选版本的摘要、修改的规则、预测增益、gate 概率和成对结果。**Approve promotion** 把候选版本设为当前修订版本（类型 Approved）。**Decline** 保留当前修订版本，并把该修改记为已拒绝；下一代可能通过 plug-in 的 `after_reject` 调整 incumbent，并新增一个 Adjusted 修订版本。临时提升未通过回滚检查时，这一代以 Roll back 决定停止，不再提出候选版本。此时 **Approve rollback** 以新的 Rolled back 修订版本恢复父版本，**Decline** 保留当前修订版本。每次答复只写一次，保存在 `approvals/<g>.json`；若另一位编辑者已先答复，操作会因冲突被拒绝。在等待审批时被暂停的 line 会保留待审批，**Resume** 后回到 Awaiting approval。例外是暂停期间的回滚：回滚会丢弃待审批，之后 **Resume** 进入 Running。
 
-记录待审批决定时，驱动程序会固定已评分候选版本或回滚目标的 SHA-256。**Approve** 会核对即将应用的文件内容。若文件已变更，审批不会写入答复，也不会改变当前修订版本。请从已核验的备份恢复原文件后重试。对于 line 中缺少摘要的旧记录，审批会核验原始 Studies 运行。若无法取得这些证据，可选择 **Decline** 或回滚到已有的修订版本。
+记录待审批决定时，驱动程序会固定已评分候选版本或回滚目标的 SHA-256。批准时会核对即将应用的文件内容。若文件已变更，审批不会写入答复，也不会改变当前修订版本。请从已核验的备份恢复原文件后重试。对于 line 中缺少摘要的旧记录，审批会核验原始 Studies 运行。若无法取得这些证据，可选择 **Decline** 或回滚到已有的修订版本。
 
 若 `decision.json` 缺失或无法读取，已获取 line 最新状态的编辑者仍可对尚未答复的提案选择 **Decline**。继续下一代前，请先恢复原始决策文件。若中断前审批已写入回执，重试时仍会保留原始审批人。若已批准的文件无法核验，可选择 **Keep current revision and pause**，将当前版本记为一次回滚，暂停该 line 并保留原始回执。
 
@@ -107,7 +107,7 @@ any but completed or cancelled --cancel-----------> cancelled
 
 ## 代码变化与发布
 
-**代码变化。** line 在创建时固定其 plug-in 条目的摘要，并在每次接纳一代时固定所执行源码和配置的代码版本。在下一次接纳之前，驱动程序把两者与当前值比较。只要有一项变化，line 就以原因 `code_changed` 暂停，而不会在其他代码上继续运行；它不会失败。若 Studies 因运行期间源码变化而以 `code_changed` 结束某次代运行，line 也会这样暂停，下一次接纳是一次新运行。**Resume** 接受新代码：它用当前的 plug-in 条目检查 line 的设置，固定新的摘要和代码版本，然后继续。历史中会记录这一边界。如果该 plug-in 已不再注册，或其参数不再接受 line 的设置，**Resume** 会被拒绝，line 保持暂停。请恢复该条目或取消 line。
+**代码变化。** line 在创建时固定其 plug-in 条目的摘要，并在每次接纳一代时固定所执行源码和发布配置的代码版本。在下一次接纳之前，驱动程序把两者与当前值比较。只要有一项变化，line 就以原因 `code_changed` 暂停，而不会在其他代码上继续运行；它不会失败。在页面上保存的设置不计入代码版本。若源码在某次代运行接纳之后、启动之前发生变化，Studies 会以 `code_changed` 结束该运行，line 也会这样暂停，下一次接纳是一次新运行。代运行期间的变化不会使其停止：该运行会显示警告，line 在下一代之前暂停。**Resume** 接受新代码：它用当前的 plug-in 条目检查 line 的设置，固定新的摘要和代码版本，然后继续。历史中会记录这一边界。如果该 plug-in 已不再注册，或其参数不再接受 line 的设置，**Resume** 会被拒绝，line 保持暂停。请恢复该条目或取消 line。
 
 **发布。** 运行 `python3 scripts/deploy_project.py simulation --preflight --root /srv/dozo --user dozo` 查看 `pending_work`。示例中的 `--root`、`--user` 以及按需指定的 `--ssh-host` 应与实际部署命令保持一致。若其中提示执行 RSI 排空操作，请在研究主机上执行以下命令，并将 `/srv/dozo` 换成实际安装根目录。
 
@@ -148,7 +148,7 @@ PYTHONPATH="$ROOT/runtime" "$ROOT/runtime/.venv/bin/python" -P -m dozo.robot_lea
 | `generations/<g>.superseded-<run id>/` | 移到一旁，从不删除 | 第 `g` 代中一次较早、未被 line 记录的运行的记录。 |
 | `approvals/<g>.json` | 只写一次 | `approve` 或 `decline`、操作者和时间。 |
 
-运行失败或被取消时，line 变为 Failed，原因为该运行的结果，例如 `exit_code` 或 `timeout`（见[运行如何结束](studies.zh-CN.md#运行如何结束)）。记录与其摘要不符时，驱动程序以 `integrity` 使 line 失败；无法接纳下一次运行时为 `admission`；记录过程中出现其他错误时为 `driver`；历史条目中带有错误信息。**Retry** 接纳同一代的一次新运行。其输入由 line 重新生成，因此除非期间发生了回滚或接受了代码变化，字节内容完全相同。
+运行失败或被取消时，line 变为 Failed，原因为该运行的结果，例如 `exit_code` 或 `timeout`（见[运行如何结束](studies.zh-CN.md#运行如何结束)）。记录与其摘要不符时，驱动程序以 `integrity` 使 line 失败；无法接纳下一次运行时为 `admission`；记录过程中出现其他错误时为 `driver`；历史条目中带有错误信息。若该工作区的 Studies 目录未列出 `rsi-generation`，line 保持 Running，但不接纳新的一代，并在历史中以 `not_admitted` 记录原因。**Retry** 接纳同一代的一次新运行。其输入由 line 重新生成，因此除非期间发生了回滚或接受了代码变化，字节内容完全相同。
 
 如果记录中途停止，而 line 之后在重试或回滚后记录了同一代的另一次运行，较早那次运行的文件夹会被移到 `generations/<g>.superseded-<run id>/`。不会删除任何内容。那次运行写入的修订版本仍可下载，并标为 **Superseded**，但它们不在该 line 的历史上，不能被恢复，页面上也不能选作研究输入。
 
@@ -165,7 +165,7 @@ PYTHONPATH="$ROOT/runtime" "$ROOT/runtime/.venv/bin/python" -P -m dozo.robot_lea
 | `/api/rsi/catalog` | GET | `revision`（作为 `X-Dozo-RSI-Config` 发送）、`workspace`、`can_edit`、`plugins`（配置中的条目及其参数、credit 规则、proposer 和 gate）、`gate_defaults`、`line_defaults` 和 `limits`。 |
 | `/api/rsi/lines` | GET | `{"lines": [row]}`，从新到旧，包括已结束的 line。 |
 | `/api/rsi/lines` | POST | 创建并启动一条 line。请求体：`plugin`、`title`、`credit`、`proposer`、`gate`、`approval`（`auto` 或 `editor`）、`generations`、`seed`，可选 `params`、`gate_params`、`request_id` 以及 `line_defaults` 字段 `stream_key`、`ledger_cases`、`promotion_cases`、`library_cases`、`shortlist_cases`、`shortlist` 和 `min_predicted_gain`。返回 HTTP 202 和该行。 |
-| `/api/rsi/lines/<line id>` | GET | `line`（存储的记录，含 `settings`、`history`、`attempts` 和 `next_verdict`）、`revisions`、`generations`、`active_run`、`pending`、`credit`、`gains` 和 `calibration`。 |
+| `/api/rsi/lines/<line id>` | GET | `line`（存储的记录，含 `settings`、`history`、`attempts` 和 `next_verdict`）、`revisions`、`generations`、`active_run`、`pending`、`credit`、`gains` 和 `calibration`。`?part=line` 只返回 `line`、`revisions`、`active_run` 和 `pending`；`?part=generations` 返回 `line_id`、`n`、`generations`、`credit`、`gains` 和 `calibration`。 |
 | `/api/rsi/lines/<line id>/<action>` | POST | `pause`、`resume`、`cancel`、`approve`、`decline` 或 `retry`，请求体为 `{"base_revision"}`；`rollback` 的请求体为 `{"base_revision", "revision"}`。返回 HTTP 200 和保存后的行。 |
 | `/api/rsi/lines/<line id>/revisions/<revision id>.json` | GET | 该修订版本的规范化 artifact JSON，以下载方式返回，发送第一个字节前按其 SHA-256 校验。`HEAD` 只返回响应头。 |
 
@@ -188,7 +188,7 @@ PYTHONPATH="$ROOT/runtime" "$ROOT/runtime/.venv/bin/python" -P -m dozo.robot_lea
 | `step` | 执行一次驱动程序步骤：记录已结束的代运行，把 line 推进到下一状态并接纳下一代，然后启动有空位的、正在等待的 RSI 代运行。每个事件输出一行。其他研究的等待运行留给网关处理。 |
 | `drain` | 写入 `var/dozo/rsi/drain.json`。在 `undrain` 或下一次网关启动之前，不接纳新的一代。 |
 | `undrain` | 删除该标记。 |
-| `list [--workspace <id>]` | 每条 line 输出一个 JSON 对象，从新到旧，包含 `id`、`workspace`、`title`、`state`、`reason`、`generation`、`current`、`active_run`、`pending` 和 `generations`。不带 `--workspace` 时列出所有工作区。 |
+| `list [--workspace <id>]` | 每条 line 输出一个 JSON 对象，从新到旧，包含 `id`、`workspace`、`title`、`state`、`reason`、`generation`、`current`、`active_run`、`pending`、`generations` 和 `error`。记录无法读取的 line 排在最后，只给出 ID，并在 `error` 中说明原因。不带 `--workspace` 时逐个列出所有工作区，每个工作区内都按此顺序排列。 |
 
 例如，以下命令列出 `local` 工作区的各条 line。
 

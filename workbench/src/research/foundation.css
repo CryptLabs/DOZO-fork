@@ -3,18 +3,18 @@
   container: foundation / inline-size;
   max-width: 1680px;
   margin-inline: auto;
-  gap: 20px;
+  gap: var(--space-5);
   --foundation-columns: minmax(0, 1.8fr) minmax(280px, 1fr);
 }
-.foundation-toolbar, .foundation-picker, .foundation-links { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-.foundation-toolbar { gap: 12px 20px; max-width: 100%; }
+.foundation-toolbar, .foundation-picker, .foundation-links { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+.foundation-toolbar { gap: var(--space-3) var(--space-5); max-width: 100%; }
 .foundation-picker { min-width: 0; flex-wrap: nowrap; }
-.foundation-picker label { color: var(--muted); font-size: 13px; }
+.foundation-picker label { color: var(--muted); font-size: var(--fs-13); }
 .foundation-picker .dozo-select { width: 200px; }
 .foundation-recipe {
   display: grid;
   grid-template-columns: var(--foundation-columns);
-  gap: 20px;
+  gap: var(--space-5);
   align-items: start;
 }
 .foundation-recipe .tl-step { min-width: 0; container: recipe / inline-size; }
@@ -22,19 +22,19 @@
 .foundation-recipe .tl-step h2 { display: flex; align-items: center; min-height: var(--control-md); }
 .foundation-recipe h2 + p { margin-top: 6px; }
 .foundation-recipe .foundation-facts { margin: 0; }
-.foundation-dataset > .btn { align-self: flex-start; }
+.foundation-dataset > .foundation-register { align-self: flex-start; }
 .foundation-dataset > [role="note"] { margin: 4px 0 0; }
 .foundation-sources p { margin: 8px 0; }
 .foundation-sources { border-top: 1px solid var(--rule-soft); padding-top: 14px; overflow-wrap: anywhere; }
-.foundation-sources summary { cursor: pointer; font-weight: 500; }
-.foundation-weight { display: grid; gap: 3px; margin-top: 10px; }
+.view-foundation summary { min-height: var(--target-min); cursor: pointer; font-weight: 500; }
+.foundation-weight { display: grid; gap: var(--space-05); margin-top: 10px; }
 .foundation-weight strong { font-weight: 500; }
-.foundation-links a { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: 13px; overflow-wrap: anywhere; }
-.foundation-checks { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.foundation-checks li { display: flex; align-items: baseline; gap: 8px; }
+.foundation-links a { min-height: var(--target-min); display: inline-flex; align-items: center; gap: var(--space-1); color: var(--accent); font-size: var(--fs-13); overflow-wrap: anywhere; }
+.foundation-checks { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.foundation-checks li { display: flex; align-items: baseline; gap: var(--space-2); }
 .foundation-checks strong { display: block; font-weight: 500; }
-.foundation-checks .label { display: block; overflow-wrap: anywhere; }
-.foundation-unavailable { display: grid; gap: 10px 20px; }
+.foundation-checks .foundation-note { display: block; overflow-wrap: anywhere; }
+.foundation-unavailable { display: grid; gap: var(--space-2) var(--space-5); }
 .foundation-unavailable .tl-text { margin-top: 6px; }
 @container foundation (width >= 720px) {
   .foundation-unavailable { grid-template-columns: var(--foundation-columns); }
@@ -54,16 +54,16 @@
 }
 @container recipe (width >= 460px) {
   .foundation-recipe .foundation-dataset,
-  .foundation-recipe .compute-allocation { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; }
+  .foundation-recipe .compute-allocation { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2) var(--space-3); }
   .foundation-dataset > label, .foundation-dataset > [role="note"],
   .foundation-recipe .compute-allocation > :is(fieldset, .field-error) { grid-column: 1 / -1; }
-  .foundation-dataset > .btn { align-self: center; }
+  .foundation-dataset > .foundation-register { align-self: center; }
   .foundation-recipe .compute-allocation { grid-template-columns: max-content minmax(0, 1fr); }
 }
 @container recipe (width < 460px) {
-  .foundation-recipe .foundation-facts > div { flex-direction: column; gap: 4px; }
+  .foundation-recipe .foundation-facts > div { flex-direction: column; gap: var(--space-1); }
   .foundation-recipe .foundation-facts dt { flex-basis: auto; }
 }
-.foundation-parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 14px; margin: 12px 0; }
-.foundation-help { display: grid; gap: 8px; margin: 8px 0 0; font-size: 13px; }
+.foundation-parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: var(--space-3); margin: 12px 0; }
+.foundation-help { display: grid; gap: var(--space-2); margin: 8px 0 0; font-size: var(--fs-13); }
 .foundation-help dd { margin: 0; color: var(--muted); }

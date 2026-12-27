@@ -1,16 +1,17 @@
 // Notifications (#notifications): finished runs and sweeps, machines that stop answering and review requests from
-// every workspace the account reads, grouped by day, with the account's and this browser's delivery preferences beside
+// every workspace the account reads, grouped by day, with the account's and this browser's delivery preferences in a tab beside
 // them. Each item can be marked read or unread and dismissed; opening the page marks nothing read.
 // Reads GET /api/notifications (one filter and page at a time, optionally the dismissed list) and
 // /api/notifications/preferences; writes go to /read, /dismiss and /preferences under the same path (notifications/api).
 // The list rereads whenever the shared summary that RunNotices polls reports a newer notification. main.tsx loads
 // this page lazily for the "notifications" route; Settings → Preferences links here.
 // Source: the Notifications step of the workspace walkthrough and design/prototype/Notifications.dc.html.
+import { opensElsewhere } from "../ui/opensElsewhere";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../auth";
 import { errorText, unavailableRead } from "../access/api";
-import { Banner, EmptyState, FieldError, invalidProps, Icon, PageHeader, PanelPending, Segmented, isoAt, useTimeFormat, type IconName } from "../ui";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
+import { Banner, EmptyState, FieldError, invalidProps, Icon, PageHeader, PageTabs, PanelPending, Segmented, isoAt, useTimeFormat, type IconName } from "../ui";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
 import { usePreferences, type Notices } from "../ui/preferences";
 import { dismiss, filters, kinds, listNotifications, markRead, notificationScope, otherWorkspace, publish, readPreferences, refreshEvent, resourceHref,
   savePreferences, useNotificationSummary, useOpenNotification, type Filter, type Listing, type Notification, type Preferences } from "./api";
@@ -46,6 +47,20 @@ function AccountFeed() {
   const auth = useAuth();
   const summary = useNotificationSummary();
   const time = useTimeFormat();
+  const fromAddress = () => new URLSearchParams(location.search).get("view") === "preferences" ? "preferences" as const : "inbox" as const;
+  const [view, setView] = useState(fromAddress);
+  useEffect(() => {
+    const follow = () => setView(fromAddress());
+    window.addEventListener("popstate", follow);
+    return () => window.removeEventListener("popstate", follow);
+  }, []);
+  function choose(next: typeof view) {
+    const url = new URL(location.href);
+    if (next === "inbox") url.searchParams.delete("view");
+    else url.searchParams.set("view", next);
+    history.replaceState(history.state, "", url);
+    setView(next);
+  }
   const [filter, setFilter] = useState<Filter>("all");
   const [hidden, setHidden] = useState(false);
   // The cursors of the older pages opened so far; Newer pops one. The first page has no cursor.
@@ -135,13 +150,16 @@ function AccountFeed() {
   return (
     <div className="page nt-page">
       <PageHeader title="Notifications">
-        <button type="button" className="btn" disabled={busy || pending || hidden || !unread[filter]} onClick={() => change(() => markRead({ filter }))}>
-          <Icon name="check" size={14} />Mark all read</button>
+        {view === "inbox" && !hidden && unread[filter] > 0 &&
+          <button type="button" className="btn" disabled={busy || pending} onClick={() => change(() => markRead({ filter }))}>
+          <Icon name="check" size={14} />Mark all read</button>}
       </PageHeader>
-      {error && data && <Banner tone="warn" action={<button type="button" className="btn sm" onClick={() => setReload((n) => n + 1)}>Retry</button>}>
+      <PageTabs label="Notification views" value={view} onChange={choose}
+        options={[["inbox", "Inbox"], ["preferences", "Preferences"]]} />
+      {view === "inbox" && error && data && <Banner tone="warn" action={<button type="button" className="btn sm" onClick={() => setReload((n) => n + 1)}>Retry</button>}>
         {!pending ? "Showing the last reading. " : ""}{error}</Banner>}
       <div className="nt-layout">
-        <section className="card nt-list" aria-label="Notifications">
+        <section hidden={view !== "inbox"} className="card nt-list" aria-label="Notifications">
           <div className="card-head nt-head">
             <div className="page-title"><h2>Runs, machines and reviews</h2>
               <span className="label">{workspaces || "No workspace"}{auth.user ? " · " + auth.user : ""}</span></div>
@@ -178,12 +196,15 @@ function AccountFeed() {
                   </div>
                   {n.available === false
                     ? <span className="label nt-gone" title="The record this notification points to was deleted.">Deleted</span>
-                    : <a className="btn sm" href={resourceHref(n)} onClick={(e) => { e.preventDefault(); void open(n); }}>{actions[n.resource.type] ?? "Open"}</a>}
+                    : elsewhere ? <button className="btn sm" type="button" disabled={busy} onClick={() => void open(n)}>
+                      {actions[n.resource.type] ?? "Open"}
+                    </button>
+                    : <a className="btn sm" href={resourceHref(n)} onClick={(e) => { if (opensElsewhere(e)) return; e.preventDefault(); void open(n); }}>{actions[n.resource.type] ?? "Open"}</a>}
                   <span className="nt-tools">
-                    <button type="button" className="icon-btn" disabled={busy} aria-label={(n.read ? "Mark unread: " : "Mark read: ") + n.title}
+                    <button type="button" className="icon-btn sm" disabled={busy} aria-label={(n.read ? "Mark unread: " : "Mark read: ") + n.title}
                       title={n.read ? "Mark unread" : "Mark read"} onClick={() => change(() => markRead({ ids: [n.id], read: !n.read }))}>
                       <Icon name={n.read ? "dot" : "check"} size={15} /></button>
-                    <button type="button" className="icon-btn" disabled={busy} aria-label={(hidden ? "Restore: " : "Dismiss: ") + n.title}
+                    <button type="button" className="icon-btn sm" disabled={busy} aria-label={(hidden ? "Restore: " : "Dismiss: ") + n.title}
                       title={hidden ? "Restore to the list" : "Dismiss"} onClick={() => change(() => dismiss([n.id], !hidden))}>
                       <Icon name={hidden ? "undo" : "close"} size={15} /></button>
                   </span>
@@ -194,7 +215,7 @@ function AccountFeed() {
             </div>)}
           </div>
         </section>
-        <aside className="nt-side">
+        <aside className="nt-side" hidden={view !== "preferences"}>
           {prefs && prefsError && <Banner tone="warn" action={<button className="btn sm" onClick={() => setPrefsReload(n => n + 1)}>Retry</button>}>
             Showing the last saved preferences. {prefsError}
           </Banner>}
@@ -273,7 +294,7 @@ function PreferencesPanel({ listing, saved, refresh }: { listing: Pick<Listing, 
       <div className="card-head">
         <h2>Quiet hours</h2>
         <span className="label">UTC</span>
-        <button type="button" role="switch" className="settings-switch" aria-label="Quiet hours" aria-checked={draft.quiet_hours.enabled}
+        <button type="button" role="switch" className="switch" aria-label="Quiet hours" aria-checked={draft.quiet_hours.enabled}
           disabled={state === "saving"} onClick={() => quiet({ enabled: !draft.quiet_hours.enabled })}><span /></button>
       </div>
       <div className="nt-quiet">
@@ -308,7 +329,7 @@ function BrowserNotices() {
     <div className="nt-quiet">
       {browserNotices.map(([key, title]) => <div className="nt-browser-row" key={key}>
         <span>{title}</span>
-        <button type="button" role="switch" className="settings-switch" aria-label={title} aria-checked={notices[key]}
+        <button type="button" role="switch" className="switch" aria-label={title} aria-checked={notices[key]}
           onClick={() => set({ notices: { ...notices, [key]: !notices[key] } })}><span /></button>
       </div>)}
       <p className="label">Notices while the workbench is open in this browser. Saved here as you switch them.</p>

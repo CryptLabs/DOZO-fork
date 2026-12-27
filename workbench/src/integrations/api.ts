@@ -1,4 +1,4 @@
-import { readJson } from "../access/api";
+import { transferTimeout, writeJson } from "../write";
 
 export const adaptersPath = "/api/integrations/adapters";
 export const importsPath = "/api/hub/imports";
@@ -53,14 +53,11 @@ export type ImportDetail = {
 };
 export type Imports = { imports: ImportRow[]; can_edit: boolean };
 export function change<T>(path: string, body: unknown) {
-  return readJson<T>(path, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Workcell-Action": path.startsWith(importsPath) ? "hub" : "adapter",
-    },
-    body: JSON.stringify(body),
-  });
+  const hub = path.startsWith(importsPath);
+  // Cold inference may build a runtime image and then start a worker.
+  const timeout = path.endsWith("/predict") ? Math.max(420_000, transferTimeout())
+    : hub || path.endsWith("/wheels") ? transferTimeout() : undefined;
+  return writeJson<T>(path, {action: hub ? "hub" : "adapter", body, timeout});
 }
 export const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 export const entryPath = (e: Entry) =>

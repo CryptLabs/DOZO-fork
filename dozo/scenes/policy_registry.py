@@ -1,5 +1,6 @@
 """Checkpoint eligibility and immutable lineage for authored-scene policy rollouts."""
 
+from dozo.core.records import file_hash
 from dozo.data.integrity import IntegrityError
 from dozo.robot_learning.registry import methods, policy_spec
 from dozo.core.research_config import ConfigChanged
@@ -60,7 +61,7 @@ def pin(root, identity, expected):
     if (
         path.is_symlink()
         or not path.resolve().is_relative_to(folder.resolve())
-        or vla_runs.file_digest(path) != source["manifest_sha256"]
+        or file_hash(path) != source["manifest_sha256"]
     ):
         raise IntegrityError("The training demonstration manifest changed.")
     manifest = vla_runs.read(path)
@@ -97,7 +98,7 @@ def dependencies(root, include=None, *, project=None):
             continue
         if job_path.is_symlink() or job_path.parent.is_symlink():
             raise IntegrityError("Invalid scene-run dependency path.")
-        def dependency():
+        def dependency(job_path=job_path):
             job = vla_runs.read(job_path)
             return [job["checkpoint_id"], job["id"]] if job.get("mode") == "policy" else None
 

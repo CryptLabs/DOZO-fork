@@ -12,15 +12,17 @@
    {"inputs":{"state":[0.04,-0.02]}}
    ```
 
-4. 权重或算法变更时增加版本。详情页支持归档和恢复。自定义 Python 算法可从可安装的示例包开始，固定依赖版本并通过发布流程启用。需要图像、token 或时序输入的 VLA 使用专门的运行时。仿真可选策略和训练配方各有自己的接口。[清单示例](../configs/integrations/cartesian-gain.json) · [运行时开发指南](inference-adapters.zh-CN.md)
+4. 权重或算法变更时增加版本。详情页支持归档和恢复。自定义 Python 算法可从可安装的示例包开始，由编辑者用 **Upload Python wheel** 上传到工作区。供整个站点使用的运行时则在发布配置中固定版本。需要图像、token 或时序输入的 VLA 使用专门的运行时。仿真可选策略和训练配方各有自己的接口。[清单示例](../configs/integrations/cartesian-gain.json) · [运行时开发指南](inference-adapters.zh-CN.md)
 
 ## 从 Hugging Face 自动下载
 
 1. 打开 **Hugging Face imports → Import from Hugging Face**，选 **Model** 或 **Dataset**，输入公开仓库 ID 或仓库地址。可填分支、标签或完整提交号。平台将分支和标签解析成不可变提交号，再按提交校验下载内容。[Hugging Face 版本说明](https://huggingface.co/docs/huggingface_hub/guides/download)
 2. 第一次试模型可填 `hf-internal-testing/tiny-random-bert`，文件填 `model.safetensors`。试数据集可选 `cornell-movie-review-data/rotten_tomatoes`，文件填 `test.parquet`。在 **File paths** 中每行填一个仓库内的完整路径，留空会下载该版本所有受支持的文件。
 3. 点击 **Start import**，传输由 Simulation Computer 负责，可关闭网页。重新打开仍可查看任务状态、字节数、提交号和错误原因。点开 **Import details** 可按路径查找文件、查看 SHA-256 并下载校验过的文件。同一工作区内，仓库、提交和所选文件一致的快照共享存储。
-4. 如果模型仓库带有 DOZO 适配器清单，先导入该 JSON，再在已完成记录的 **DOZO adapter manifest in this import** 输入文件路径，点击 **Register from import**。版本会记录来源提交号、文件及摘要。普通 Transformers 配置有自己的接口。要推理，还需匹配模型运行时及预处理；要训练，还需把原始样本转换为对应配方所需的 episode。符合某个基础模型数据格式的数据集导入，可在 **Training → Foundation models → Register a dataset** 登记用于训练。[基础模型训练](foundation-training.zh-CN.md)
-5. 在详情中可取消传输或删除已结束的导入。已有基础模型训练数据集从中登记的导入会被保留，不能删除。默认每次上限为 32 GiB、20,000 个文件，每个工作区的快照上限为 128 GiB，至少保留 4 GiB 磁盘空间。大仓库可指定分片。文件保存于研究主机的 `/opt/dozo/current/var/dozo/hub`，详情显示具体路径。导入支持可公开下载的文件，压缩包按原样保存，使用时遵守发布方许可证。[导入配置和文件类型](../configs/project/hub.json)
+4. 如果模型仓库带有 DOZO 适配器清单，先导入该 JSON，再在已完成记录的 **DOZO adapter manifest in this import** 输入文件路径，点击 **Register from import**。版本会记录来源提交号、文件及摘要。普通 Transformers 配置有自己的接口。要推理，还需匹配模型运行时及预处理；要训练，还需把原始样本转换为对应配方所需的 episode。符合某个基础模型数据格式的数据集导入，可在 **Data & training → Foundation models → Register a dataset** 登记用于训练。[基础模型训练](foundation-training.zh-CN.md)
+5. 在详情中可取消传输或删除已结束的导入。已有基础模型训练数据集从中登记的导入会被保留，不能删除。默认每次上限为 32 GiB、20,000 个文件，每个工作区的快照与暂存文件合计上限为 128 GiB，至少保留 4 GiB 磁盘空间。大仓库可指定分片。文件保存于研究主机的 `/opt/dozo/current/var/dozo/hub`，详情显示具体路径。导入支持可公开下载的文件，压缩包按原样保存，使用时遵守发布方许可证。[导入配置和文件类型](../configs/project/hub.json)
+
+传输失败后，在同一工作区使用相同的仓库、提交、类型和文件选择重试。服务会按锁定的源重新核验已完成的文件，下载缺失或校验不符的文件。多次重试共享的暂存文件只计入一次工作区用量。重试时，可用空间需覆盖剩余下载量和磁盘保留空间。删除同一选择的全部失败记录可释放对应暂存文件。取消传输会清理临时文件。全部文件通过核验后，训练才能使用该快照。
 
 ## 统一接入与验收
 
@@ -34,7 +36,7 @@
 
 工作区查看者可以查看记录、下载文件；编辑者与管理员可在当前工作区管理导入、注册版本并执行推理。硬件清单由平台管理员维护。设备可以先登记，再绑定观测源。目前两条机械臂反馈源是 `arm_A`（相机右侧）和 `arm_B`（相机左侧），USB 枚举只说明系统识别到设备。
 
-运行时和存储设置随项目版本管理。推理注册表保存在 `var/dozo/integrations/adapters.sqlite3`。新 Python 运行时需固定包版本，并纳入研究主机发布配置。**Hugging Face imports** 处理数据与权重下载，安装 Python 包是单独的发布操作。[运行时配置](../configs/project/adapter-registry.json) · [硬件清单与角色](project-operations.zh-CN.md)
+运行时和存储设置随项目版本管理。推理注册表保存在 `var/dozo/integrations/adapters.sqlite3`。只供一个工作区使用的 Python 包，可通过 **Registered adapters → Upload Python wheel** 上传，它在隔离的容器中运行。供整个站点使用的包需固定版本，并在研究主机发布配置中登记入口。**Hugging Face imports** 只处理数据与权重下载。[两种做法](inference-adapters.zh-CN.md) · [运行时配置](../configs/project/adapter-registry.json) · [硬件清单与角色](project-operations.zh-CN.md)
 
 ## 接入一个新的传感器并上报数据
 

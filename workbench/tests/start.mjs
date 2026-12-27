@@ -12,6 +12,7 @@
 // the session, site.js, the Jobs sources, scene runs, datasets, checkpoints, the simulation catalog and
 // launch state) and seeds a saved Spatial layout in localStorage.
 import assert from "node:assert/strict";
+import { choose } from "./controls.mjs";
 import { chromium } from "playwright-core";
 
 const { origin } = JSON.parse(process.argv[2]);
@@ -115,6 +116,12 @@ try {
   await page.getByRole("heading", { name: "Monitoring", exact: true }).waitFor();
   for (const name of ["utilization", "GPU memory", "Network throughput", "Disk throughput"])
     await page.getByRole("region", { name: "Simulation Computer " + name, exact: true }).waitFor();
+  assert.equal(await page.locator(".monitoring-card").count(), 4, "Only metrics with actual samples get a card");
+  const fold = page.locator(".monitoring-group summary").first();
+  await fold.press("Enter");
+  await page.locator(".monitoring-group:not([open])").waitFor();
+  await fold.press("Enter");
+  await page.locator(".monitoring-group[open]").waitFor();
   // Utilization already plots CPU, GPU and memory. The page does not repeat them as separate charts.
   for (const name of ["CPU load", "GPU load", "Memory utilization"])
     assert.equal(await page.getByRole("region", { name: "Simulation Computer " + name, exact: true }).count(), 0);
@@ -184,6 +191,11 @@ try {
   console.log("Monitoring without an Onboard Computer passed.");
 
   // An open or solo installation needs no GPU, assistant provider or second account.
+  // Advance the idle catalog polls for the health and recovery checks below.
+  await page.route("**/workbench/site.js", async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, body:await response.text() + "\nwindow.dozoSite.ui.catalog_poll_ms=2500;"});
+  });
   let studyJobsUnavailable = false;
   await page.route("**/api/compute/state?part=jobs", r => r.fulfill({ json: { jobs: [], study_jobs_unavailable: studyJobsUnavailable } }));
   let assistantReads = 0, directoryReads = 0;
@@ -231,7 +243,9 @@ try {
   await page.goto("about:blank");
   // The setup hint lives on Home only.
   await page.goto(origin + "/workbench/#spatial");
-  await page.getByRole("region", { name: "Simulation Computer utilization", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Not reporting" }).waitFor();
+  assert.equal(await page.locator(".monitoring-card").count(), 0);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
   assert.equal(await banner.count(), 0, "Monitoring has no setup hint");
   await page.goto(origin + "/workbench/");
   await banner.getByText("1 setup step left").waitFor();
@@ -300,7 +314,7 @@ try {
   await sidebar.getByRole("link", { name: "Manage runs", exact: true }).and(page.locator("[aria-current=page]")).waitFor();
   await page.getByRole("heading", { level: 1, name: "Manage runs" }).waitFor();
   assert.equal(await page.getByRole("navigation", { name: "Training views" }).count(), 0);
-  await sidebar.getByRole("link", { name: "Overview", exact: true }).click();
+  await sidebar.getByRole("link", { name: "Training", exact: true }).click();
   await page.getByRole("heading", { level: 1, name: "Training" }).waitFor();
   await page.getByRole("link", {name: "Open Datasets for numerical training"}).waitFor();
   await page.getByRole("link", { name: "About training" }).click();
@@ -358,13 +372,20 @@ try {
   console.log("Getting started passed.");
 
   // Jobs: this workspace's simulation runs, scene recordings, training runs and evaluations in one list, newest first.
+  await page.route("**/workbench/site.js", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: await response.text() + "\nwindow.dozoSite.ui.catalog_poll_ms = 2500;" });
+  });
   const jobsData = {
     studies: { runs: [{ id: "study-1", study_id: "probe", title: "Policy probe", state: "completed", actor: "alice", created_at: 1 }] },
     runs: { operator: true, page: 0, total: 1, counts: { runs: 1, trash: 0 }, records: [{ id: "run-1", name: "run-1", task: "yellow_cube_grasp",
       simulator: "MuJoCo", state: "completed", outcome: "success", updated_at: now - 100, started_at: now - 200, owner: "alice" }] },
     scenes: { runs: [{ id: "scene-run-9", scene_id: "scene-1", state: "running", mode: "demonstrate", engine: "mujoco", created_at: now - 50,
-      updated_at: now, instruction: "pick the cube", owner: "bob" }] },
-    training: { recipes: [{ id: "mlp", label: "MLP dynamics" }], jobs: [{ id: "train-1", recipe: "mlp", state: "failed", epochs: 5,
+      updated_at: now, instruction: "pick the cube", owner: "bob" },
+      // What the server returns for a run whose job.json is damaged.
+      { id: "scene-run-damaged", scene_id: "", state: "unreadable", mode: "", engine: "", created_at: null, updated_at: now - 2000,
+        error: "The stored record of this run cannot be read.", owner: "bob" }] },
+    training: { operator: true, config_revision: "test-revision", recipes: [{ id: "mlp", label: "MLP dynamics" }], jobs: [{ id: "train-1", recipe: "mlp", state: "failed", epochs: 5,
       created_at: now - 300, updated_at: now - 250, owner: "alice" }] },
     vla: { suites: [], runs: [
       { id: "vla-2", kind: "benchmark", label: "LIBERO eval", state: "starting", created_at: now - 30, started_at: now - 20, updated_at: now,
@@ -373,14 +394,19 @@ try {
         recipe: "openvla-lora", suite: null, parent_id: null }] },
   };
   let jobsDenied = false;
+  await page.route("**/api/compute/state?part=jobs", route => route.fulfill({json: {now, jobs:[
+    {source:"vla", id:"vla-2", state:"starting", workspace:null, machine:"compute-1", started_at:now - 20, progress:{done:2, total:5}},
+    {source:"vla", id:null, workspace:"other", machine:"hidden", progress:null},
+  ]}}));
   /** Answer one Jobs source from jobsData[key], or with 403 once access is withdrawn. */
   const jobsReply = key => r => jobsDenied ? r.fulfill({ status: 403, json: { error: "Workspace unavailable." } }) : r.fulfill({ json: jobsData[key] });
   const jobRoutes = [["**/api/studies/runs", "studies"], ["**/api/runs/library?view=history&limit=100", "runs"], ["**/api/scenes/runs", "scenes"],
     ["**/api/training/jobs?view=registry", "training"], ["**/api/training/vla?view=registry", "vla"]];
   for (const [url, key] of jobRoutes) await page.route(url, jobsReply(key));
   await page.goto(origin + "/workbench/");
-  await page.getByRole("navigation", { name: "Workspace" }).getByRole("group", { name: "Platform" })
-    .getByRole("link", { name: "Jobs", exact: true }).click();
+  const jobsLink = nav.getByRole("link").nth(1);
+  assert.equal(await jobsLink.getAttribute("title"), "Jobs");
+  await jobsLink.click();
   await page.getByRole("heading", { level: 1, name: "Jobs" }).waitFor();
   const jobsTable = page.getByRole("table", { name: "Jobs" });
   /** The first line of the first four cells (name, type, status, owner) of each Jobs row. */
@@ -388,31 +414,68 @@ try {
   await jobsTable.getByRole("link", { name: /LIBERO eval/ }).waitFor();
   await jobsTable.getByRole("link", { name: /Policy probe/ }).waitFor();
   assert.deepEqual(await jobRows(), [
-    ["LIBERO eval", "Evaluation", "Starting", "carol"], ["Demonstrations", "Simulation", "Running", "bob"],
-    ["Yellow cube grasp", "Simulation", "Completed", "alice"], ["Train MLP dynamics", "Training", "Failed", "alice"],
-    ["OpenVLA LoRA", "Training", "Cancelled", "—"], ["Policy probe", "Study", "Completed", "alice"],
+    ["LIBERO eval", "Evaluation", "Starting", "carol"], ["Demonstrations", "Scene recording", "Running", "bob"],
+    ["Yellow cube grasp", "Simulation run", "Completed", "alice"], ["Train MLP dynamics", "Training run", "Failed", "alice"],
+    ["OpenVLA LoRA", "Training run", "Cancelled", "—"], ["Scene run", "Scene recording", "Unreadable", "bob"], ["Policy probe", "Study", "Completed", "alice"],
   ]);
   for (const [name, href] of [[/Policy probe/, /\?study=probe&run=study-1#studies$/], [/LIBERO eval/, /\?view=runs&job=vla-2#training$/], [/Demonstrations/, /\?studio=scene&scene=scene-1&sceneRun=scene-run-9#simulation$/],
     [/Yellow cube grasp/, /\?run=run-1#simulation$/], [/Train MLP dynamics/, /\?view=runs&job=train-1#training$/]])
     assert.match(await jobsTable.getByRole("link", { name }).getAttribute("href"), href);
   // Type and status filters, and a way back when nothing matches.
-  const jobType = page.getByRole("group", { name: "Job type" }), jobStatus = page.getByRole("group", { name: "Status" });
-  await jobType.getByRole("button", { name: /^Training/ }).click();
+  assert.equal(await jobsTable.getByRole("link", {name:/Scene run/}).count(), 0);
+  assert.deepEqual(await jobsTable.locator("th").allTextContents(), ["Job", "Type", "Status", "Owner", "Machine", "Started", "Duration"]);
+  await jobsTable.getByText("compute-1", {exact:true}).waitFor();
+  await jobsTable.getByText("2 / 5", {exact:true}).waitFor();
+  await jobsTable.getByText("20 s", {exact:true}).waitFor();
+  const find = page.getByRole("searchbox", {name:"Find a run"});
+  await find.fill("LoRA");
+  assert.deepEqual((await jobRows()).map(r => r[0]), ["OpenVLA LoRA"]);
+  await find.clear();
+  const machine = page.getByRole("combobox", {name:"Machine", exact:true});
+  await choose(machine, "compute-1");
+  assert.deepEqual((await jobRows()).map(r => r[0]), ["LIBERO eval"]);
+  await choose(machine, "");
+  const jobStatus = page.getByRole("group", { name: "Status" });
+  await choose(page.getByRole("combobox", { name: "Job type" }), "training");
   assert.deepEqual((await jobRows()).map(r => r[0]), ["Train MLP dynamics", "OpenVLA LoRA"]);
   await jobStatus.getByRole("button", { name: "Failed", exact: true }).click();
   assert.deepEqual((await jobRows()).map(r => r[0]), ["Train MLP dynamics"]);
   await jobStatus.getByRole("button", { name: "Active", exact: true }).click();
-  await page.getByText("No jobs match these filters").waitFor();
+  await page.getByText("No results match these filters.").waitFor();
   await page.getByRole("button", { name: "Clear filters" }).click();
-  assert.equal((await jobRows()).length, 6);
+  assert.equal((await jobRows()).length, 7);
   // Live statuses refresh with the site's training polling while a job is active.
   jobsData.vla.runs[0].state = "running";
   await jobsTable.locator("tbody tr").first().getByText("Running").waitFor();
+  jobsData.training.jobs[0].state = "running";
+  const trainingRow = jobsTable.getByRole("row").filter({hasText:"Train MLP dynamics"});
+  await page.route("**/api/training/jobs/train-1/cancel", request => {
+    assert.equal(request.request().headers()["x-dozo-config"], "test-revision");
+    jobsData.training.jobs[0].state = "cancelled";
+    return request.fulfill({json:jobsData.training.jobs[0]});
+  });
+  await trainingRow.getByRole("button", {name:"Stop"}).click();
+  await page.getByRole("alertdialog").getByRole("button", {name:"Stop", exact:true}).click();
+  await trainingRow.getByText("Cancelled", {exact:true}).waitFor();
+  jobsData.training.operator = false;
+  jobsData.training.jobs[0].state = "running";
+  await trainingRow.getByText("Running", {exact:true}).waitFor();
+  assert.equal(await trainingRow.getByRole("button", {name:"Stop"}).count(), 0);
   // Losing access to the workspace clears the list.
   jobsDenied = true;
   await page.getByText("This workspace's jobs are no longer available to your account.").waitFor();
   assert.equal(await jobsTable.count(), 0);
   for (const [url] of jobRoutes) await page.unroute(url);
+  await page.unroute("**/workbench/site.js");
+  // Scene recordings keeps the readable runs beside a damaged one, which offers no link into the editor.
+  await page.route("**/api/scenes/runs", r => r.fulfill({ json: jobsData.scenes }));
+  await page.goto(origin + "/workbench/?scope=scene#runs");
+  const damaged = page.getByRole("row").filter({ hasText: "run-damaged" });
+  await damaged.getByText("The stored record of this run cannot be read.").waitFor();
+  await damaged.getByText("Unreadable", { exact: true }).waitFor();
+  assert.equal(await damaged.getByRole("link").count(), 0);
+  await page.getByRole("link", { name: "Watch live" }).waitFor();
+  await page.unroute("**/api/scenes/runs");
   // Search finds the page by what it lists.
   await page.getByRole("button", { name: "Search pages" }).click();
   await page.getByRole("combobox", { name: "Find a page" }).fill("evaluation queue");
@@ -499,11 +562,12 @@ try {
   assert.equal(await page.getByRole("heading", { name: "Run telemetry" }).count(), 0);
   assert.match(await monitor.getByRole("link", { name: "Set up a demonstration" }).getAttribute("href"),
     /\?studio=scene&sceneMode=demonstrate#simulation$/);
-  assert.match(await monitor.getByRole("link", { name: "Scene recordings" }).getAttribute("href"), /\?scope=scene#runs$/);
+  await page.getByRole("button", {name:"More", exact:true}).click();
+  assert.match(await page.getByRole("link", { name: "Scene recordings" }).getAttribute("href"), /\?scope=scene#runs$/);
   // The empty Simulation page fits a phone.
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.locator("html").evaluate(el => el.scrollWidth - el.clientWidth), 0);
-  await monitor.getByRole("button", { name: "View example tasks" }).click();
+  await page.getByRole("button", { name: "View example tasks" }).click();
   // Every built-in example uses the vision model to find the cube; the scene editor's own runs need none.
   await page.getByText("This method needs a vision model", { exact: true }).waitFor();
   assert.ok(await page.getByRole("button", { name: "Start simulation" }).isDisabled());

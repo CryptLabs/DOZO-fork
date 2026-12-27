@@ -8,10 +8,11 @@ import { Select } from "../ui/Select";
 import { site, siteLabels } from "../site";
 import { retryDelay } from "../catalogReads";
 import { useState, useEffect, useRef } from "react";
-import { Banner, Icon, PageHeader, Segmented, Skeleton, StatusBadge, Time, useTimeFormat } from "../ui";
+import { Banner, Icon, PageHeader, Segmented, Skeleton, Time } from "../ui";
 import { Chart } from "../Charts";
 import { fmt, usePoll, type Metric, type Monitor } from "../data";
-import { NO_DATA } from "../hostTelemetry";
+import { DeviceBadge, useLabStatus } from "../hardware/labStatus";
+import { routeHref } from "../routes";
 type Mode = "rgb" | "depth";
 /** Pinhole intrinsics of one optical stream, in pixels: image size, focal lengths and principal point. */
 type Intrinsics = {
@@ -214,7 +215,7 @@ export function Camera({ online, pending = false }: { online: boolean; pending?:
         <Quality full={full} setFull={setFull} />
       </div>
       <Feed key={mode + full} mode={mode} online={online} full={full} pending={pending} />
-      <a className="sensor-line" href="../#depth">
+      <a className="sensor-line" href={routeHref("depth")}>
         <Icon name="depth" size={14} />
         Open depth camera
         <Icon name="arrow-right" size={13} />
@@ -319,7 +320,19 @@ function Inspection({ sample }: { sample: Sample }) {
           {farM.toFixed(1)} m
         </span>
       </div>
-      <output className="mono">
+      <div className="inspection-controls">
+        {(["X", "Y"] as const).map((axis, i) => {
+          const max = (i === 0 ? sample.width : sample.height) - 1;
+          return <label key={axis}>Pixel {axis}
+            <input className="input compact" type="number" min={0} max={max} value={xy[i]}
+              onChange={e => {
+                const value = Math.min(max, Math.max(0, Math.floor(Number(e.target.value))));
+                setXY(i === 0 ? [value, xy[1]] : [xy[0], value]);
+              }} />
+          </label>;
+        })}
+      </div>
+      <output className="mono" aria-live="polite">
         Pixel ({xy[0]}, {xy[1]}) · {reading} · captured{" "}
         <Time at={sample.time} style="time-seconds" />
       </output>
@@ -364,13 +377,11 @@ export function DepthCamera({
     [sample, setSample] = useState<Sample | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const clock = useTimeFormat();
+  const status = useLabStatus().devices.find(row => row.id === "camera");
   const { data: cal, error: calError } = usePoll<Calibration>(admitted ? "/api/calibration" : null, site.ui.calibration_poll_ms);
   const camera = last?.camera,
     online = !!monitor?.camera.online,
-    metric = last?.metrics,
-    // The same rule as Hardware status: the service answers, but no frame arrived to measure.
-    silent = online && !!metric?.rates && !((metric.rates.capture ?? 0) > 0);
+    metric = last?.metrics;
   // Fetch one raw depth frame. Its size, scale and capture time come in headers and must agree with the body.
   async function inspect() {
     setBusy(true);
@@ -420,10 +431,8 @@ export function DepthCamera({
   return (
     <section className="page depth-page">
       <PageHeader title={siteLabels.camera}>
-        <StatusBadge
-          status={silent ? "device" : online ? "online" : "offline"} tone={silent ? "warn" : undefined}
-          label={silent ? NO_DATA : online ? "Live · " + fmt(camera?.age_s, 2) + " s" : pending && !last ? "Connecting…" : monitor ? "Camera offline" : last ? "No signal · Last observed " + clock(last.updated_unix_s, "time-seconds") : "Awaiting camera"}
-        />
+        <DeviceBadge state={status?.state ?? "Waiting for status"} />
+        {last && !monitor && <span className="label">No signal · Last observed <Time at={last.updated_unix_s} style="seconds" /></span>}
         <label className="quality-field">
           <span className="label">Preview quality</span>
           <Quality full={full} setFull={setFull} />
@@ -527,8 +536,8 @@ export function DepthCamera({
               </thead>
               <tbody>
                 {!cal && <tr><td colSpan={6}>
-                  {calError ? <p className="calibration-empty label" role="status">Calibration unavailable · {calError}</p>
-                    : <div className="calibration-empty" aria-label="Loading calibration"><Skeleton width="60%" /><Skeleton width="45%" /></div>}
+                  {calError ? <p className="calibration-feedback label" role="status">Calibration unavailable · {calError}</p>
+                    : <div className="calibration-feedback" aria-label="Loading calibration"><Skeleton width="60%" /><Skeleton width="45%" /></div>}
                 </td></tr>}
                 {cal && (["color", "depth"] as const).map((k) => {
                   const i = cal[k === "color" ? "color_intrinsics" : "depth_intrinsics"];

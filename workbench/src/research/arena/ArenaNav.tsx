@@ -107,7 +107,7 @@ const TABS: [Tab, string, IconName, ArenaView][] = [
  * pull progress. Both report failures in a toast. The server requires workspace edit access for a pull.
  */
 export default function ArenaNav({ arena, refresh, active, description, crumbs, compareHref }: {
-  arena: Pick<Arena, "operator" | "protocols" | "full_list" | "pull" | "pending"> & Partial<Pick<Arena, "lab" | "lab_suites">> | null; refresh: () => void; active: Tab | null; description: string; crumbs?: ReactNode; compareHref?: string;
+  arena: Pick<Arena, "operator" | "protocols" | "full_list" | "pull" | "pending"> & Partial<Pick<Arena, "lab" | "lab_suites">> | null; refresh: () => void; active: Tab | null; description: ReactNode; crumbs?: ReactNode; compareHref?: string;
 }) {
   const { picks, href: savedComparison } = useCompareSelection();
   const [busy, setBusy] = useState(false);

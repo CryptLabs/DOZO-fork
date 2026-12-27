@@ -68,9 +68,7 @@ def commissioned(cfg, package):
         raise ValueError("Local tolerances exceed the handover limits.")
 
     from dozo.hardware.deployment import station_protocol
-    local = station_protocol.report(cfg)
-    pinned = package["station_protocol"]
-    if any(local[k] != pinned[k] for k in local if k != "reported_at"):
+    if not station_protocol.matches(station_protocol.report(cfg), package["station_protocol"]):
         raise ValueError("The installed station receiver or local commissioning profile differs from the capability report.")
 
 

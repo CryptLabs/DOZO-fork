@@ -54,7 +54,7 @@ import copy
 import math
 import statistics
 
-from .. import records
+from dozo.core.records import digest_json
 from . import target
 
 ARTIFACT_KIND = "rule_table_v1"
@@ -305,7 +305,7 @@ class Environment:
                 planned.append({"side": side, "command_mm": command_mm,
                                 "chosen": forecast(belief, evidence, side, command_mm),
                                 "rival": forecast(OTHER[belief], evidence, side, command_mm)})
-        return {"key": key, "artifact": records.digest(artifact), "decisions": run["decisions"],
+        return {"key": key, "artifact": digest_json(artifact), "decisions": run["decisions"],
                 "submitted": correction is not None, "deployment": None,
                 "evidence": {"failure": failure, "attempts": evidence[1:], "belief": belief,
                              "correction": correction, "planned": planned}}
@@ -325,8 +325,7 @@ class Environment:
 
     def attach_deployment(self, case, deployment):
         """A copy of ``case`` with ``deployment`` stored and its readings added as ``deployment`` readouts
-        of the submitting decision, which committed their forecasts.
-        An abstained case gains no readout."""
+        of the submitting decision, which committed their forecasts. An abstained case gains no readout."""
         attached = copy.deepcopy(case)
         attached["deployment"] = copy.deepcopy(deployment)
         attached["decisions"][-1]["readouts"].extend(

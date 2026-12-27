@@ -2,13 +2,15 @@ import type { RtxRow } from "../chartSpecs";
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { arms, joints, type Metric, type Monitor, usePoll } from "../data";
 import { useDeviceParticipation } from "../hardware/DeviceParticipation";
+import { useWorkcellSummaryDenied } from "../hardware/labStatus";
 import { currentMonitor, monitorClockReset, nextMonitorExpiryMs } from "./monitorPresence";
 import { useHostTelemetry, type DeviceHistory } from "../hostTelemetry";
 import { site } from "../site";
 import { mergeSceneObservation, type SpatialCloudMemory } from "./sceneObservation";
 
-// A tab has one monitor reader. Panels request the cadence they need; hiding the
-// last panel leaves only the slower device notices, if the operator enabled them.
+import { useCadence } from "../polling";
+
+// A tab has one monitor reader. It stops when the last live panel closes.
 const Source = createContext<((interval: number) => () => void) | null>(null);
 const CloudMemory = createContext<SpatialCloudMemory | null>(null);
 const Observation = createContext<Monitor | null>(null);
@@ -40,19 +42,13 @@ function lastMeasurements(previous: Monitor | null, packet: Monitor): Monitor {
 
 export function MonitorProvider({children}: {children: ReactNode}) {
   const admission = useDeviceParticipation();
+  const summaryDenied = useWorkcellSummaryDenied();
+  const revoked = summaryDenied || admission.accessDenied;
   const hasSensors = admission.included("camera") || admission.included("arm_A") || admission.included("arm_B");
-  const readers = useRef(new Map<symbol, number>());
+  const [interval, subscribe] = useCadence();
   const cloud = useRef<SpatialCloudMemory["current"]>(null);
-  const [interval, setIntervalMs] = useState(0);
-  const subscribe = useCallback((cadence: number) => {
-    const id = Symbol();
-    const update = () => setIntervalMs(readers.current.size ? Math.min(...readers.current.values()) : 0);
-    readers.current.set(id, cadence);
-    update();
-    return () => { readers.current.delete(id); update(); };
-  }, []);
-  const {data, error, accessDenied: monitorDenied} = usePoll<Monitor>("/api/monitor", interval, admission.revision ?? 0, true, {enabled: hasSensors && interval > 0, maxRetryMs: site.ui.tasks_poll_ms});
-  const accessDenied = admission.accessDenied || monitorDenied;
+  const {data, error, accessDenied: monitorDenied} = usePoll<Monitor>(revoked ? null : "/api/monitor", interval, admission.revision ?? 0, true, {enabled: hasSensors && interval > 0, maxRetryMs: site.ui.tasks_poll_ms});
+  const accessDenied = revoked || monitorDenied;
   const {reload, revision} = admission;
   // Another computer can change the policy between our configuration reads.
   useEffect(() => {
@@ -80,7 +76,7 @@ export function MonitorProvider({children}: {children: ReactNode}) {
     return () => window.clearTimeout(timer);
   }, [accepted, tick]);
   const monitor = currentMonitor(accepted);
-  const pending = !admission.ready || (hasSensors && !accepted && !error);
+  const pending = !accessDenied && (!admission.ready || (hasSensors && !accepted && !error));
   const status = useMemo(() => ({pending, denied: accessDenied, error}), [pending, accessDenied, error]);
   return <Source.Provider value={subscribe}><CloudMemory.Provider value={cloud}><ReadStatus.Provider value={status}>
     <LastObservation.Provider value={admission.ready ? observations.display : null}><Observation.Provider value={monitor}><CameraOnline.Provider value={admission.included("camera") && !!monitor?.camera.online}>
@@ -114,6 +110,7 @@ const HistoryInterest = createContext<(() => () => void) | null>(null);
 const noResearchSamples: RtxRow[] = [];
 const ResearchSamples = createContext(noResearchSamples);
 const ResearchLive = createContext(false);
+const ResearchHistory = createContext<DeviceHistory | null>(null);
 const ResearchInterest = createContext<(() => () => void) | null>(null);
 // A failed telemetry read, so a chart says the recorder is unavailable instead of waiting.
 const ResearchError = createContext("");
@@ -126,15 +123,15 @@ function ResearchHistoryProvider({children}: {children: ReactNode}) {
     return () => setReaders(count => count - 1);
   }, []);
   const {data, fresh, error} = useHostTelemetry<RtxRow>("research", false, undefined, readers > 0);
-  return <ResearchInterest.Provider value={subscribe}><ResearchSamples.Provider value={data?.samples ?? noResearchSamples}>
+  return <ResearchHistory.Provider value={data}><ResearchInterest.Provider value={subscribe}><ResearchSamples.Provider value={data?.samples ?? noResearchSamples}>
     <ResearchError.Provider value={error}><ResearchLive.Provider value={fresh}>{children}</ResearchLive.Provider></ResearchError.Provider>
-  </ResearchSamples.Provider></ResearchInterest.Provider>;
+  </ResearchSamples.Provider></ResearchInterest.Provider></ResearchHistory.Provider>;
 }
 
-export function useResearchArchive() {
+export function useResearchArchive(active = true) {
   const subscribe = useContext(ResearchInterest);
-  useEffect(() => subscribe?.(), [subscribe]);
-  return {rows:useContext(ResearchSamples), live:useContext(ResearchLive), error:useContext(ResearchError)};
+  useEffect(() => active ? subscribe?.() : undefined, [subscribe, active]);
+  return {history:useContext(ResearchHistory), rows:useContext(ResearchSamples), live:useContext(ResearchLive), error:useContext(ResearchError)};
 }
 
 export function HistoryProvider({children}: {children: ReactNode}) {
@@ -150,11 +147,11 @@ export function HistoryProvider({children}: {children: ReactNode}) {
     </HostError.Provider></Samples.Provider>
   </History.Provider></HistoryInterest.Provider>;
 }
-function useArchive() {
+function useArchive(active = true) {
   const subscribe = useContext(HistoryInterest);
-  useEffect(() => subscribe?.(), [subscribe]);
+  useEffect(() => active ? subscribe?.() : undefined, [subscribe, active]);
 }
-export function useSamples() { useArchive(); return useContext(Samples); }
-export function useDeviceHistory() { useArchive(); return useContext(History); }
+export function useSamples(active = true) { useArchive(active); return useContext(Samples); }
+export function useDeviceHistory(active = true) { useArchive(active); return useContext(History); }
 export const useHostLive = () => useContext(HostLive);
 export const useHostError = () => useContext(HostError);

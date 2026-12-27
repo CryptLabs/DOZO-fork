@@ -31,9 +31,9 @@ from tests.test_rsi_profile import use_release_profile
 from tests.test_rsi_recipe import wait_for_supervisor
 from test_workspace_scope import Request, actor
 from dozo.core import research_components
-from dozo.core.records import write_json
-from dozo.robot_learning.evaluation import study_registry, study_runs
-from dozo.robot_learning.rsi import driver, profile, records, store
+from dozo.core.records import digest_json, write_json
+from dozo.robot_learning.evaluation import study_records, study_registry, study_runs
+from dozo.robot_learning.rsi import driver, lines, profile, records, store
 import rsi_api
 from rsi_api import ACTION_HEADER, BASE, REVISION_HEADER, serve_rsi
 import study_api
@@ -42,7 +42,7 @@ from workbench_http import WorkbenchHTTPServer
 from workspace_scope import authorize
 
 RELEASE = WEB.parent / "configs/robot_learning/studies.json"
-LIVE = study_runs.ACTIVE | {study_runs.WAITING}
+LIVE = study_records.ACTIVE | {study_records.WAITING}
 A = {"kind": "rule_table_v1", "rules": []}
 B = {"kind": "rule_table_v1", "rules": [{"id": "b"}]}
 C = {"kind": "rule_table_v1", "rules": [{"id": "c"}]}
@@ -80,7 +80,7 @@ class Fixture(unittest.TestCase):
         source.write_text(json.dumps(registry()))
         for started in (
             patch.object(study_registry, "SOURCE", source),
-            patch.dict(os.environ, {"PYTHONPATH": str(TESTS), study_runs.INTERPRETER_ENV: sys.executable}),
+            patch.dict(os.environ, {"PYTHONPATH": str(TESTS), study_records.INTERPRETER_ENV: sys.executable}),
         ):
             started.start()
             self.addCleanup(started.stop)
@@ -109,7 +109,7 @@ class Fixture(unittest.TestCase):
             request.server.rsi_driver_wake = wake
         path = urlsplit(url).path
         if authorize(request, path, principal, principal["workspace"]):
-            serve_rsi(request, path, writing=command == "POST")
+            serve_rsi(request, path)
         return request
 
     def studies(self, principal, url, payload=None):
@@ -119,7 +119,7 @@ class Fixture(unittest.TestCase):
         request.operator_request = lambda action: action == "study"
         path = urlsplit(url).path
         if authorize(request, path, principal, principal["workspace"]):
-            serve_studies(request, path, writing=payload is not None)
+            serve_studies(request, path)
         return request
 
     def create(self, principal=None, **changes):
@@ -154,21 +154,21 @@ class Fixture(unittest.TestCase):
         store.write_generation_file(self.root, "alpha", line_id, g, "candidate.json" if kind == "promote"
                                     else "rollback.json", artifact)
         return self.set(line_id, state="awaiting_approval", generation=g + 1,
-                        pending={"generation": g, "kind": kind, "sha256": records.digest(artifact)})
+                        pending={"generation": g, "kind": kind, "sha256": digest_json(artifact)})
 
     def settle_runs(self):
         """Cancel what is still live and wait for it, so the temporary root is removed after the runs end."""
-        for job in study_runs.runs(self.root, None):
+        for job in study_records.runs(self.root, None):
             if job["state"] in LIVE:
                 study_runs.cancel(self.root, job["workspace"], job["id"])
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            if not any(job["state"] in LIVE for job in study_runs.runs(self.root, None)):
+            if not any(job["state"] in LIVE for job in study_records.runs(self.root, None)):
                 break
             time.sleep(0.05)
         else:
             self.fail("The fixture still has live study runs.")
-        for job in study_runs.runs(self.root, None):
+        for job in study_records.runs(self.root, None):
             wait_for_supervisor(self.root, job["id"], deadline)
 
     def until(self, check, limit=120, message="The condition did not hold in time."):
@@ -181,8 +181,8 @@ class Fixture(unittest.TestCase):
         self.fail(message)
 
     def finished(self, run_id, workspace="alpha"):
-        return self.until(lambda: (lambda job: job if job["state"] in study_runs.ENDED else None)(
-            study_runs.get(self.root, workspace, run_id)[1]), message=f"Run {run_id} did not end.")
+        return self.until(lambda: (lambda job: job if job["state"] in study_records.ENDED else None)(
+            study_records.get(self.root, workspace, run_id)[1]), message=f"Run {run_id} did not end.")
 
 
 class RsiApiTests(Fixture):
@@ -330,9 +330,11 @@ class RsiApiTests(Fixture):
             self.assertEqual(row["revisions"], [])
             self.assertIn(line["id"], row["integrity_error"])
             self.assertNotIn(str(base), row["integrity_error"])
-        for error, status in ((PermissionError(), 403), (OSError(), 503)):
+        for error, status in ((PermissionError(), 403), (OSError(5, "Fault", str(self.root / "line.json")), 503)):
             with patch.object(store, "line_ids", side_effect=error):
-                self.assertEqual(self.request(self.viewer, BASE + "/lines").status, status)
+                reply = self.request(self.viewer, BASE + "/lines")
+            self.assertEqual(reply.status, status)
+            self.assertNotIn(str(self.root), reply.body["error"])
 
     def test_each_completed_generation_states_the_verdict_that_settled_it(self):
         line_id = self.create(approval="editor")["id"]
@@ -413,7 +415,7 @@ class RsiApiTests(Fixture):
     def test_studies_refuses_to_cancel_or_annotate_only_the_runs_rsi_owns(self):
         for kind, expected in (("other", 200), ("rsi", 400)):
             identity = "study-run-" + uuid.uuid4().hex
-            folder = study_runs.directory(self.root) / identity
+            folder = study_records.directory(self.root) / identity
             folder.mkdir(parents=True)
             write_json(folder / "job.json", {
                 "id": identity, "study_id": "coin-flip", "phase": "pilot", "workspace": "alpha", "state": "completed",
@@ -421,18 +423,22 @@ class RsiApiTests(Fixture):
                 "owner": {"kind": kind, "line": "rsi-line-" + "0" * 32, "cap": 1}, "artifact_sha256": {}})
             url = "/api/studies/runs/" + identity
             self.assertEqual(self.studies(self.alice, url + "/cancel", {}).status, expected, kind)
-            self.assertEqual(self.studies(self.alice, url + "/notes", {"note": "x", "tags": []}).status, expected, kind)
+            self.assertEqual(self.studies(self.alice, url + "/notes", {"note": "x", "tags": [], "base_revision": 0}).status, expected, kind)
 
     def test_access_is_checked_again_after_reading_a_request_or_revision(self):
         line = self.create()
         line_id = line["id"]
         with patch.object(rsi_api, "ownership_write", side_effect=PermissionError("Role changed")):
-            self.assertEqual(self.act(self.alice, line_id, "pause").status, 403)
+            for action in lines.ACTIONS:
+                with self.subTest(action=action):
+                    self.assertEqual(self.act(self.alice, line_id, action).status, 403)
+            self.assertEqual(self.request(self.alice, BASE + "/lines", body(title="Late")).status, 403)
         self.assertEqual(store.read(self.root, "alpha", line_id)["n"], line["n"])
+        self.assertEqual([row["id"] for row in self.request(self.alice, BASE + "/lines").body["lines"]], [line_id])
         initial, _, _ = self.seed(line_id)
         url = f"{BASE}/lines/{line_id}/revisions/{initial['id']}.json"
         for principal in (None, self.alice, actor("v", "beta"), {**self.viewer, "workspaces": []}):
-            with self.subTest(current=principal), patch("access_gateway.principal", return_value=principal):
+            with self.subTest(current=principal), patch("session.principal", return_value=principal):
                 response = self.request(self.viewer, url)
                 self.assertEqual((response.status, response.wfile.getvalue()), (403, b""))
                 self.assertNotIn("Content-Disposition", response.response_headers)
@@ -525,25 +531,25 @@ class RsiApiTests(Fixture):
     def test_actions_reject_a_catalog_change_while_reading_the_body(self):
         line_id = self.create()["id"]
         wake = threading.Event()
-        read_body = rsi_api.read_body
+        request_body = rsi_api.request_body
 
         def change_catalog(handler, limit):
             write_json(profile.SOURCE.with_name("rsi.local.json"), {"schema_version": 1, "plugins": [replacement]})
-            return read_body(handler, limit)
+            return request_body(handler, limit)
 
         for action in ("pause", "resume"):
             if action == "resume":
                 self.set(line_id, state="paused", reason="code_changed")
             before = self.read(line_id)
             replacement = {**profile.plugin("example"), "title": f"Changed during {action}"}
-            with patch.object(rsi_api, "read_body", change_catalog):
+            with patch.object(rsi_api, "request_body", change_catalog):
                 refused = self.act(self.alice, line_id, action, wake)
             self.assertEqual(refused.status, 409, refused.body)
             self.assertIn("catalog", refused.body["error"])
             self.assertEqual(self.read(line_id), before)
             self.assertFalse(wake.is_set())
         self.assertEqual(self.act(self.alice, line_id, "resume", wake).status, 200)
-        self.assertEqual(self.read(line_id)["plugin_digest"], records.digest(replacement))
+        self.assertEqual(self.read(line_id)["plugin_digest"], digest_json(replacement))
         self.assertTrue(wake.is_set())
 
     def test_a_write_on_a_line_needs_its_current_base_revision(self):
@@ -621,7 +627,7 @@ class RsiApiTests(Fixture):
         self.assertEqual(self.act(self.alice, line_id, "rollback", revision=initial["id"]).status, 200)
         pending = self.pend(line_id, 2)
         shown = self.request(self.viewer, f"{BASE}/lines/{line_id}").body["pending"]
-        self.assertEqual(shown, {**pending["pending"], "sha256": records.digest(C)})
+        self.assertEqual(shown, {**pending["pending"], "sha256": digest_json(C)})
 
     def test_generation_runs_are_read_through_studies_and_cannot_be_cancelled_or_annotated_there(self):
         line = self.create(generations=1)
@@ -630,7 +636,7 @@ class RsiApiTests(Fixture):
         self.assertEqual(event, f"{line['id']} g0 admitted {run_id}")
         detail = self.request(self.viewer, f"{BASE}/lines/{line['id']}").body
         self.assertEqual(detail["active_run"]["id"], run_id)
-        self.assertIn(detail["active_run"]["state"], LIVE | study_runs.ENDED)
+        self.assertIn(detail["active_run"]["state"], LIVE | study_records.ENDED)
         url = BASE.replace("rsi", "studies") + "/runs/" + run_id
         for principal in (self.viewer, self.alice):
             read = self.studies(principal, url)
@@ -687,7 +693,7 @@ class RsiApiTests(Fixture):
         for principal, revision in ((self.alice, foreign["id"]), (self.bob, initial["id"])):
             refused = launch(principal, revision)
             self.assertEqual((refused.status, refused.body), (400, {"error": "Choose a revision of this workspace."}))
-        self.assertEqual(study_runs.runs(self.root, None), [])
+        self.assertEqual(study_records.runs(self.root, None), [])
         accepted = launch(self.alice, initial["id"])
         self.assertEqual(accepted.status, 202, accepted.body)
         self.assertEqual(accepted.body["rsi_inputs"], {"supervisor": {"revision": initial["id"], "sha256": initial["sha256"],
@@ -855,7 +861,7 @@ class RsiGatewayTests(Fixture):
             scope.enter_context(redirect_stdout(io.StringIO()))  # the listener banner
             runpy.run_path(str(WEB / "preview_server.py"), run_name="__main__")
         self.assertEqual((seen["undrained"], seen["thread"]), (True, "rsi-driver"))
-        self.assertRegex(seen["admitted"] or "", study_runs.RUN_ID.pattern)
+        self.assertRegex(seen["admitted"] or "", study_records.RUN_ID.pattern)
         self.assertEqual(stopped, [(False, False)])
 
 

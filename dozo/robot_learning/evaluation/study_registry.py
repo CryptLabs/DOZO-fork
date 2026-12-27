@@ -26,6 +26,7 @@ SOURCE = CONFIG_DIR / "robot_learning/studies.json"
 SLUG = re.compile(r"[a-z][a-z0-9_-]{0,47}")
 PARAMETER = re.compile(r"[a-z][a-z0-9_]{0,47}")
 TYPES = ("int", "float", "string", "choice", "rsi_revision")
+REVISION_ID = re.compile(r"rsi-rev-[0-9a-f]{32}")
 REVISION_TYPE = "rsi_revision"  # A revision of an RSI line, pinned as an input file; only while RSI is installed.
 LIMITS = ("max_active_runs_per_study", "run_timeout_s", "max_request_bytes", "max_report_bytes",
           "max_artifact_files", "max_string_chars", "log_tail_bytes", "max_sweep_runs",
@@ -104,8 +105,7 @@ def check_value(parameter, value, max_chars):
         if "\n" in value or "\t" in value:
             raise ValueError(f"{name} must be a single line.")
     elif kind == REVISION_TYPE:
-        from dozo.robot_learning.rsi import records  # Imported late: the RSI store imports this module.
-        if value != "" and not (isinstance(value, str) and records.REVISION_ID.fullmatch(value)):
+        if value != "" and not (isinstance(value, str) and REVISION_ID.fullmatch(value)):
             raise ValueError(f"{name} must be an RSI revision ID.")
     elif value not in parameter["choices"]:
         raise ValueError(f"{name} must be one of {', '.join(parameter['choices'])}.")
@@ -176,14 +176,16 @@ def validate(document):
 
 
 @lru_cache(maxsize=4)
-def _read(path, changed_ns, size):
-    return validate(json.loads(path.read_bytes()))
+def _parse(document):
+    return validate(json.loads(document))
 
 
 def registry():
-    """The current registry. A changed file is read again and gets a new revision."""
-    stat = SOURCE.stat()
-    return _read(SOURCE, stat.st_mtime_ns, stat.st_size)
+    """The current registry. A changed file gets a new revision.
+
+    The cache is keyed by the content. A time stamp does not separate two writes within one tick of the file system.
+    """
+    return _parse(SOURCE.read_bytes())
 
 
 def entry_digest(entry):

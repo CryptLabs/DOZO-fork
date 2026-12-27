@@ -1,3 +1,4 @@
+import { opensElsewhere } from "../ui/opensElsewhere";
 import { Select } from "../ui/Select";
 // Training header, notices, run cards and About. Source: design/prototype/Training.dc.html.
 // Presentational pieces of the Training page (TrainingWorkspace). They render what TrainingWorkspace already
@@ -43,7 +44,7 @@ export function TrainingHeader({
 }) {
   function follow(event: MouseEvent<HTMLAnchorElement>) {
     // A modified or non-primary click keeps the browser's own behavior (new tab or window); a plain click navigates in place.
-    if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (opensElsewhere(event)) return;
     event.preventDefault();
     open("about");
   }
@@ -53,8 +54,8 @@ export function TrainingHeader({
       <div className="page-title">
         <h1>{title}</h1>
       </div>
-      {current !== "about" && (
-        <a className="btn ghost sm" href={href("about")} target="_top" onClick={follow}>
+      {current !== "about" && current !== "runs" && (
+        <a className="btn ghost sm tr-about-link" href={href("about")} target="_top" onClick={follow}>
           <Icon name="info" size={14} />
           About training
         </a>
@@ -116,9 +117,9 @@ export function Notices({
   const latest = [...runs].sort((a, b) => b.updated_at - a.updated_at);
   const shown = all ? latest : latest.slice(0, 5);
   return (
-    <section className="card tr-notices" aria-label="Notices">
+    <section className="card tr-notices" aria-label="Recent runs">
       <header>
-        <h2>Notices</h2>
+        <h2>Recent runs</h2>
         <span className="spacer" />
         {latest.length > 1 && (
           <button
@@ -138,7 +139,7 @@ export function Notices({
           const suite = isVla(run) && run.kind === "benchmark" ? suites.find((s) => s.id === run.suite) : undefined;
           return (
             <li key={run.id}>
-              <button type="button" onClick={() => openRun(run.id)}>
+              <button type="button" disabled={run.state === "unreadable"} onClick={() => openRun(run.id)}>
                 <Time className="mono" at={run.updated_at} />
                 <span className="tr-notice-text">
                   {suite
@@ -444,7 +445,7 @@ export function RunCard({
             )}
             <span className="tr-time">
               {elapsed != null && <span className="mono">{clockLabel(elapsed)}</span>}
-              <span className="mono label">
+              <span className="mono label tr-stamp">
                 {active ? <>started <Time at={selected.created_at} /></> : <>updated <Time at={selected.updated_at} /></>}
               </span>
             </span>
@@ -473,7 +474,7 @@ export function RunCard({
         <div className="tr-tiles">
           {tiles.map((t) => (
             <div key={t.key}>
-              <span className="label" title={t.title ?? t.label}>
+              <span className="label tr-metric-name" title={t.title ?? t.label}>
                 {t.label}
               </span>
               <span className={"stat-value" + (t.missing ? " tr-faint" : "")}>

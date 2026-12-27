@@ -1,5 +1,6 @@
 """Platform hardware inventory. Registration records are separate from device observations."""
 
+from workbench_http import SYSTEM_FAILURES, fault_reply
 from contextlib import closing
 from functools import lru_cache
 import json
@@ -59,9 +60,19 @@ CREATE TABLE IF NOT EXISTS hardware_package_imports(
  PRIMARY KEY(package,source_id,folder));
 CREATE TABLE IF NOT EXISTS hardware_package_drafts(
  package TEXT PRIMARY KEY, touched REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS hardware_package_retirements(
+ name TEXT PRIMARY KEY, package TEXT NOT NULL, stamp TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hardware_package_versions(
  model_id TEXT NOT NULL, revision TEXT NOT NULL, package TEXT NOT NULL, provenance TEXT,
  PRIMARY KEY(model_id,revision));
+-- Rollback gateways do not check retirement markers when saving a model. Reject both save
+-- paths before they create a version pin, without interfering with startup recovery of prior pins.
+CREATE TRIGGER IF NOT EXISTS reject_retired_package_insert BEFORE INSERT ON hardware_library
+WHEN EXISTS(SELECT 1 FROM hardware_package_drafts WHERE package=NEW.package AND touched<0)
+BEGIN SELECT RAISE(ABORT, 'The hardware package has retired. Upload or import it again.'); END;
+CREATE TRIGGER IF NOT EXISTS reject_retired_package_update BEFORE UPDATE OF package ON hardware_library
+WHEN EXISTS(SELECT 1 FROM hardware_package_drafts WHERE package=NEW.package AND touched<0)
+BEGIN SELECT RAISE(ABORT, 'The hardware package has retired. Upload or import it again.'); END;
 CREATE TRIGGER IF NOT EXISTS pin_hardware_package_insert AFTER INSERT ON hardware_library
 WHEN NEW.package IS NOT NULL BEGIN
  INSERT OR IGNORE INTO hardware_package_versions SELECT NEW.model_id,revision,NEW.package,NEW.source
@@ -261,8 +272,8 @@ def workcell_admission(accounts, token, changes=None, workspace=None):
         return admission_snapshot(db)
 
 
-def serve_admission(handler):
-    from auth_routes import session_token
+def serve_admission(handler, path, actor):
+    from session import session_token
     from json_request import request_body
     if handler.command not in ("GET", "HEAD", "POST"):
         return handler.json_reply(405, {"error": "Use GET or POST for device participation."})
@@ -278,14 +289,12 @@ def serve_admission(handler):
         if writing and getattr(handler.server, "instance_collector", None):
             handler.server.instance_collector.wake.set()
         return handler.json_reply(200, state, etag=tag)
-    except PermissionError as exc:
-        return handler.json_reply(403, {"error": str(exc)})
     except InventoryConflict as exc:
         return handler.json_reply(409, {"error": str(exc)})
     except ValueError as exc:
         return handler.json_reply(400, {"error": str(exc)})
-    except sqlite3.Error:
-        return handler.json_reply(503, {"error": "Workcell device settings are unavailable."})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "Workcell device settings are unavailable.")
 
 
 def _snapshot(db):
@@ -413,8 +422,8 @@ def inventory(authority, token, body=None):
         return _snapshot(db)
 
 
-def serve_inventory(handler):
-    from auth_routes import _body, _reply, session_token
+def serve_inventory(handler, path, actor):
+    from session import _body, _reply, session_token
 
     if handler.command not in ("GET", "HEAD", "POST"):
         return _reply(handler, 405, {"error": "Use GET or POST for the hardware inventory."})
@@ -424,9 +433,9 @@ def serve_inventory(handler):
         if body and getattr(handler.server, "instance_collector", None):
             handler.server.instance_collector.wake.set()
         return _reply(handler, 200, result)
-    except PermissionError as exc:
-        return _reply(handler, 403, {"error": str(exc)})
     except InventoryConflict as exc:
         return _reply(handler, 409, {"error": str(exc)})
     except ValueError as exc:
         return _reply(handler, 400, {"error": str(exc)})
+    except SYSTEM_FAILURES as exc:
+        return fault_reply(handler, exc, "The hardware inventory is unavailable.")

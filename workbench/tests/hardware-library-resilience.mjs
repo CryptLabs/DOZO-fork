@@ -22,7 +22,7 @@ try {
   tab.on("pageerror", e => errors.push(e.message));
   await tab.goto(origin+"/workbench/?view=library#hardware");
   // The shell can be visible before a previous suite's library has arrived.
-  await tab.locator(".hw-page > .stat-grid .stat-value").first().filter({hasText:/^\d+$/}).waitFor();
+  await tab.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link", {name:/^Library/}).locator(".mono").waitFor();
   const initial = await tab.locator(".hw-card").count();
   async function counts() {
     await tab.waitForTimeout(2200);

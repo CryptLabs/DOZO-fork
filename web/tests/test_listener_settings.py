@@ -72,6 +72,49 @@ class ListenerSettingsTest(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_listener_is_captured_at_accept_before_worker_setup(self):
+        accepted, resume = threading.Event(), threading.Event()
+        setup = QuietHandler.setup
+
+        def stall(handler):
+            accepted.set()
+            resume.wait(5)
+            setup(handler)
+
+        with patch.object(QuietHandler, "setup", stall), patch.object(QuietHandler, "do_GET") as dispatched:
+            with socket.create_connection(self.server.server_address, timeout=4) as client:
+                client.sendall(b"GET /api/home/layout HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                self.assertTrue(accepted.wait(2))
+                self.server.listener_control.apply("127.0.0.1")
+                resume.set()
+                self.assertEqual(client.recv(1), b"")
+            dispatched.assert_not_called()
+
+    def test_reused_headers_must_finish_before_listener_cutover(self):
+        port = self.server.server_port
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+        self.addCleanup(client.close)
+        client.request("GET", "/api/home/layout")
+        client.getresponse().read()
+        self.assertIsNotNone(client.sock)
+        parsing = threading.Event()
+        original = QuietHandler.parse_request
+
+        def parse(handler):
+            if handler.raw_requestline.startswith(b"POST "):
+                parsing.set()
+            return original(handler)
+
+        with patch.object(QuietHandler, "parse_request", parse), patch.object(QuietHandler, "do_POST") as dispatched:
+            client.sock.sendall(b"POST /api/admin/listener HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            self.assertTrue(parsing.wait(2))
+            # Rebinding loopback also exercises overlap recovery, without exposing the fixture to the LAN.
+            self.server.listener_control.apply("127.0.0.1")
+            client.sock.sendall(b"Content-Length: 0\r\n\r\n")
+            self.assertEqual(client.sock.recv(1), b"")
+            dispatched.assert_not_called()
+        self.assertEqual(self.request()[0], 200)
+
     def test_access_validation_and_freshness(self):
         status, initial = self.request()
         self.assertEqual((status, initial["role"], initial["listen_host"], initial["active_listen_host"]),
@@ -112,8 +155,16 @@ class ListenerSettingsTest(unittest.TestCase):
         self.assertEqual(self.request(host="::1")[1], state)
         status, saved = self.request("POST", body={"listen_host": "127.0.0.1"}, revision=state["revision"])
         self.assertEqual((status, saved["active_listen_host"], saved["restart_required"]), (200, "*", True))
+        stale = http.client.HTTPConnection("::1", self.server.server_port, timeout=4)
+        self.addCleanup(stale.close)
+        stale.request("GET", "/api/home/layout")
+        stale.getresponse().read()
+        self.assertIsNotNone(stale.sock)
         status, state = self.request("POST", apply=True, body={}, revision=saved["revision"], host="::1")
         self.assertEqual((status, state["active_listen_host"]), (200, "127.0.0.1"))
+        with self.assertRaises((http.client.RemoteDisconnected, ConnectionError)):
+            stale.request("GET", "/api/home/layout")
+            stale.getresponse()
         with self.assertRaises(OSError):
             self.request(host="::1")
         self.assertEqual(self.request()[1], state)

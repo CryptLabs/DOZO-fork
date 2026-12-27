@@ -2,12 +2,14 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from dozo.model_arena import lab as arena_lab
 from dozo.data.integrity import digest_json
+from dozo.data.native import open_native
 
 
 class ArenaLabTest(unittest.TestCase):
@@ -134,6 +136,62 @@ class ArenaLabTest(unittest.TestCase):
         self.assertEqual(view["lab"], [])
         self.assertEqual(view["lab_attempts"][0]["state"], "unverified")
         self.assertEqual(view["lab_attempts"][0]["run_id"], key)
+
+    def test_a_run_whose_folder_cannot_be_examined_does_not_end_the_scan(self):
+        parent = self.parent()
+        kept, _ = self.measured(parent)
+        closed, folder = self.measured(parent)
+        examine, scores = arena_lab.evidence, {}
+
+        def refused(run, source):
+            if run.name == closed:
+                raise PermissionError(13, "Permission denied")
+            return examine(run, source)
+        with patch.object(arena_lab, "evidence", refused):
+            view = arena_lab.overview(self.root, [], scores=scores)
+            self.assertEqual({row["run_id"] for row in view["lab"]}, {kept, closed})
+            # Without the state of its files a score is never reused, so a change of the report is seen at once.
+            (folder / "benchmark.json").write_text("{")
+            view = arena_lab.overview(self.root, [], scores=scores)
+        self.assertEqual([row["run_id"] for row in view["lab"]], [kept])
+        self.assertEqual([(row["run_id"], row["state"]) for row in view["lab_attempts"]], [(closed, "unverified")])
+
+    def test_background_refresh_reads_the_evidence_of_a_run_only_when_it_changes(self):
+        from dozo.model_arena.snapshot import ArenaSnapshot
+        parent = self.parent()
+        kept, folder = self.measured(parent)
+        removed, gone = self.measured(parent)
+        unranked, damaged = self.measured(parent)
+        (damaged / "actions.jsonl").write_bytes(b"{}\n")
+        snap = ArenaSnapshot(self.root)
+        read = []
+
+        def refresh():
+            # With many runs, both bounded caches have dropped a run before the next scan reaches it.
+            arena_lab._document.cache_clear()
+            arena_lab.action_summary.cache_clear()
+            read.clear()
+            with patch.object(arena_lab, "open_native", side_effect=lambda path: read.append(path) or open_native(path)):
+                snap.refresh_local()
+            return {path.parent.name for path in read if path.name in ("actions.jsonl", "benchmark.json")}
+
+        self.assertEqual(refresh(), {kept, removed, unranked})
+        first = snap.lab
+        self.assertEqual({row["run_id"] for row in first["lab"]}, {kept, removed})
+        self.assertEqual([row["run_id"] for row in first["lab_attempts"]], [unranked])
+        self.assertEqual(refresh(), set())
+        self.assertEqual(snap.lab, first)
+
+        shutil.rmtree(gone)
+        trace = (folder / "actions.jsonl").read_bytes()
+        (folder / "actions.jsonl").write_bytes(trace.replace(b"[1,", b"[2,"))
+        self.assertEqual(refresh(), {kept})
+        self.assertEqual(snap.lab["lab"], [])
+        self.assertEqual({row["run_id"] for row in snap.lab["lab_attempts"]}, {kept, unranked})
+        self.assertEqual(set(snap.scores), {kept, unranked})
+        # The evidence of the checkpoint decides the score as well.
+        self.write(self.runs / parent[0] / "artifacts.json", {})
+        self.assertEqual(refresh(), {kept, unranked})
 
     def test_partial_or_inconsistent_native_evidence_isolated_from_other_scores(self):
         parent = self.parent()

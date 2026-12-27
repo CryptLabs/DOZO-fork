@@ -89,14 +89,20 @@ python3 scripts/deploy_project.py simulation --user "$DOZO_USER" --root "$DOZO_R
 
 | 区域 | 可以做的事 |
 | --- | --- |
-| **仿真** | 在场景编辑器里搭建场景、保存版本，用 Isaac Sim 或 MuJoCo 运行。随发行附带的桌面任务是黄色方块抓取。Isaac 还有 D455 工作站重建预设。完成的 Isaac 舞台可以在 Isaac Lab 里回放。 |
-| **World transfer** | 把一次观测做成变体世界、示范、OpenVLA 微调、留出评测，以及可选的交接给已调试的工作站。入口是 **Loops → World transfer**。 |
-| **数据** | 录制示范、标注，并发布不可变的数据集版本。 |
+| **仿真** | 在场景编辑器里搭建场景、保存版本，用 Isaac Sim 或 MuJoCo 运行。照片、短视频或多个 RGB-D 视角也可以[重建成场景](docs/photo-reconstruction.zh-CN.md)。随发行附带的桌面任务是黄色方块抓取。Isaac 还有 D455 工作站重建预设。完成的 Isaac 舞台可以在 Isaac Lab 里回放。 |
+| **World transfer** | 把一次观测做成变体世界、示范、OpenVLA 微调、留出评测，以及可选的交接给已调试的工作站。入口是 **Simulation → World transfer**。 |
+| **数据** | 录制示范、标注，并发布不可变的数据集版本。也可以[从 Hugging Face 导入](docs/integrations.zh-CN.md)固定版本的模型和数据集。 |
 | **训练** | 把已注册的方法排到选定的 GPU 上。训练运行保留曲线、检查点，以及它使用的数据集版本。 |
 | **评测** | 打开一次运行、它的原生结果和回放。给检查点或基准打分。 |
 | **Model arena** | 把已发布的模型、协议和本实验室自己的结果放在一起看。 |
-| **科研助手** | 在工作区里提问。它可以查找运行、数据集和 Arena 记录，也可以提交一份文本文件等待批准。它没有主机 shell，也不能控制机器人。 |
+| **Studies** | 把实验登记成研究，分阶段运行。扫参可以分到多台机器上，每个结果都固定代码版本和文件摘要。见[研究](docs/studies.zh-CN.md)。 |
+| **RSI** | 分代改进一件产物，例如一张规则表。每个版本和批准都保留，回滚会新增一个版本。这是可选组件。见[RSI](docs/rsi.zh-CN.md)。 |
+| **Compute** | 用一条命令接入实验室的 GPU 机器。DOZO 把研究运行放到有空位的机器上，可以只在夜间和周末使用共用机器，并按工作区统计 GPU 小时。见[计算资源](docs/compute.zh-CN.md)。 |
+| **工作区** | 团队按工作区分配查看者和编辑者角色，审计日志列出登录、权限变更和资源操作。见[工作区](docs/handbook/workspace.zh-CN.md)。 |
+| **科研助手** | 在工作区里提问。它可以查找运行、数据集和 Arena 记录。保存文本文件、刷新 Arena 数据等操作默认先等待批准。它没有主机 shell，也不能控制机器人。 |
 | **硬件** | 登记设备型号和单台设备，然后标定工作站。实体反馈与仿真成功分开保存。 |
+
+一次运行的编号、保存的条件、观测和结果放在一起，见[实验记录](docs/experiment-records.zh-CN.md)。整个实验室从一个需要登录的入口访问，见[HTTPS 网关](docs/gateway-https.zh-CN.md)。
 
 这条回路在 DOZO 里的名称是 **World transfer**。它包括从相机画面重建、技能召回，以及可选的交接给已调试的工作站。Workcell 是实体工作站：它可以提供采集，调试完成的工作站也可以接收交接。步骤见[世界迁移指南](docs/world-transfer.zh-CN.md)。
 
@@ -115,7 +121,7 @@ python3 scripts/deploy_project.py simulation --user "$DOZO_USER" --root "$DOZO_R
 | **WALL-OSS-1** | 目录条目 | 列出名称，供 Arena 和注册表引用。这一版没有它的训练入口。 |
 | **Residual linear** | 世界模型 | `fit` 和 `predict_state`。预测下一时刻的实测状态。抓取通道使用抬升、指垫接触和桌面接触。关节通道还会用上已执行的双臂命令。 |
 
-黄色方块任务上还有两个控制器，它们不是学习得到的策略：视觉目标定位把一个像素交给原生抓取控制器，张爪控制是对照基线。Isaac Sim 和 MuJoCo 都有这两项。
+还有两个控制器不是学习得到的策略。视觉目标定位在 MuJoCo 的黄色方块任务里把一个像素交给原生抓取控制器，在 Isaac Sim 的 D455 工作站重建里找出方块。张爪控制是黄色方块任务的对照基线，两个仿真器都有。
 
 岭回归是 World Learning 和 residual-linear 拟合共用的数值方法。另一类策略作为自己的方法包，通过[机器人学习指南](dozo/robot_learning/README.zh-CN.md)加入。[examples/policies/rgb_linear](examples/policies/rgb_linear) 里的包是注册示例，不是已部署的策略。
 

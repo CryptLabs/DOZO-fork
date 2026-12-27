@@ -4,6 +4,7 @@
 allows it, and returns a ``ModelRoute``: everything the gateway's relay needs to forward the worker's requests, and
 the model facts the worker needs to shape them. The worker itself receives no key and no provider address.
 """
+from contextlib import nullcontext
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ class ModelRoute:
         input_max (int | None): A separate input-only ceiling when documented.
         upstream (str | None): Base URL the relay forwards to. None for a plan.
         key (str | None): The credential for ``upstream``, or None (keyless local server, plan, scripted turn).
+        key_owner (str | None): Account that supplied the credential, checked again before registration.
         plan (str | None): ``"claude-code"`` or ``"codex"`` for a plan.
         workdir (pathlib.Path | None): The plan tool's private working directory.
     """
@@ -47,6 +49,15 @@ class ModelRoute:
     plan: str | None = None
     workdir: Path | None = None
     input_max: int | None = None
+    key_owner: str | None = None
+
+    def recheck_key(self, root, workspace, allowed):
+        """Refuse a credential changed or retired after model discovery."""
+        if self.key:
+            current = store.route_credential(root, workspace, self.provider, allowed=allowed,
+                                             endpoint=self.upstream, default_endpoint=self.upstream)
+            if current != (self.key, self.key_owner):
+                raise ValueError("The provider key changed. Retry with the current workspace settings.")
 
     def relay_route(self):
         """The relay's view of this route.
@@ -90,7 +101,7 @@ def plan_workdir(root, engine):
     return path
 
 
-def turn(root, user, workspace, place, *, scripted=False):
+def turn(root, user, workspace, place, *, scripted=False, admission=nullcontext):
     """Admit one new turn and resolve its model route.
 
     Args:
@@ -101,6 +112,7 @@ def turn(root, user, workspace, place, *, scripted=False):
         scripted (bool): The faux worker scripts the model: a missing hosted key, a model outside the catalog and an
             unreachable local server are allowed. The provider must still be enabled, a local server approved and a
             plan open to the account.
+        admission: Gateway transaction for selecting a key. It closes before any server probe.
 
     Returns:
         tuple[dict, dict, ModelRoute]: ``(workspace_values, personal_values, route)``.
@@ -133,15 +145,18 @@ def turn(root, user, workspace, place, *, scripted=False):
         default = team["providers"][provider]["base_url"]
         endpoint = choice.get("endpoint", default)
         store.check_endpoint(endpoint)
-        key = store.local_key(root, workspace, endpoint, default)
+        with admission() as allowed:
+            key, owner = store.route_credential(root, workspace, provider, allowed=allowed,
+                                                endpoint=endpoint, default_endpoint=default)
         local_servers.require_key_transport(endpoint, key)
         details = None if scripted else local_servers.describe(endpoint, model, key)
         opts = registry.options(spec, model, details or {})
         return team, personal, ModelRoute(
             provider=provider, label=spec["label"], kind=family, api=registry.COMPLETIONS, model=model,
             effort=registry.resolved_effort(choice.get("effort"), opts), efforts=opts["efforts"],
-            window=opts["window"], input_max=opts["input_max"], upstream=endpoint, key=key)
-    key = store.provider_key(root, workspace, provider)
+            window=opts["window"], input_max=opts["input_max"], upstream=endpoint, key=key, key_owner=owner)
+    with admission() as allowed:
+        key, owner = store.route_credential(root, workspace, provider, allowed=allowed)
     catalogs = store.provider_catalogs(root, workspace)
     if not scripted:
         if not key:
@@ -151,4 +166,4 @@ def turn(root, user, workspace, place, *, scripted=False):
     return team, personal, ModelRoute(
         provider=provider, label=spec["label"], kind=family, api=spec["run_api"], model=model,
         effort=registry.resolved_effort(choice.get("effort"), opts), efforts=opts["efforts"], window=opts["window"],
-        input_max=opts["input_max"], upstream=spec["base_url"], key=key)
+        input_max=opts["input_max"], upstream=spec["base_url"], key=key, key_owner=owner)

@@ -1,5 +1,5 @@
 // Every page of the workbench, where it is served from, and where it sits in the navigation.
-// The sidebar and phone menu (ui/AppNav.tsx), page search (ui/PageSearch.tsx), the page router in main.tsx,
+// The sidebar and phone menu (shell/AppNav.tsx), page search (shell/PageSearch.tsx), the page router in main.tsx,
 // Home and Getting started read their labels, groups, icons and links from here. The sketch in
 // design/prototype/Sidebar.dc.html shows the sidebar layout; the labels, groups and icons in this file are
 // authoritative. Each area keeps its own icon here, and a link to an area elsewhere reuses `routeById[id].icon`.
@@ -51,7 +51,7 @@ export type Route = {
   icon: IconName;
   /**
    * The sidebar section, listed in the order the sections first appear in `routes`. An empty group keeps the
-   * page out of the sections: Home sits above them, Notifications is the bell in the workspace bar, and the
+   * page out of the sections: Home and Jobs sit above them, Notifications is the bell in the workspace bar, and the
    * account destinations live in the avatar menu (rows of the phone menu). Without a workcell, `navRoute`
    * renames the Workcell group to Monitoring.
    */
@@ -73,28 +73,28 @@ export type Route = {
  */
 export const routes: Route[] = [
   { id: "home", label: "Home", icon: "home", group: "", hash: "home" },
+  { id: "jobs", label: "Jobs", icon: "list", group: "", hash: "jobs" },
   { id: "simulation", label: "Simulation", icon: "sim", group: "Simulation", hash: "simulation" },
   { id: "editor", label: "Scene editor", icon: "bbox", group: "Simulation", hash: "simulation", query: "studio=scene" },
+  { id: "transfer", label: "World transfer", icon: "world", group: "Simulation", hash: "simulation", query: "studio=scene&transfer=open" },
   { id: "runs", label: "Run history", icon: "history", group: "Simulation", hash: "runs" },
-  { id: "data", label: "Datasets", icon: "data", group: "Data", hash: "data" },
-  { id: "training", label: "Overview", icon: "curve", group: "Training", hash: "training", view: "overview" },
-  { id: "trainingRuns", label: "Manage runs", icon: "queue", group: "Training", hash: "training", view: "runs" },
-  { id: "foundation", label: "Foundation models", icon: "layers", group: "Training", hash: "training", view: "foundation" },
+  { id: "data", label: "Datasets", icon: "data", group: "Data & training", hash: "data" },
+  { id: "training", label: "Training", icon: "curve", group: "Data & training", hash: "training", view: "overview" },
+  { id: "trainingRuns", label: "Manage runs", icon: "queue", group: "Data & training", hash: "training", view: "runs" },
+  { id: "foundation", label: "Foundation models", icon: "layers", group: "Data & training", hash: "training", view: "foundation" },
   { id: "benchmarks", label: "Benchmarks", icon: "gauge", group: "Evaluation", hash: "benchmarks" },
   { id: "checkpoints", label: "Checkpoints", icon: "checkpoint", group: "Evaluation", hash: "checkpoints" },
   { id: "compare", label: "Compare checkpoints", icon: "compare", group: "Evaluation", hash: "compare" },
   { id: "arena", label: "Model arena", icon: "podium", group: "Evaluation", hash: "arena" },
+  { id: "studies", label: "Studies", icon: "flask", group: "Research", hash: "studies" },
+  { id: "rsi", label: "RSI", icon: "improve", group: "Research", hash: "rsi" },
   { id: "spatial", label: "Spatial", icon: "spatial", group: "Workcell", hash: "spatial" },
   { id: "monitoring", label: "Monitoring", icon: "activity", group: "Workcell", hash: "monitoring" },
   { id: "depth", label: "Depth camera", icon: "depth", group: "Workcell", hash: "depth" },
   { id: "hardware", label: "Hardware", icon: "arm", group: "Workcell", hash: "hardware" },
-  { id: "transfer", label: "World transfer", icon: "world", group: "Loops", hash: "simulation", query: "studio=scene&transfer=open" },
-  { id: "studies", label: "Studies", icon: "flask", group: "Loops", hash: "studies" },
-  { id: "rsi", label: "RSI", icon: "improve", group: "Loops", hash: "rsi" },
-  { id: "assistant", label: "Research assistant", icon: "bot", group: "Platform", hash: "assistant" },
-  { id: "integrations", label: "Integrations", icon: "branch", group: "Platform", hash: "integrations" },
-  { id: "jobs", label: "Jobs", icon: "list", group: "Platform", hash: "jobs" },
   { id: "compute", label: "Compute", icon: "chip", group: "Platform", hash: "compute" },
+  { id: "integrations", label: "Integrations", icon: "branch", group: "Platform", hash: "integrations" },
+  { id: "assistant", label: "Research assistant", icon: "bot", group: "Platform", hash: "assistant" },
   { id: "access", label: "Account & access", icon: "lock", group: "", hash: "access" },
   { id: "notifications", label: "Notifications", icon: "bell", group: "", hash: "notifications" },
   { id: "handbook", label: "User guide", icon: "book", group: "", hash: "handbook" },
@@ -103,7 +103,7 @@ export const routes: Route[] = [
 ];
 /** Addresses kept for old links, outside the navigation. Metrics is a section of the Training overview. */
 const aliases: Route[] = [
-  { id: "metrics", label: "Training metrics", icon: "bars", group: "Training", hash: "training", view: "metrics" },
+  { id: "metrics", label: "Training metrics", icon: "bars", group: "Data & training", hash: "training", view: "metrics" },
 ];
 /** Lookup by ID, including the `metrics` alias, for labels and icons of a known page. */
 export const routeById = Object.fromEntries([...routes, ...aliases].map((r) => [r.id, r])) as Record<RouteId, Route>;
@@ -206,8 +206,5 @@ export function routeHref(id: RouteId) {
   return location.pathname + (query ? "?" + query : "") + "#" + r.hash;
 }
 
-/**
- * The main destinations on a phone, in the order of the bottom bar (ui/AppNav.tsx). A page outside this list
- * highlights the tab whose group it shares.
- */
-export const phoneTabs: RouteId[] = ["home", "simulation", "data", "training", "benchmarks"];
+/** The phone bar adds the assistant and Hardware status when available, followed by Menu. */
+export const phoneTabs: RouteId[] = ["home", "jobs"];

@@ -1,11 +1,13 @@
 """Photographic geometry persists, respects workspace ownership, and reaches native plans."""
 import base64
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ from test_workspace_scope import Request, actor
 from dozo.scenes import SceneStore
 from dozo.scenes.runtime import plan_run
 from scene_api import serve_scenes
+from scene_reconstruction_api import ALL_UPLOADS, upload_slot
 from resource_catalog import ResourceCatalog
 from workspace_scope import authorize
 
@@ -28,12 +31,16 @@ class ReconstructionHTTP(unittest.TestCase):
         self.viewer = actor('v','workcell','viewer')
         self.path = '/api/scenes/reconstructions'
 
-    def call(self, user, path, body=None):
+    def call(self, user, path, body=None, *, arriving=None):
+        """``arriving`` runs while the server waits for the request body."""
         method = 'GET' if body is None else 'POST'
         req = Request(self.root,path,method,b'' if body is None else body)
         req.headers['X-Dozo-Config'] = SceneStore(self.root).revision()
+        if arriving:
+            read = req.rfile.read
+            req.rfile = SimpleNamespace(read=lambda size: (arriving(), read(size))[1])
         if authorize(req,path,user,user['workspace']):
-            serve_scenes(req,path,writing=body is not None)
+            serve_scenes(req,path)
         return req
 
     def test_owner_retry_review_and_private_artifacts(self):
@@ -71,6 +78,34 @@ class ReconstructionHTTP(unittest.TestCase):
         copy_url = copy.body['reconstructed_meshes']['yellow']['url']
         self.assertEqual(self.call(self.alice,copy_url).wfile.getvalue(),self.call(self.alice,shape_url).wfile.getvalue())
         self.assertEqual(self.call(self.bob,self.path+'/'+scene['id']).status,404)
+
+    def test_an_unfinished_upload_does_not_block_other_workspaces(self):
+        replies = {}
+
+        def second():
+            replies['same workspace'] = self.call(self.alice,self.path,{'example':True},arriving=third)
+
+        def third():
+            # Two bodies of this workspace are still arriving. A third would only add memory.
+            replies['third'] = self.call(self.alice,self.path,{'example':True})
+            replies['other workspace'] = self.call(self.bob,self.path,{'example':True})
+
+        first = self.call(self.alice,self.path,{'example':True},arriving=second)
+        self.assertEqual(replies['other workspace'].status,201,replies['other workspace'].body)
+        self.assertEqual(replies['third'].status,429)
+        self.assertIn('upload',replies['third'].body['error'])
+        self.assertEqual((replies['same workspace'].status,first.status),(201,201))
+        self.assertEqual(self.call(self.alice,self.path,{'example':False}).status,400)
+        self.assertEqual(self.call(self.alice,self.path,{'example':True}).status,201)
+
+    def test_uploads_of_all_workspaces_together_stay_within_the_limit_of_the_gateway(self):
+        with ExitStack() as stack:
+            free = [stack.enter_context(upload_slot(f'workspace-{n}')) for n in range(ALL_UPLOADS + 1)]
+            self.assertEqual(free, [True] * ALL_UPLOADS + [False])
+            refused = self.call(self.alice,self.path,{'example':True})
+            self.assertEqual(refused.status,429)
+            self.assertIn(f'the gateway {ALL_UPLOADS}',refused.body['error'])
+        self.assertEqual(self.call(self.alice,self.path,{'example':True}).status,201)
 
     def test_raw_video_uses_managed_camera_worker_and_archives_exact_bytes(self):
         try:

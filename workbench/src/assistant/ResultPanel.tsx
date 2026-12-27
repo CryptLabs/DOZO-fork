@@ -36,7 +36,7 @@ export function ResultPanel({ target, events, liveFrom, onOpen, onClose }: {
       <button type="button" className="icon-btn" title="Close · Esc" aria-label="Close" onClick={onClose}><Icon name="close" size={16} /></button></header>
     <div className="ra-panel-body ra-details">
       <h3>Steps</h3>
-      {!list.length ? <p className="ra-empty-note">Steps appear here as the assistant works.</p> :
+      {!list.length ? <p className="empty-note">Steps appear here as the assistant works.</p> :
         <ol className="ra-steps">{list.map(s => <li key={s.key} className={s.tone}><i /><span><b>{s.label}</b><small>{s.detail}</small></span>
           <Time className="mono" at={s.at} style="time-seconds" /></li>)}</ol>}
       {parts.length > 0 && <><h3>Results</h3><ul className="ra-results">{parts.map(p => p.type === "part" &&

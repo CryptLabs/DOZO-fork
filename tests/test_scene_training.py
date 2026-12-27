@@ -1,13 +1,17 @@
 """Pin real-shaped authored observations, keep episode splits intact, and reject modified inputs."""
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
 import numpy as np
 
+from dozo.core.records import file_hash
 from dozo.data.integrity import IntegrityError
-from dozo.training.vla_runs import pin_scene_recording, file_digest, catalog
+from dozo.training.vla_runs import pin_scene_recording, catalog
 from dozo.robot_learning.policies.vla.openvla.openvla_finetune import openvla_dataset
 from dozo.scenes.action_schema import ACTION_SCHEMA
 from dozo.scenes.tasks import SweepLeftReturn
@@ -87,14 +91,22 @@ class SceneTrainingTest(unittest.TestCase):
             name = f"episodes/episode_{i}.npz"
             np.savez_compressed(self.source/name, rgb=rgb, action=action)
             self.manifest["episodes"].append(dict(id=f"episode_{i}", split=split, frames=4, file=name,
-                                                  sha256=file_digest(self.source / name)))
+                                                  sha256=file_hash(self.source / name)))
         self.publish()
 
     def publish(self):
         path = self.source / "demonstrations.json"
         path.write_text(json.dumps(self.manifest))
         (self.source / "job.json").write_text(json.dumps(dict(id=self.run_id, state="completed", mode="demonstrate",
-            scene_id=self.scene_id, scene_revision=self.scene_id[6:], demonstrations_sha256=file_digest(path))))
+            scene_id=self.scene_id, scene_revision=self.scene_id[6:], demonstrations_sha256=file_hash(path))))
+
+    def test_the_verifiers_start_from_a_checkout_without_a_python_path(self):
+        clean = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+        for name in ("verify_scene_training", "verify_scene_policy"):
+            script = Path(__file__).resolve().parents[1] / "scripts" / f"{name}.py"
+            done = subprocess.run([sys.executable, script, "--help"], cwd="/", env=clean, capture_output=True, text=True)
+            self.assertEqual((name, done.returncode), (name, 0), done.stderr[-500:])
+            self.assertIn("--session-state", done.stdout)
 
     def test_staging_checks_run_volume_before_and_after_copy_and_handles_filesystem_quota(self):
         import errno
@@ -137,7 +149,7 @@ class SceneTrainingTest(unittest.TestCase):
                     self.assertEqual(len(copies), {"full_before": 0, "full_after": 3, "quota_during_copy": 1, "quota_after_copy": 3}[fault])
                     self.assertEqual(list(run_directory.iterdir()), [])
                     for episode in self.manifest["episodes"]:
-                        self.assertEqual(file_digest(self.source / episode["file"]), episode["sha256"])
+                        self.assertEqual(file_hash(self.source / episode["file"]), episode["sha256"])
 
     def test_scene_snapshot_and_action_alignment(self):
         cfg = {**catalog()[1]["openvla-scene-lora"],
@@ -168,7 +180,7 @@ class SceneTrainingTest(unittest.TestCase):
             if not index:
                 train = labels[:, :6]
             np.savez_compressed(path, rgb=pixels, action=labels)
-            episode["sha256"] = file_digest(path)
+            episode["sha256"] = file_hash(path)
         self.publish()
         cfg = {**catalog()[1]["openvla-scene-lora"], "scene_input": pin_scene_recording(self.root, self.run_id, self.inputs)}
         ds = openvla_dataset(cfg, self.job)
@@ -338,7 +350,7 @@ class SceneTrainingTest(unittest.TestCase):
         extra = dict(self.manifest["episodes"][0], id="extra", file="episodes/extra.npz")
         path = self.source / extra["file"]
         np.savez_compressed(path, rgb=np.full((4, 6, 8, 3), 91, dtype=np.uint8), action=np.ones((4,7)))
-        extra["sha256"] = file_digest(path)
+        extra["sha256"] = file_hash(path)
         self.manifest["episodes"].append(extra)
         self.publish()
         cfg = {**catalog()[1]["openvla-scene-lora"], "scene_frame_cache_bytes": 4*6*8*3,
@@ -366,7 +378,7 @@ class SceneTrainingTest(unittest.TestCase):
             name, extra = struct.unpack("<HH", stream.read(4))
             stream.seek(member.header_offset + 30 + name + extra + member.file_size - 1)
             stream.write(b"\xfe")
-        episode["sha256"] = file_digest(path)
+        episode["sha256"] = file_hash(path)
         self.publish()
         cfg = {**catalog()[1]["openvla-scene-lora"], "train_frames_per_episode": 1,
                "scene_input": pin_scene_recording(self.root, self.run_id, self.inputs)}

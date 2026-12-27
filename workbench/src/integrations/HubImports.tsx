@@ -122,7 +122,7 @@ function InspectImport({
                 <h3>Verified files ({row.file_count})</h3>
                 <Field label="Find a file">
                   <input
-                    className="input"
+                    className="input compact"
                     value={filter}
                     placeholder="File name or path"
                     onChange={(e) => {

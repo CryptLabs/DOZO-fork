@@ -59,12 +59,12 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   min-width: 0;
   min-height: 48px;
   padding: 8px 10px 8px 14px;
   border-bottom: 1px solid var(--rule);
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 18px;
 }
 .panel-title strong {
@@ -76,7 +76,7 @@
   white-space: nowrap;
 }
 .panel-title .chart-path {
-  font: 500 12px/18px var(--mono);
+  font: 500 var(--fs-12)/18px var(--mono);
 }
 .panel-grip {
   display: inline-flex;
@@ -89,33 +89,13 @@
 .panel > .panel-title:active {
   cursor: grabbing;
 }
-/* Square icon buttons at the small control size for title bars and toolbars; .btn.icon-only is a bordered button
-   with only an icon, square at either height. */
-.icon-btn.sm {
-  width: var(--control-sm);
-  height: var(--control-sm);
-  border-radius: var(--radius-inner);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-a.icon-btn {
-  text-decoration: none;
-}
-.btn.icon-only {
-  width: var(--control-md);
-  padding: 0;
-}
-.btn.sm.icon-only {
-  width: var(--control-sm);
-}
 /* A window taken out of Instruments carries the note "detached from Instruments" under its name, in the accent. */
 .panel-title strong:has(.panel-note) {
   display: flex;
   flex-direction: column;
 }
 .panel-note {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 14px;
   font-weight: 400;
   color: var(--accent);
@@ -178,7 +158,7 @@ a.icon-btn {
 }
 .flight-deck .raised,
 .flight-deck .react-draggable-dragging {
-  z-index: 4;
+  z-index: 3;
 }
 /* react-grid-layout's resize corner and drop placeholder in theme colors. The placeholder needs !important to beat
    the library's own background. */
@@ -202,14 +182,14 @@ a.icon-btn {
    hardware popover uses the same scrim one layer higher (ui/shell.css). */
 .menu-scrim {
   position: fixed;
-  z-index: 30;
+  z-index: var(--z-floating);
   inset: 0;
 }
 /* The Workspace panels menu, anchored at the right just under the spatial header. It scrolls within the window
    height and keeps the scroll from reaching the page. */
 .panel-menu {
   position: fixed;
-  z-index: 40;
+  z-index: var(--z-floating);
   right: 24px;
   top: calc(var(--bar-height) - 4px);
   width: min(320px, calc(100vw - 32px));
@@ -225,13 +205,13 @@ a.icon-btn {
 .panel-menu header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 4px 2px 2px 10px;
 }
 .panel-menu h2 {
   flex: 1 1 0;
   margin: 0;
-  font-size: 14px;
+  font-size: var(--fs-14);
   line-height: 20px;
   font-weight: 600;
 }
@@ -241,9 +221,9 @@ a.icon-btn {
   padding: 0 6px;
   border-radius: var(--radius-inner);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 500;
-  gap: 5px;
+  gap: var(--space-1);
 }
 .reset-layout:hover {
   color: var(--text);
@@ -253,40 +233,26 @@ a.icon-btn {
   margin: 0;
   padding: 10px 10px 4px;
 }
-/* One row per window: a check box, the window's glyph and its name. The row is a toggle button (aria-pressed), and the
-   check box is drawn rather than native so the whole row is the control. */
 .panel-choice {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
   width: 100%;
   height: var(--control-md);
   justify-content: flex-start;
-  gap: 10px;
+  gap: var(--space-2);
   padding: 0 10px;
   border-radius: var(--radius-inner);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
   text-align: left;
 }
 .panel-choice:hover {
   background: var(--rule-soft);
   color: var(--text);
 }
-.panel-choice[aria-pressed="true"] {
+.panel-choice:has(:checked) {
   color: var(--text);
-}
-.check-box {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  border: 1px solid var(--stroke);
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--on-primary);
-}
-[aria-pressed="true"] > .check-box {
-  background: var(--primary);
-  border-color: var(--primary);
 }
 .panel-glyph {
   display: inline-flex;
@@ -301,12 +267,12 @@ a.icon-btn {
 }
 
 /* Expanded window: centered over a dimmed workspace. */
-/* A modal layer above the menus (z-index 45): the window grows to 1000 x 720px at most, with 16px clear of the
+/* A modal layer above the menus: the window grows to 1000 x 720px at most, with 16px clear of the
    window edges, and a click on the dimmed area returns it. */
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 45;
+  z-index: var(--z-popover);
   display: grid;
   place-items: center;
   padding: 16px;
@@ -338,7 +304,7 @@ a.icon-btn {
 /* Shown under the header when the browser refuses the fullscreen request, asking for its own fullscreen command. */
 .fullscreen-note {
   position: absolute;
-  z-index: 9;
+  z-index: var(--z-floating);
   right: 24px;
   top: calc(var(--bar-height) + 8px);
   margin: 0;
@@ -346,7 +312,7 @@ a.icon-btn {
   border: 1px solid var(--stroke);
   border-radius: var(--radius-inner);
   background: var(--popover);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* The sidebar also narrows the workspace on tablets. Use the grid's observed
@@ -363,7 +329,7 @@ a.icon-btn {
   position: relative;
   display: flex;
   overflow-x: auto;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 0 16px;
   pointer-events: auto;
   scroll-snap-type: x proximity;
@@ -384,7 +350,7 @@ a.icon-btn {
   display: none;
 }
 /* On a phone the panels menu spans the width with 16px gutters and opens upward from just above the bottom tabs. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .panel-menu {
     left: 16px;
     right: 16px;
@@ -394,3 +360,7 @@ a.icon-btn {
     max-height: min(70dvh, 560px);
   }
 }
+
+.expanded-panel { height: 100%; min-height: min(60vh, 480px); display: flex; flex-direction: column; }
+.panel-title:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.panel-bulk { display:flex; gap:var(--space-2); margin-block:var(--space-2); }

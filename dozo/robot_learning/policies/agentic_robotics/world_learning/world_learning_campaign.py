@@ -7,7 +7,6 @@ and the initial base angle, while the scorekeeper alone observes per-step contac
 import argparse
 from contextlib import contextmanager, nullcontext
 import copy
-import fcntl
 import hashlib
 import json
 import os
@@ -18,13 +17,16 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from PIL import Image
+from scipy.spatial.transform import Rotation
 
 from .world_learning_agent import review
 from .world_learning_policy import world_learning_observation, predict_world_learning_trajectory
-from .world_learning_protocol import commit, digest, prior_procedure, write_once
-from dozo.scenes.capture import camera_recording
+from .world_learning_protocol import commit, digest, first_version, prior_procedure, write_once
+from dozo.scenes.capture import camera, camera_recording
 from dozo.scenes.grasp_evidence import HoldWindow
 from dozo.scenes.grasp_expert import commands
+from dozo.scenes.world_camera import resized_intrinsics
+from dozo.training.gpu_devices import acquire_lease
 
 
 def read(path):
@@ -37,6 +39,37 @@ def sha(path):
 
 def position(layout, radius):
     return np.random.default_rng(layout["seed"]).uniform(-np.array(radius), radius, size=2)
+
+
+def _robot_pose(plan):
+    """Return the 4x4 transform from the base frame of the bound arm to the world, in meters."""
+    robot = next(o for o in plan["scene"]["objects"] if o["id"] == plan["robot_id"])
+    pose = np.eye(4)
+    pose[:3, :3] = Rotation.from_euler("xyz", robot["rotation_deg"], degrees=True).as_matrix()
+    pose[:3, 3] = robot["position_m"]
+    return pose
+
+
+def fixed_camera(plan, size):
+    """Return the camera of the reference layout for every trial of a study.
+
+    The pose is expressed in the arm base frame, so a transferred scene with another base keeps the
+    view that the policy was trained on. ``size`` is the rendered width and height in pixels. The
+    projection is the one the engine would use for this plan alone.
+    """
+    if spec := plan.get("capture_camera"):
+        pose, k = np.asarray(spec["world_from_color"], dtype=float), resized_intrinsics(spec, size)
+    else:
+        eye, target = camera(plan)
+        forward = (target - eye) / np.linalg.norm(target - eye)
+        right = np.cross(forward, [0, 0, 1])
+        right /= np.linalg.norm(right)
+        pose = np.eye(4)
+        pose[:3] = np.column_stack([right, np.cross(forward, right), forward, eye])
+        focal = size[1] / 2 / np.tan(np.radians(plan["settings"]["camera_fovy_deg"]) / 2)
+        k = [[focal, 0, (size[0]-1)/2], [0, focal, (size[1]-1)/2], [0, 0, 1]]
+    return {"robot_from_color": (np.linalg.inv(_robot_pose(plan)) @ pose).tolist(), "rgb_size_px": list(size),
+            "intrinsics": np.asarray(k, dtype=float).tolist()}
 
 
 class Campaign:
@@ -72,7 +105,20 @@ class Campaign:
             # Each editor-provided plan is already fully materialized from a sealed cousin seed.
             plan = copy.deepcopy(external)
         plan["settings"]["image_size_px"] = cfg["image_size_px"]
+        # A reused skill keeps the camera that the operator bound to the new scene, if there is one.
+        if not first_version(cfg) and not (partition == "reuse" and plan.get("capture_camera")):
+            pinned = self.commit["camera"]
+            plan["capture_camera"] = {
+                "world_from_color": (_robot_pose(plan) @ np.asarray(pinned["robot_from_color"])).tolist(),
+                "intrinsics": pinned["intrinsics"], "rgb_size_px": pinned["rgb_size_px"]}
         return plan
+
+    def arm_start(self, layout, repetition):
+        """Return the random stream of the initial arm pose. All policies of a layout share it."""
+        if first_version(self.profile):
+            return np.random.default_rng(layout["seed"] + repetition)
+        # default_rng(seed) places the cube. The second entry separates this stream from it.
+        return np.random.default_rng([layout["seed"], 1, repetition])
 
     @contextmanager
     def _active_backend(self, folder, plan):
@@ -97,7 +143,7 @@ class Campaign:
         with active as backend:
             # Reset perturbations are deterministic and shared by all treatments for a layout.
             initial = np.r_[plan["grasp"]["scene"]["home_arm_rad"], plan["grasp"]["motion"]["open_jaw_rad"]]
-            initial[0] += np.random.default_rng(layout["seed"] + repetition).uniform(*plan["settings"]["base_start_offset_rad"])
+            initial[0] += self.arm_start(layout, repetition).uniform(*plan["settings"]["base_start_offset_rad"])
             backend.reset(initial)
             window = HoldWindow(plan, backend.grasp_sample())
             rgb = backend.frame()
@@ -275,14 +321,15 @@ def main():
     p.add_argument("--lease-fd", type=int, help=argparse.SUPPRESS)
     a = p.parse_args()
     if a.stage == "commit":
-        commit(read(a.folder/"world-learning.json"),read(a.folder/"reference-plan.json"),a.folder)
+        profile, plan = read(a.folder/"world-learning.json"), read(a.folder/"reference-plan.json")
+        commit(profile, plan, a.folder, fixed_camera(plan, profile["image_size_px"]))
         return
     path = a.root / "logs/simulation-gpu.lock"
     # The web worker transfers the already-acquired file description through every stage.
     with (path.open("a") if a.lease_fd is None else os.fdopen(a.lease_fd, "a")) as lease:
         if not os.path.samestat(os.fstat(lease.fileno()), path.stat()):
             raise ValueError("The inherited descriptor is not the research GPU lease.")
-        fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        acquire_lease(lease)
         app = Campaign(a.root,a.folder)
         if a.stage == "develop":
             app.develop()

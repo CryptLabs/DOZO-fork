@@ -1,5 +1,6 @@
 # Copy to site.local.yaml, edit and apply with scripts/setup_site.py --from-file.
 # Omitted keys inherit the site defaults on creation and keep their current values on update.
+# A named list or arms.ports replaces the saved one as a unit.
 network:
   research:
     host: 127.0.0.1

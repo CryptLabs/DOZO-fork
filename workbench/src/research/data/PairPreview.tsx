@@ -87,7 +87,7 @@ export function PairPreview({
         <label className="ds-picker">
           <span className="label">Episode</span>
           <Select
-            className="input"
+            className="input compact ds-episode"
             value={episode.run_id}
             onValueChange={(value) => {
               onRun(value);

@@ -2,7 +2,9 @@
 
 import base64
 import json
+import math
 import os
+from time import monotonic
 from urllib.request import Request, urlopen
 
 from .agentic_policy_loop import Frame
@@ -23,6 +25,8 @@ class ToolAPI:
     ):
         if provider not in ("openai", "anthropic"):
             raise ValueError("Unknown API provider")
+        if type(timeout_s) not in (float, int) or not math.isfinite(timeout_s) or timeout_s <= 0:
+            raise ValueError("timeout_s must be a positive finite duration.")
         self.claude = provider == "anthropic"
         self.model, self.instructions = model, instructions
         self.tools, self.references = tools, references
@@ -62,6 +66,15 @@ class ToolAPI:
         return blocks
 
     def __call__(self, obs, feedback, turn):
+        deadline = None
+        if "remaining_wall_time_s" in obs.state:
+            remaining = obs.state["remaining_wall_time_s"]
+            if type(remaining) not in (float, int) or not math.isfinite(remaining):
+                raise ValueError("remaining_wall_time_s must be a finite duration.")
+            if remaining <= 0:
+                raise TimeoutError("The model request exhausted its episode budget.")
+            deadline = monotonic() + remaining
+
         # Prior turns retain previous images/decisions. Historical example parts
         # are inserted once, before the first CURRENT observation, in source order.
         parts = list(self.references) if turn == 0 else []
@@ -107,7 +120,14 @@ class ToolAPI:
                 tool_choice="required",
                 tools=[{"type": "function", **t, "strict": False} for t in self.tools],
             )
-        body = self.post(url, headers, request)
+        if deadline is None:
+            body = self.post(url, headers, request)
+        else:
+            body = self.post(url, headers, request, deadline=deadline)
+            # The socket timeout limits individual blocking operations. Discard
+            # a late reply before recording it in the next turn's history.
+            if monotonic() >= deadline:
+                raise TimeoutError("The model request exhausted its episode budget.")
         if self.claude:
             calls = [b for b in body["content"] if b["type"] == "tool_use"]
         else:
@@ -131,10 +151,16 @@ class ToolAPI:
         ]
         return action
 
-    def post(self, url, headers, payload):
+    def post(self, url, headers, payload, *, deadline=None):
         raw = json.dumps(payload, allow_nan=False).encode()
         req = Request(
             url, data=raw, headers={**headers, "Content-Type": "application/json"}
         )
-        with urlopen(req, timeout=self.timeout_s) as response:
+        # Preparing the image transcript also consumes the episode budget.
+        timeout = self.timeout_s
+        if deadline is not None:
+            timeout = min(timeout, deadline - monotonic())
+            if timeout <= 0:
+                raise TimeoutError("The model request exhausted its episode budget.")
+        with urlopen(req, timeout=timeout) as response:
             return json.load(response)

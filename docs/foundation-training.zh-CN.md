@@ -1,6 +1,6 @@
 # 在 DOZO 中训练官方机器人基础模型
 
-进入 **Training → Foundation models**。先选 **Pre-training** 或 **Fine-tuning**，再选模型和当前工作区的数据集。页面给出官方代码、初始权重、数据格式、硬件说明和准备状态。在 **Training parameters** 中可以为本次作业修改步数、批大小和保存间隔。网页会按数据版本、选卡和显存重新检查，有编辑权限的账户可以提交。运行详情提供原生训练日志、停止按钮和训练成功后的原格式检查点。
+进入 **Data & training → Foundation models**。先选 **Pre-training** 或 **Fine-tuning**，再选模型和当前工作区的数据集。页面给出官方代码、初始权重、数据格式、硬件说明和准备状态。在 **Training parameters** 中可以为本次作业修改步数、批大小和保存间隔。网页会按数据版本、选卡和显存重新检查，有编辑权限的账户可以提交。运行详情提供原生训练日志、停止按钮和训练成功后的原格式检查点。
 
 | 模型 | 已公开并接入的训练阶段 | 实际调用的实现与权重 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 工作区编辑者无需登录主机即可登记已下载的数据集。
 
 1. 在 **Integrations → Hugging Face imports** 选择 **Dataset** 导入数据集仓库，等待状态变为 **Ready**。
-2. 打开 **Training → Foundation models**，选好阶段和模型，点击 **Register a dataset**。
+2. 打开 **Data & training → Foundation models**，选好阶段和模型，点击 **Register a dataset**。
 3. 选择该导入。如果数据位于仓库的子目录中，在 **Folder inside the import** 填写该路径，例如 `lerobot/libero`。
 4. 保留或修改建议的 **Dataset ID** 和 **Label**，再编辑 **Training settings (JSON)**。**What each setting means** 逐项说明每个参数。
 5. 点击 **Register dataset**。服务器会对照 Hugging Face 导入清单，逐一核对所选目录和子目录中每个文件的相对路径、字节数和 SHA-256。文件缺失、多出或内容变化都会阻止登记。请重新导入原先固定的提交来修复快照。文件一致后，训练适配器会检查模型要求的数据格式和参数。服务器保存数据集摘要和参数，并在表单中选中新数据集。
@@ -43,7 +43,7 @@ cd /opt/dozo/current/runtime
 | 配置或位置 | 用途 |
 | --- | --- |
 | research/foundation-runtime.json | 全局配置指定模型存储目录，默认 /opt/dozo/foundation，并发下载文件数默认 3。工作区自己的原始数据应独立备份。 |
-| sources 和 environments | 分别按模型 ID 和代码提交保存源码和环境。不同的模型可以使用不同的 Torch、JAX 和 CUDA 扩展版本。 |
+| sources 和 environments | 分别按模型 ID 和代码提交保存源码和环境。解释器位于 environments/MODEL/COMMIT/bin/python，不同的模型可以使用不同的 Torch、JAX 和 CUDA 扩展版本。 |
 | weights 和数据登记 | 权重按模型、权重名和发布版本保存。数据登记保存在研究安装目录的 var/dozo/foundation/bindings 下，记录所属工作区、模型、训练阶段、绝对路径、参数以及由文件名和文件内容计算的摘要。 |
 | 训练参数 | 模型配置提供输入格式、硬件说明、预期产物和示例参数。提交时选择物理 GPU 和最长运行时间。相机顺序、动作维度、物理单位和归一化方式需按该模型定义。 |
 | 训练产物 | 运行记录保存配置版本、代码和权重版本、数据摘要、分配的 GPU 及终止原因。训练器成功退出且产生指定权重文件后，系统封存原生格式的检查点，并保留日志。 |
@@ -90,9 +90,9 @@ prep=/opt/dozo/foundation/tools/prepare
 
 Ai2 复现完整发布过程时，另有一个从中间检查点 MolmoAct2-Pretrain 开始的后训练阶段。DOZO 的微调入口使用最终发布的 MolmoAct2 权重。[官方中间检查点](https://huggingface.co/allenai/MolmoAct2-Pretrain)
 
-MolmoAct 2 的 `microbatch` 是每块卡单次计算的样本数。全局批大小必须是“卡数 × microbatch”的整数倍，即 `batch_size % (gpu_count * microbatch) == 0`。自定义 LeRobot v3 数据需要填写 `repo_id`（例如 `lab/arm-a`）、按顺序排列的 `camera_keys`、`state_key`、`action_key`、动作窗口 `horizon`、机器人的 `setup_type` 与动作约定 `control_mode`。这些字段决定一条记录的物理含义，变化时应登记新版本。复现官方预训练配方时设置 `mixture=pre_post_train` 并准备其全部组成数据集。 从 Hugging Face 导入单个仓库时，选择包含 `meta/info.json` 的目录即可。原有的 `<repo_id>/meta/info.json` 集合布局仍然可用。训练器会在任务目录中把单个快照映射到仓库 ID。
+MolmoAct 2 的 `microbatch` 是每块卡单次计算的样本数。全局批大小必须是“卡数 × microbatch”的整数倍，即 `batch_size % (gpu_count * microbatch) == 0`。自定义 LeRobot v3 数据需要填写 `repo_id`（例如 `lab/arm-a`）、按顺序排列的 `camera_keys`、`state_key`、`action_key`、动作窗口 `horizon`、机器人的 `setup_type` 与动作约定 `control_mode`。这些字段决定一条记录的物理含义，变化时应登记新版本。复现官方预训练配方时设置 `mixture=pre_post_train` 并准备其全部组成数据集。从 Hugging Face 导入单个仓库时，选择包含 `meta/info.json` 的目录即可。原有的 `<repo_id>/meta/info.json` 集合布局仍然可用。训练器会在任务目录中把单个快照映射到仓库 ID。
 
-XR1 的 `batch_size` 是**每块卡**的样本数，`max_steps` 是优化器更新次数，`save_interval` 可以取 1 到 `max_steps`。可选的 `statistics` 指向数据集内的文件，例如 `normalize.json`。均值和标准差的 shape 为 [30,60]，两个分位数的 shape 为 [1,60]。按该官方配方，仅一部分参数的两组 Adam 动量已经超过单张 24 GiB RTX 3090 的显存。 注册前会逐一检查 `json/` 下的所有标注。若检查失败，数据集 ID 仍可用。请修复报错的标注，重新导入快照后再试。
+XR1 的 `batch_size` 是**每块卡**的样本数，`max_steps` 是优化器更新次数，`save_interval` 可以取 1 到 `max_steps`。可选的 `statistics` 指向数据集内的文件，例如 `normalize.json`。均值和标准差的 shape 为 [30,60]，两个分位数的 shape 为 [1,60]。按该官方配方，仅一部分参数的两组 Adam 动量已经超过单张 24 GiB RTX 3090 的显存。登记前会逐一检查 `json/` 下的所有标注。若检查失败，数据集 ID 仍可用。请修复报错的标注，重新导入快照后再试。
 
 ## 选择训练运行环境并验收恢复能力
 

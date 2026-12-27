@@ -41,7 +41,7 @@ def prepare_openvla_assets(cfg):
     for task in cfg["tasks"]:
         name = task + "_demo.hdf5"
         url = f"{OPENVLA_HUB_URL}/datasets/yifengzhu-hf/LIBERO-datasets/resolve/{cfg['dataset_revision']}/libero_spatial/{name}?download=true"
-        fetch(url, dataset/name, lambda path: file_hash(path) == cfg["dataset_sha256"][task])
+        fetch(url, dataset/name, lambda path, task=task: file_hash(path) == cfg["dataset_sha256"][task])
 
 
 

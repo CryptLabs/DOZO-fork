@@ -1,4 +1,5 @@
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
+import { editorCan } from "../ui/copy";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
 import { Select } from "../ui/Select";
 // Augmentation recipe for a dataset version. Source: design/prototype/Augment.dc.html.
 // The Augmentation tab of the dataset inspector: image, trajectory and language transforms with their parameters,
@@ -17,7 +18,6 @@ import {
   displayMetric,
   frameUrl,
   put,
-  recordHref,
   resource,
   runMedia,
   versionsPath,
@@ -115,7 +115,7 @@ export default function AugmentationWorkspace({ version, onDirty }: { version: D
   const { data: detail, error: detailError } = usePoll<DatasetDetail>(resource(versionsPath, version.id) + "/manifest", config.ui.detail_poll_ms, 0, false);
   // Polled, so a recipe saved by another editor shows up and can raise the conflict banner.
   const info = usePoll<AugmentInfo>(resource(versionsPath, version.id) + "/augmentation", config.ui.detail_poll_ms, refresh);
-  const { episodes } = useEpisodes(detail, 0, version.id);
+  const { episodes, delayed, note } = useEpisodes(detail, 0, version.id);
   /** Unsaved edits: the edited recipe and the saved revision it started from (null when no recipe was saved). */
   type Draft = { recipe: AugmentRecipe; base: string | null };
   // Null while nothing is edited; the page then shows the saved recipe, or the defaults.
@@ -186,6 +186,7 @@ export default function AugmentationWorkspace({ version, onDirty }: { version: D
         <button className="text-btn" onClick={() => { setDraft(null); }}>Discard draft and load saved recipe</button>
       </Banner>}
       {detailError && <Banner tone="danger">{detailError}</Banner>}
+      {episodes && note && <Banner tone="warn">{note}</Banner>}
       {info.error && (
         <Banner tone="warn">
           Recipes are unavailable: {info.error}. This Simulation Computer may not store augmentation recipes yet; the preview still works.
@@ -193,7 +194,7 @@ export default function AugmentationWorkspace({ version, onDirty }: { version: D
       )}
       {info.data && !operator && (
         <Banner tone="neutral" icon="lock">
-          Read-only access. Workspace editors can save a recipe.
+          Read-only access. {editorCan("save a recipe")}
         </Banner>
       )}
       {(
@@ -219,7 +220,7 @@ export default function AugmentationWorkspace({ version, onDirty }: { version: D
             ) : (
               <div className="card ds-pad" aria-busy="true">
                 <span className="label" role="status">
-                  Loading frames
+                  {delayed ? note : "Loading frames"}
                 </span>
                 <Skeleton height={200} />
               </div>
@@ -273,7 +274,7 @@ function Transform({
     <div className={"ds-transform" + (reason ? " off" : "")}>
       <button
         role="switch"
-        className="ds-switch"
+        className="switch"
         aria-checked={on}
         aria-labelledby={id}
         disabled={!change || !!reason}
@@ -288,7 +289,7 @@ function Transform({
           </span>
           <span className="mono ds-small ds-muted">{value}</span>
         </div>
-        <span className={"label" + (reason ? " ds-warn" : "")}>{reason ?? spec.note}</span>
+        <span className={"label ds-transform-note" + (reason ? " ds-warn" : "")}>{reason ?? spec.note}</span>
         {on &&
           [spec.param, spec.second].map(
             (p) =>
@@ -410,7 +411,7 @@ function Preview({
           <div className="ds-toolbar">
             <label className="ds-picker">
               <span className="label">Episode</span>
-              <Select className="input" value={episode?.run_id} onValueChange={(value) => (setRunId(value), setIndex(0))}>
+              <Select className="input compact ds-episode" value={episode?.run_id} onValueChange={(value) => (setRunId(value), setIndex(0))}>
                 {usable.map((e) => (
                   <option key={e.run_id} value={e.run_id}>
                     {e.run_id}

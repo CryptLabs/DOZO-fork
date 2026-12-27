@@ -27,7 +27,7 @@ import sys
 import time
 from pathlib import Path
 
-from dozo.robot_learning.evaluation import study_registry, study_runs
+from dozo.robot_learning.evaluation import study_records, study_registry
 
 
 def _pairs(items, what):
@@ -92,8 +92,8 @@ def main(argv=None):
                  "parameters": [{key: row.get(key) for key in ("name", "type", "default", "phases")}
                                 for row in entry["parameters"]]} for entry in studies.values()]}, indent=2))
         elif args.command == "list":
-            for job in study_runs.runs(root, args.workspace, args.study):
-                print(json.dumps(_brief(job, study_runs.read_progress(study_runs.run_folder(root, job["id"])))))
+            for job in study_records.runs(root, args.workspace, args.study):
+                print(json.dumps(_brief(job, study_records.read_progress(study_records.run_folder(root, job["id"])))))
         elif args.command == "launch":
             studies, _, _ = study_registry.catalog(root, args.workspace)
             entry = studies.get(args.study)
@@ -102,9 +102,10 @@ def main(argv=None):
             body = {"study_id": args.study, "phase": args.phase,
                     "params": _typed(entry, args.phase, _pairs(args.param, "parameter")),
                     "parents": _pairs(args.parent, "parent")}
+            from dozo.robot_learning.evaluation import study_runs
             print(json.dumps(_brief(study_runs.launch(root, args.workspace, args.actor, body))))
         elif args.command == "show":
-            detail = study_runs.detail(root, args.workspace, args.run)
+            detail = study_records.detail(root, args.workspace, args.run)
             if args.log:
                 sys.stdout.write(detail["log_tail"])
             else:
@@ -114,12 +115,13 @@ def main(argv=None):
                                   "files": [row["name"] for row in detail["files"]]}, indent=2))
         elif args.command == "wait":
             while True:
-                folder, job = study_runs.get(root, args.workspace, args.run)
-                if job["state"] not in study_runs.ACTIVE:
+                folder, job = study_records.get(root, args.workspace, args.run)
+                if job["state"] in study_records.ENDED:
                     print(json.dumps(_brief(job)))
                     return 0 if job["state"] == "completed" else 1
                 time.sleep(args.interval)
         else:
+            from dozo.robot_learning.evaluation import study_runs
             print(json.dumps(_brief(study_runs.cancel(root, args.workspace, args.run))))
     except KeyError as exc:
         raise SystemExit(str(exc.args[0]) if exc.args else "Unknown study or run.") from None

@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
+from types import SimpleNamespace
 import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
@@ -42,7 +44,7 @@ class LaunchTest(unittest.TestCase):
                 revision = get_catalog()["revision"]
             client.request("POST", "/api/launch", json.dumps({"preset": preset} if body is None else body), {
                 **({"X-Dozo-Sim-Config": revision} if revision else {}),
-                "Origin": origin or f"http://127.0.0.1:{port}", "X-Workcell-Action": "launch",
+                "Origin": origin or f"http://127.0.0.1:{port}", "X-Workcell-Action": "launch", "Content-Type": "application/json",
             })
             response = client.getresponse()
             return response.status, response.read()
@@ -62,6 +64,19 @@ class LaunchTest(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual((status["mujoco_cpu_render"], status["gpu"]["ready"]), (cpu, False))
 
+    def test_a_launch_waits_out_a_status_poll_but_not_another_run(self):
+        from dozo.training import gpu_devices
+        self.enterContext(patch.object(Handler, "gpu_status", return_value={"ready": True}))
+        self.enterContext(patch("launch_api.subprocess.Popen"))
+        for name in ("web-simulation", "simulation-gpu", "simulation-preview"):
+            with self.subTest(lock=name), (self.root / "logs" / (name + ".lock")).open("a") as poll:
+                fcntl.flock(poll, fcntl.LOCK_SH)
+                self.assertEqual(self.submit()[0], 409)
+                clock = SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: poll.close())
+                with patch.object(gpu_devices, "time", clock):
+                    status, reply = self.submit()
+                self.assertEqual(status, 202, reply)
+
     def test_saved_example_uses_its_original_method_and_seed(self):
         from dozo.core.workspace_settings import WorkspaceSettings
         from simulation_catalog import compose_example
@@ -69,7 +84,7 @@ class LaunchTest(unittest.TestCase):
         choice = dict(preset="mujoco", task="yellow_cube_grasp", method="open-jaw", model=None, seed=27)
         first = versions.save("simulation", "Control", compose_example(choice), None)
         versions.save("simulation", "Control", compose_example(dict(choice,seed=88)), first)
-        with patch.object(Handler, "gpu_status", return_value={"ready": True}), patch("preview_server.subprocess.Popen"):
+        with patch.object(Handler, "gpu_status", return_value={"ready": True}), patch("launch_api.subprocess.Popen"):
             status, response = self.submit(body={"template_revision":first})
         self.assertEqual(status,202,response)
         job = json.loads(response)
@@ -128,7 +143,7 @@ class LaunchTest(unittest.TestCase):
 
     def test_unconfigured_model_is_rejected_before_gpu_or_registration(self):
         with configured_catalog(default=None, models=()), patch.object(Handler, "gpu_status") as gpu, \
-                patch("preview_server.subprocess.Popen") as child:
+                patch("launch_api.subprocess.Popen") as child:
             status, body = self.submit("isaac-grasp")
         self.assertEqual(status, 400)
         self.assertIn("Configure a vision model", json.loads(body)["error"])
@@ -137,7 +152,7 @@ class LaunchTest(unittest.TestCase):
         child.assert_not_called()
 
     def test_cli_publisher_claim_and_successful_launch(self):
-        with patch.object(Handler, "gpu_status", return_value={"ready": True}), patch("preview_server.subprocess.Popen") as start:
+        with patch.object(Handler, "gpu_status", return_value={"ready": True}), patch("launch_api.subprocess.Popen") as start:
             with (self.root / "logs/simulation-preview.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 self.assertEqual(self.submit()[0], 409)

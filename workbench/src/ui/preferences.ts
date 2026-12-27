@@ -2,10 +2,10 @@
 // They are stored in localStorage under `dozo.preferences`, so each origin keeps its own (the Simulation Computer
 // and the Onboard Computer serve the workbench from different origins), and they never follow the account. The
 // account's Home layout and notification settings are server-side and separate. Read by ui/time.tsx (`clock`)
-// and ui/RunNotices.tsx (`notices`); edited in Settings → Preferences (time zone, saved through savePreferences)
+// and shell/RunNotices.tsx (`notices`); edited in Settings → Preferences (time zone, saved through savePreferences)
 // and on the Notifications page (the browser notice switches, applied at once).
 import { useEffect, useState } from "react";
-import { loadSetting } from "../data";
+import { loadSetting } from "./browserSettings";
 
 /** The browser's viewer preferences. Every field always has a valid value; see sanitize for the defaults. */
 export type Preferences = {

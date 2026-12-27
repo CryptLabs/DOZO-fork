@@ -5,14 +5,14 @@
 // /api/ra/keys stores or clears a provider key, /api/ra/models/refresh re-reads a provider's model list and
 // /api/ra/plan-access (site administrators) chooses who may use a signed-in plan. Each returns the whole
 // Settings, which replaces the page's copy. Site administrators also read /api/admin/directory for the account list.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { RAMark } from "./RAMark";
 import { ContextWindow } from "./ContextWindow";
 import { ProviderMark } from "./ProviderMark";
 import { readJson, unavailableRead, type Account, type Directory } from "../access/api";
 import { Select } from "../ui/Select";
 import { Banner, Icon, PanelPending, Segmented, Skeleton, Time, type IconName } from "../ui";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
 import { availableModels, planModels as planModelsOf, providerReason } from "./models";
 import { modelOptions, ra, useSources, type ModelChoice, type PersonalValues, type Permission, type Settings, type SourcesRead,
   type WorkspaceValues } from "./raApi";
@@ -39,7 +39,7 @@ function Row({ label, note, children }: { label: string; note?: string; children
 /** An accessible on/off switch; `on` undefined (not loaded) draws a dash instead of a guess. */
 function Switch({ on, label, disabled, onChange }: { on: boolean | undefined; label: string; disabled?: boolean; onChange: (v: boolean) => void }) {
   if (on === undefined) return <span className="label">—</span>;
-  return <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} className={"ra-switch" + (on ? " on" : "")} onClick={() => onChange(!on)}><i /></button>;
+  return <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} className="switch" onClick={() => onChange(!on)}><span /></button>;
 }
 
 /**
@@ -114,6 +114,8 @@ function PlanAccounts({ app, shipped, chosen, accounts, busy, onChange }: { app:
  * The Assistant settings view on the assistant page. Keeps two drafts, workspace values (editors only) and the
  * caller's personal values, against `base`, the Settings they were started from. Save sends only the dirty
  * drafts with their revisions; a revision conflict reports the server's message and the drafts stay for review.
+ * A change typed while the save runs stays in the draft, on the revision that this save made, or on its old revision
+ * when the save did not carry that draft. A save from another window after either is a conflict.
  * A server refresh replaces a draft only while it is clean, and losing editor access resets the workspace draft
  * to the server's values. Losing access to the settings (`data` null) clears every draft, key field and message.
  * A dirty draft asks before page navigation discards it. A `?provider=` link scrolls to that provider's card.
@@ -128,6 +130,8 @@ export default function AssistantSettings({ state }: { state: State }) {
   const team = data ? workspaceDraft : null;
   const mine = data ? personalDraft : null;
   const [saving, setSaving] = useState(false);
+  // The two drafts a running save carries. A draft that moved on since then holds newer edits.
+  const [submitted, setSubmitted] = useState<{ team: WorkspaceValues | null; mine: PersonalValues | null } | null>(null);
   const [discovering, setDiscovering] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "danger" | "success"; text: string } | null>(null);
   const [editingLocal, setEditingLocal] = useState<Partial<Record<"chat" | "window", boolean>>>({});
@@ -171,7 +175,7 @@ export default function AssistantSettings({ state }: { state: State }) {
   useEffect(() => {
     if (!data) {
       setBase(null); setTeam(null); setMine(null); setKeyDraft({}); setEditingLocal({}); setMessage(null);
-    } else if (base?.editor && !data.editor) {
+    } else if (base && !data.editor && (base.editor || teamDirty)) {
       setTeam(data.workspace.values); setKeyDraft({});
       if (!mineDirty) setMine(data.personal.values);
       setBase({...data, personal:mineDirty ? base.personal : data.personal});
@@ -183,7 +187,7 @@ export default function AssistantSettings({ state }: { state: State }) {
     const next = await reload();
     if (next) { setBase(next); setTeam(next.workspace.values); setMine(next.personal.values); setMessage(null); }
   }
-  useDraftNavigationGuard((teamDirty || mineDirty) && !saving, "Discard your unsaved assistant settings?", outside);
+  useDraftNavigationGuard((teamDirty || mineDirty) && !(submitted?.team === team && submitted?.mine === mine), "Discard your unsaved assistant settings?", outside);
   const loaded = !!base && !!data && !!team && !!mine;
   const editor = loaded && data.editor;
   const changes = (loaded && teamDirty ? Object.keys(team).filter(k => JSON.stringify(team[k as keyof WorkspaceValues]) !== JSON.stringify(data.workspace.values[k as keyof WorkspaceValues])) : [])
@@ -193,18 +197,23 @@ export default function AssistantSettings({ state }: { state: State }) {
 
   async function save() {
     if (error || !loaded) return;
-    setSaving(true); setMessage(null);
+    setSaving(true); setMessage(null); setSubmitted({ team, mine });
     try {
       const next = await ra.saveBatch({
         ...(teamDirty ? { workspace: { values: team!, revision: base!.workspace.revision } } : {}),
         ...(mineDirty ? { account: { values: mine!, revision: base!.personal.revision } } : {}),
       });
-      setBase(next); set(next); setTeam(next.workspace.values); setMine(next.personal.values);
+      // The server read `next` after the save, so it can hold a later one. The base takes only what this save wrote,
+      // and the effect above adopts `next` once both drafts are clean, or resets a workspace draft that lost its editor.
+      setBase({ ...base!,
+        ...(teamDirty ? { workspace: { ...base!.workspace, values: team!, revision: base!.workspace.revision + 1 } } : {}),
+        ...(mineDirty ? { personal: { ...base!.personal, values: mine!, revision: base!.personal.revision + 1 } } : {}) });
+      set(next);
       setEditingLocal({}); setMessage({ tone: "success", text: "Settings saved." });
     } catch (cause) {
       if (unavailableRead(cause)) void reload();
       setMessage({ tone: "danger", text: cause instanceof Error ? cause.message : "Settings could not be saved." });
-    } finally { setSaving(false); }
+    } finally { setSaving(false); setSubmitted(null); }
   }
   // Store (`value`) or clear (null) a provider key. A hosted key is checked by listing its models, shown as
   // "discovering"; a local server change re-reads the local model sources.

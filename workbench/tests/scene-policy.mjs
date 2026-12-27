@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { choose, choices, reportGpu } from "./controls.mjs";
+import { choose, choices, reportGpu, selectedValue } from "./controls.mjs";
 
 // A deterministic transport fixture exercises pinned model selection, GPU transitions, and training
 // guards without reserving the shared GPU. The layout, controls, polling and event handlers are real.
@@ -105,17 +105,23 @@ export async function scenePolicyWorkflow(browser, origin, sceneUrl) {
       recipeReady = false,
       validSplits = true,
       step = 1;
-    const list = () => [foreign, recording, ...(submitted ? [policy] : [])];
+    const newer = {...recording, id:id("scene-run-", "8"), created_at:124, updated_at:124};
+    const list = () => [foreign, ...(validSplits && recipeReady ? [newer] : []), recording, ...(submitted ? [policy] : [])];
     const btn = (name) => page.getByRole("button", { name, exact: true });
     await page.route("**/api/training/checkpoints", (r) =>
       r.fulfill({ json: { operator: true, checkpoints: [unfit, checkpoint], revision: "library" } }),
     );
+    await page.route("**" + archive + "?scene_id=*", async r => {
+      assert.equal(new URL(r.request().url()).searchParams.get("scene_id"), scene);
+      await r.fulfill({json:{runs:list()}});
+    });
     await page.route("**" + archive, async (r) => {
       if (r.request().method() === "GET") return r.fulfill({ json: { runs: list() } });
       calls.push(r.request().postDataJSON());
       submitted = true;
       await r.fulfill({ status: 202, json: policy });
     });
+    await page.route("**" + archive + "/" + newer.id, (r) => r.fulfill({json:newer}));
     await page.route("**" + archive + "/" + sourceId, (r) =>
       r.fulfill({ json: { ...recording, episodes: validSplits ? episodes : episodes.slice(0, 1) } }),
     );
@@ -162,6 +168,7 @@ export async function scenePolicyWorkflow(browser, origin, sceneUrl) {
       r.fulfill({ json: { ...trainer, history: [{ step, train_loss: 1 / step }] } }),
     );
     await page.goto(sceneUrl);
+    await btn("Run settings").click();
     const runType = page.getByRole("group", { name: "Run type" });
     await runType.getByRole("button", { name: "Policy test", exact: true }).click();
     assert.equal(await runType.getByRole("button", { name: "Policy test", exact: true }).getAttribute("aria-pressed"), "true");
@@ -218,6 +225,7 @@ export async function scenePolicyWorkflow(browser, origin, sceneUrl) {
       policy.trace,
     );
     await page.locator('video[aria-label="Scene simulation replay"]').waitFor();
+    await btn("Train").click();
     const training = page.getByRole("region", { name: "Train from demonstrations" });
     assert.deepEqual(
       (await choices(training.getByRole("combobox", { name: "Demonstration recording" }))).map(
@@ -230,14 +238,27 @@ export async function scenePolicyWorkflow(browser, origin, sceneUrl) {
     validSplits = false;
     recipeReady = true;
     await page.reload();
+    await btn("Train").click();
     await training.getByText("This recording needs nonempty training and validation episodes.").waitFor();
     assert.ok(await btn("Fine-tune OpenVLA").isDisabled());
     validSplits = true;
     await page.reload();
+    await btn("Train").click();
     const submission = page.waitForResponse(
       (r) => r.url().endsWith(vla + "/runs") && r.request().method() === "POST",
     );
-    await choose(training.getByRole("combobox", { name: "Scene training recipe" }), "rgb-linear-scene");
+    const recordingPicker = training.getByRole("combobox", {name:"Demonstration recording"});
+    const recipePicker = training.getByRole("combobox", {name:"Scene training recipe"});
+    assert.equal(await selectedValue(recordingPicker), newer.id);
+    await choose(recordingPicker, sourceId);
+    await choose(recipePicker, "rgb-linear-scene");
+    for (const exit of ["Run", "Collapse"]) {
+      await btn(exit).click();
+      await training.waitFor({state:"hidden"});
+      await btn("Train").click();
+      assert.equal(await selectedValue(recordingPicker), sourceId);
+      assert.equal(await selectedValue(recipePicker), "rgb-linear-scene");
+    }
     await btn("Fine-tune selected policy").click();
     await submission;
     const { request_id: trainingKey, ...trainingRequest } = calls[1];
@@ -247,7 +268,8 @@ export async function scenePolicyWorkflow(browser, origin, sceneUrl) {
     await training.getByText(/Optimizer step 1/).waitFor();
     step = 2;
     await training.getByText(/Optimizer step 2.*Loss 0.500/).waitFor();
-    assert.ok(await btn("Fine-tune selected policy").isDisabled());
+    // Another run does not preclude a valid allocation. The server reserves individual GPUs.
+    assert.ok(await btn("Fine-tune selected policy").isEnabled());
     Object.assign(trainer, { state: "completed", has_checkpoint: true });
     await training
       .locator(".studio-fit")
@@ -277,6 +299,7 @@ export async function scenePolicyWorkflow(browser, origin, sceneUrl) {
       const key = (await launched).postDataJSON().request_id;
       assert.ok(await page.evaluate(key => Object.values(sessionStorage).includes(key), key));
       if (leaveScene) {
+        await btn("Scene files").click();
         await btn("New scene").click();
         await page.getByText("Scene is empty.").waitFor();
       } else {

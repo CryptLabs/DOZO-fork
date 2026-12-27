@@ -9,8 +9,10 @@ import argparse
 import fcntl
 import hashlib
 import json
+import logging
+import math
 import os
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 import re
 import signal
@@ -19,19 +21,21 @@ import threading
 import time
 import uuid
 
+from dozo.core import run_guard
 from dozo.core.records import write_json
-from dozo.data.native import open_native
+from dozo.data.native import open_native, plain_directory
 from dozo.core.paths import CONFIG_DIR, PACKAGE_ROOT
 from dozo.core.research_config import ConfigChanged
 from dozo.scenes import runtime
 from dozo.scenes.astra import PROFILE
 from dozo.scenes.tasks import GraspYellowCube
-from dozo.scenes.world_studies import publish, studies
-from dozo.simulation.protocols import digest
+from dozo.scenes.world_studies import publish, read_supporting, studies
+from dozo.core.records import digest_json as digest
 from dozo.training import gpu_devices
 
 ACTIVE = {"starting", "running"}
 JOB = re.compile(r"campaign-[a-f0-9]{32}")
+STUDY_SOURCES = (("source_run","scene-run"),("scene_id","scene"),("transfer_scene_id","scene"))
 
 
 def directory(root):
@@ -61,31 +65,128 @@ def status(folder):
     return job
 
 
-def jobs(root, workspace):
-    """Return the campaigns of ``workspace``, newest first, with exited workers detected.
+def _sources(item, identity):
+    """Keep ownership and visibility inputs independent of the mutable stage record."""
+    if item["id"] != identity or not all(isinstance(item[k], str) and item[k]
+                                         for k in ("workspace", "recording", "scene_id")):
+        raise ValueError("Invalid campaign sources.")
+    if "transfer_scene_id" in item and not isinstance(item["transfer_scene_id"], str):
+        raise ValueError("Invalid transfer scene.")
+    return {k: item[k] for k in ("id", "workspace", "recording", "scene_id", "transfer_scene_id") if k in item}
 
-    The caller still hides campaigns whose recording or scenes are not visible.
+
+def jobs(root, workspace, *, include_unowned=False):
+    """List one workspace's campaigns. An administrator can inspect unowned rows in legacy.
+
+    Only independent launch records can establish ownership of a damaged job. The caller still
+    checks current access to the recording and both scenes, including for damaged rows.
     """
-    folder = directory(root)
-    if not folder.exists():
-        return []
-    records = [status(p.parent) for p in folder.glob("campaign-*/job.json")]
-    return sorted((r for r in records if r["workspace"] == workspace), key=lambda r: r["created"], reverse=True)
+    records = []
+    for folder in directory(root).glob("campaign-*"):
+        if not JOB.fullmatch(folder.name) or not plain_directory(folder):
+            continue
+        try:
+            item = status(folder)
+            _sources(item, folder.name)
+            if (type(item["created"]) not in (float, int) or not math.isfinite(item["created"]) or
+                    not isinstance(item["state"], str) or not item["state"] or
+                    any(k in item and item[k] is not None and not isinstance(item[k], str)
+                        for k in ("stage", "message", "study"))):
+                raise ValueError("Invalid campaign row.")
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+            logging.getLogger(__name__).warning("Cannot read campaign %s (%s)", folder.name, type(exc).__name__)
+            try:
+                with open_native(folder / "sources.json") as stream:
+                    sources = _sources(json.load(stream), folder.name)
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                if not include_unowned:
+                    continue
+                sources = dict(id=folder.name, workspace=workspace, recording=None, scene_id=None)
+            item = dict(sources, state="unreadable", created=None, stage="Unreadable record", study=None,
+                        message="The campaign record cannot be read. Restore job.json from a backup.")
+        if item["workspace"] == workspace:
+            records.append(item)
+    return sorted(records, key=lambda item: item["created"] or 0, reverse=True)
 
 
-def launch(root, scope, recording, prior=None, transfer=None):
+def _worker_running(base):
+    """A worker holds its lock across every stage, even if its stage record is damaged."""
+    for folder in base.glob("campaign-*"):
+        if not JOB.fullmatch(folder.name) or not plain_directory(folder):
+            continue
+        try:
+            with open_native(folder / "worker.lock") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def _require_sources(scope, item, fields=STUDY_SOURCES):
+    """Return the checked inputs so admission can verify their current grants after preflight."""
+    sources = [(kind, item[field]) for field, kind in fields if item.get(field)]
+    for kind, key in sources:
+        scope.require(kind, key)
+    return sources
+
+
+def _control(root, scope, identity, plan, transfer):
+    """Return a no-card study's profile and source grants to repeat its layouts and settings.
+
+    ``identity`` names a published study or a finished or running campaign of the active workspace.
+    ``world_skills.matched_effect`` compares the two commitments later. A difference that would make
+    this comparison impossible is refused here, before the compute is spent.
+    """
+    if isinstance(identity, str) and JOB.fullmatch(identity):
+        folder = directory(root) / identity
+        item = status(folder)
+        if item["workspace"] != scope.workspace:
+            raise FileNotFoundError("Unknown campaign.")
+        sources = _require_sources(scope, item, (("recording", "scene-run"), ("scene_id", "scene"),
+                                                 ("transfer_scene_id", "scene")))
+        if item["state"] not in ACTIVE | {"completed"}:
+            raise ValueError("Choose a finished or running control study.")
+        # The commit stage pins these inputs. A campaign that has just started has not reached it yet.
+        profile = json.loads((folder / "world-learning.json").read_bytes())
+        reference = digest(json.loads((folder / "reference-plan.json").read_bytes()))
+        frozen = folder / "transfer-input.json"
+        transferred = digest(json.loads(frozen.read_bytes())) if frozen.is_file() else None
+        carded = (folder / "prior-skill.json").exists()
+    elif isinstance(identity, str) and re.fullmatch(r"study-[a-f0-9]{64}", identity):
+        study = studies(root, scope.workspace, identity)
+        sources = _require_sources(scope, study)
+        commitment = read_supporting(root, study, "commitment.json")
+        profile, reference = commitment["profile"], commitment["reference_plan_sha256"]
+        transferred, carded = commitment.get("transfer_input_sha256"), "prior_skill" in commitment
+    else:
+        raise ValueError("Choose a control study from this workspace.")
+    if carded:
+        raise ValueError("Choose a control study without a prior card.")
+    if reference != digest(plan):
+        raise ValueError("The control study must use the same demonstration recording.")
+    if transferred != (digest(json.loads(json.dumps(transfer))) if transfer else None):
+        raise ValueError("Use the same reconstructed scene and contact calibration as the control study.")
+    return profile, sources
+
+
+def launch(root, scope, recording, prior=None, transfer=None, control=None, *, ownership=nullcontext()):
     """Start a campaign from a completed MuJoCo yellow-cube demonstration and return its job record.
 
     ``scope`` is the request's ``workspace_scope.Scope``: the recording, its scene, a transfer
     scene and the prior study's runs and scenes must be visible in the active workspace
     (``scope.require`` raises ``ScopeDenied``). ``prior`` is the ID of a verified skill study in
     the same workspace. ``transfer`` is ``{"scene_id", "calibration_id"}`` naming a reconstructed
-    scene and contact calibration to freeze for the integrated stage.
+    scene and contact calibration to freeze for the integrated stage. ``control`` is the ID of a study
+    or campaign without a card on the same recording. The new study then repeats its seed, layouts and
+    settings, so that the held-out effect of the ``prior`` card can be compared. ``ownership`` rechecks the
+    author's access. It is entered inside the launch lock, directly before the campaign is written.
 
     Only one campaign runs at a time, and it needs the simulation GPU lease; either conflict
     raises ``ConfigChanged``. Raises ValueError for invalid inputs, missing native environments or
     a vision agent that is not signed in. The wall-time deadline is ``campaign_timeout_s`` from the
-    World transfer profile, and the learning seed derives from the campaign ID.
+    World transfer profile. Without a control, the learning seed derives from the campaign ID.
     """
     if not isinstance(recording, str) or not runtime.RUN_ID.fullmatch(recording):
         raise ValueError("Choose a native demonstration recording.")
@@ -93,6 +194,7 @@ def launch(root, scope, recording, prior=None, transfer=None):
     source = runtime.run_folder(root, recording)
     job = runtime.status(source)
     scope.require("scene", job["scene_id"])
+    sources = [("scene-run", recording), ("scene", job["scene_id"])]
     with open_native(source / "plan.json") as stream:
         plan = json.load(stream)
     if (job.get("id") != recording or plan.get("engine") != "mujoco" or plan.get("mode") != "demonstrate"
@@ -107,30 +209,35 @@ def launch(root, scope, recording, prior=None, transfer=None):
             raise ValueError("Choose both a reconstructed scene and contact calibration.")
         from dozo.scenes.world_study_transfer import prepare
         frozen_transfer = prepare(root, scope, transfer["scene_id"], transfer["calibration_id"])
+        sources.append(("scene", transfer["scene_id"]))
     card = None
     if prior is not None:
         if not isinstance(prior, str) or not re.fullmatch(r"study-[a-f0-9]{64}", prior):
             raise ValueError("Choose a published skill from this workspace.")
         study = studies(root, scope.workspace, prior)
-        for field, kind in (("source_run","scene-run"),("scene_id","scene"),("transfer_scene_id","scene")):
-            if study.get(field):
-                scope.require(kind, study[field])
+        sources.extend(_require_sources(scope, study))
         card = study.get("card")
         if not card or card.get("status") != "verified":
             raise ValueError("Select a development-validated skill from this workspace.")
+    repeated = None
+    if control is not None:
+        if card is None:
+            raise ValueError("Select a validated skill to compare it with a no-card control study.")
+        repeated, control_sources = _control(root, scope, control, plan, frozen_transfer)
+        sources.extend(control_sources)
     cfg = json.loads((CONFIG_DIR / PROFILE).read_bytes())
     folder = directory(root)
     folder.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
         guard = stack.enter_context((folder / "launch.lock").open("a"))
         fcntl.flock(guard, fcntl.LOCK_EX)
-        if any(status(p.parent)["state"] in ACTIVE for p in folder.glob("campaign-*/job.json")):
+        if _worker_running(folder):
             raise ConfigChanged("A world learning campaign is already running.")
         logs = root / "logs"
         logs.mkdir(exist_ok=True)
         lease = stack.enter_context((logs / "simulation-gpu.lock").open("a"))
         try:
-            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            gpu_devices.acquire_lease(lease)
         except BlockingIOError:
             raise ConfigChanged("The research GPU is reserved by another run.") from None
         index = gpu_devices.simulation_index()
@@ -147,6 +254,9 @@ def launch(root, scope, recording, prior=None, transfer=None):
             authenticated = False
         if not authenticated:
             raise ValueError("Sign in to the vision agent as the research gateway service user, then retry.")
+        stack.enter_context(ownership)
+        for kind, key in dict.fromkeys(sources):
+            scope.require(kind, key)
         identity = "campaign-" + uuid.uuid4().hex
         target = folder / identity
         target.mkdir(mode=0o700)
@@ -159,13 +269,18 @@ def launch(root, scope, recording, prior=None, transfer=None):
             write_json(target / "transfer-input.json", frozen_transfer)
         if card:
             write_json(target / "prior-skill.json", card)
-        profile = json.loads((CONFIG_DIR / "robot_learning/policies/agentic_robotics/world_learning/world-learning.json").read_bytes())
-        profile["seed"] = int(hashlib.sha256(identity.encode()).hexdigest()[:8], 16)
+        if repeated:
+            item["control_study"] = control
+            profile = repeated
+        else:
+            profile = json.loads((CONFIG_DIR / "robot_learning/policies/agentic_robotics/world_learning/world-learning.json").read_bytes())
+            profile["seed"] = int(hashlib.sha256(identity.encode()).hexdigest()[:8], 16)
         write_json(target / "world-learning.json", profile)
         # The worker inherits both locked file descriptions, so the worker lock and the GPU lease
         # stay held after this request closes its own copies.
         with (target / "worker.lock").open("a") as lock, (target / "supervisor.log").open("wb") as log:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            write_json(target / "sources.json", _sources(item, identity))
             write_json(target / "job.json", item)
             try:
                 child = subprocess.Popen([str(python), "-m", "dozo.scenes.world_study_jobs", str(root), identity,
@@ -180,25 +295,26 @@ def launch(root, scope, recording, prior=None, transfer=None):
         return item
 
 
-def stop(root, identity, scope):
+def stop(root, identity, scope, *, ownership=nullcontext()):
     """Request cancellation of a campaign in the caller's workspace and return its record.
 
     Unknown IDs and campaigns of another workspace raise FileNotFoundError; the recording and
     scenes must still be visible (``ScopeDenied``). Cancellation writes a ``cancel`` marker that
-    the worker checks every second.
+    the worker checks every second. ``ownership`` rechecks the author's access around that write.
     """
     if not JOB.fullmatch(identity):
         raise FileNotFoundError("Unknown campaign.")
     folder = directory(root) / identity
-    item = status(folder)
-    if item["workspace"] != scope.workspace:
-        raise FileNotFoundError("Unknown campaign.")
-    scope.require("scene-run", item["recording"])
-    scope.require("scene", item["scene_id"])
-    if item.get("transfer_scene_id"):
-        scope.require("scene", item["transfer_scene_id"])
-    if item["state"] in ACTIVE:
-        (folder / "cancel").touch()
+    with ownership:
+        item = status(folder)
+        if item["workspace"] != scope.workspace:
+            raise FileNotFoundError("Unknown campaign.")
+        scope.require("scene-run", item["recording"])
+        scope.require("scene", item["scene_id"])
+        if item.get("transfer_scene_id"):
+            scope.require("scene", item["transfer_scene_id"])
+        if item["state"] in ACTIVE:
+            (folder / "cancel").touch()
     return item
 
 
@@ -206,15 +322,14 @@ def supervise(root, identity, lockfd, leasefd):
     """Run the campaign stages in the detached worker and record the outcome in job.json.
 
     Stages are commit, develop and heldout, plus integrated when a transfer scene was frozen.
-    Each runs ``world_learning_campaign`` in its own process group. The worker polls once per
-    second for the cancel marker and the deadline. On cancellation, timeout or failure it sends
-    SIGTERM to the stage's group, waits up to 5 s, then SIGKILLs the group. On success it publishes
-    the study. ``lockfd`` and ``leasefd`` are the inherited worker lock and GPU lease; both are
-    closed when the worker finishes.
+    Each stage gets an independent guard that stops its entire process group on cancellation,
+    timeout, stage exit or worker loss. Both leases remain held until cleanup. On success the worker
+    publishes the study.
+    ``lockfd`` and ``leasefd`` are the inherited worker lock and GPU lease; both are closed when the
+    worker finishes.
     """
     folder = directory(root) / identity
     item = json.loads((folder / "job.json").read_bytes())
-    child = None
     try:
         stages = ["commit", "develop", "heldout"]
         if item.get("transfer_scene_id"):
@@ -229,14 +344,20 @@ def supervise(root, identity, lockfd, leasefd):
                    stage, str(folder), "--root", str(root), "--lease-fd", str(leasefd)]
             if stage == "integrated":
                 cmd.extend(["--external-plans", str(folder / "sealed-cousins.json")])
-            child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=(lockfd, leasefd))
-            while child.poll() is None:
-                if (folder / "cancel").exists() or time.time() >= item["deadline"]:
-                    item["state"] = "cancelled" if (folder / "cancel").exists() else "failed"
-                    raise RuntimeError("Campaign cancelled or the configured wall-time limit was reached.")
-                time.sleep(1)
-            if child.returncode:
-                raise RuntimeError(f"The {stage} stage exited with status {child.returncode}.")
+            leases = (lockfd, leasefd)
+            guard = run_guard.command_line(cmd, leases=leases, cancel=folder / "cancel", deadline=item["deadline"], grace_s=5)
+            code = subprocess.run(guard, stdin=subprocess.DEVNULL, start_new_session=True, pass_fds=leases,
+                                  cwd=PACKAGE_ROOT).returncode
+            if code == run_guard.STOP_CODES["cancelled"] and (folder / "cancel").exists():
+                item["state"] = "cancelled"
+                raise RuntimeError("Campaign cancelled.")
+            if code == run_guard.STOP_CODES["timeout"] and time.time() >= item["deadline"]:
+                raise RuntimeError("The campaign reached its configured wall-time limit.")
+            if code:
+                # Keep the process-style negative status for a stage killed by a signal.
+                if 128 < code < 128 + signal.NSIG:
+                    code = 128 - code
+                raise RuntimeError(f"The {stage} stage exited with status {code}.")
             if stage == "commit" and item.get("transfer_scene_id"):
                 from dozo.scenes.world_study_transfer import write_plans
                 write_plans(folder)
@@ -244,17 +365,6 @@ def supervise(root, identity, lockfd, leasefd):
                         source_run=item["recording"], scene_id=item["scene_id"], transfer_scene_id=item.get("transfer_scene_id"))
         item.update(state="completed", stage="published", study=study)
     except Exception as exc:
-        if child and child.poll() is None:
-            try:
-                os.killpg(child.pid, signal.SIGTERM)
-                try:
-                    child.wait(5)
-                finally:
-                    # A learner or vision-agent grandchild can outlive the stage leader.
-                    os.killpg(child.pid, signal.SIGKILL)
-            except (ProcessLookupError, subprocess.TimeoutExpired):
-                pass
-            child.wait()
         item.update(state="cancelled" if item["state"] == "cancelled" else "failed", message=str(exc))
     finally:
         write_json(folder / "job.json", item)

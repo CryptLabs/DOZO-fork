@@ -27,6 +27,16 @@ SITE_PROFILE = "configs/project/site.local.json"
 POLICY_PROFILE = "configs/robot_learning/policies/agentic_robotics/agentic_policy_base/policy.local.json"
 RETIRED_POLICY_PROFILE = "configs/algorithms/agentic_robotics/policy.local.json"
 LOCAL_LISTENER = "configs/project/listener.local.json"
+# Shipped profiles with a private file for all or some of their settings. Releases keep the private files.
+LOCAL_OVERRIDES = {
+    "configs/project/site.json": SITE_PROFILE,
+    "configs/project/compute.json": "configs/project/compute.local.json",
+    "configs/assistant/assistant.json": "configs/assistant/plans.local.json",
+    "configs/research/workbench.json": "configs/research/workbench.overrides.json",
+    "configs/robot_learning/rsi.json": "configs/robot_learning/rsi.local.json",
+    "configs/simulation/scene-studio.json": "configs/simulation/scene-studio.local.json",
+    "configs/robot_learning/policies/agentic_robotics/agentic_policy_base/policy.json": POLICY_PROFILE,
+}
 ADAPTER_PROFILE = "configs/project/adapter-registry.json"
 ADAPTER_INSTALLER = "deploy/install_bundled_adapter.py"
 
@@ -123,14 +133,41 @@ def filesystem_command(*args):
     subprocess.run(cmd, check=True)
 
 
+def state_databases(root):
+    """Every SQLite file of the installation's state with its size and write time, each database before its log."""
+    found = {}
+    for folder, _, names in os.walk(root / "var/dozo"):
+        for name in names:
+            path = Path(folder, name)
+            if re.search(r"\.sqlite3(-wal|-shm|-journal)?$", name) and path.is_file() and not path.is_symlink():
+                info = path.stat()
+                found[path.relative_to(root).as_posix()] = (info.st_ino, info.st_size, info.st_mtime_ns)
+    return dict(sorted(found.items()))
+
+
+def check_unwritten(root, copied):
+    """The candidate replaces these databases. A commit made after they were copied would be lost with the old tree."""
+    def written(databases):
+        # Readers may create an empty log and always touch the shared-memory index. Neither holds data.
+        return {name: row for name, row in databases.items() if row[1] and not name.endswith("-shm")}
+    before, now = written(copied), written(state_databases(root))
+    changed = sorted(name for name in before.keys() | now.keys() if before.get(name) != now.get(name))
+    if changed:
+        raise RuntimeError("A process wrote to the installed databases during the release: " + ", ".join(changed)
+                           + ". Stop it and retry.")
+
+
 def copy_installation(root, candidate):
-    # Shared data may span many GB. Hard-link unchanged regular files. Only the candidate
-    # venv, auth and secrets can be mutated by dependency installation and provisioning.
+    """Build the candidate and return the state of the live databases that it holds private copies of."""
+    # Shared data may span many GB. Hard-link unchanged regular files. Dependency installation and
+    # provisioning write to the venv, auth and secrets. The services of the new release may migrate
+    # every database in place before acceptance fails, so the old tree must keep its own files.
     if sys.platform == "linux":
         filesystem_command("cp", "-al", "--one-file-system", "--", str(root) + "/.", candidate)
         candidate.chmod(0o700)
     else:
         shutil.copytree(root, candidate, symlinks=True, copy_function=os.link, dirs_exist_ok=True)
+    databases = state_databases(root)
     for rel in ("runtime/.venv", "var/dozo/auth", "var/dozo/private"):
         live, staged = root / rel, candidate / rel
         if not live.exists():
@@ -142,6 +179,17 @@ def copy_installation(root, candidate):
             filesystem_command("cp", "-a", "--reflink=auto", live, staged)
         else:
             shutil.copytree(live, staged, symlinks=True)
+    for rel in databases:
+        live, staged = root / rel, candidate / rel
+        if not staged.exists() or not staged.samefile(live):
+            continue
+        if sys.platform == "linux":
+            filesystem_command("cp", "-a", "--reflink=auto", "--remove-destination", "--", live, staged)
+        else:
+            atomic_copy(live, staged)
+    # The files of one database are copied one after another. They only fit together without a writer.
+    check_unwritten(root, databases)
+    return databases
 
 
 def remove_candidate(path):
@@ -196,7 +244,40 @@ def move_private_policy(candidate):
     previous.unlink()
 
 
+def edited_profiles(root, previous, incoming=()):
+    """Shipped JSON profiles on this host that differ from the receipt of the release that installed them."""
+    edited = []
+    for rel in sorted({*previous, *incoming}):
+        path = root / rel
+        if (path.suffix == ".json" and "configs" in Path(rel).parts[:2] and (path.is_symlink() or path.is_file())
+                and fingerprint(path) != previous.get(rel)):
+            edited.append(rel)
+    return edited
+
+
+def check_edited_profiles(root, overlay, record, previous):
+    """Name every operator edit that this release would replace. An edit that the release carries is safe."""
+    lost = []
+    for rel in edited_profiles(root, previous, record):
+        if rel not in record:
+            lost.append(f"{rel} (the release no longer ships it)")
+            continue
+        current = fingerprint(root / rel)
+        # A profile that becomes a link, or a host without a receipt, may hold the incoming default itself.
+        default = (overlay / rel).resolve(strict=True)
+        if current == record[rel] or default.is_relative_to(overlay.resolve()) and current == fingerprint(default):
+            continue
+        local = LOCAL_OVERRIDES.get(rel)
+        lost.append(rel + (f" (local override file: {local})" if local else ""))
+    if lost:
+        raise ValueError("The release would replace profiles with unpublished settings on this host:\n  " + "\n  ".join(lost)
+                         + "\nCarry each change into the same file of the checkout, or into the local override file if it accepts"
+                         " the setting. Then copy the file of the checkout over the one on the host, or delete a file that the"
+                         " release no longer ships, and deploy again.")
+
+
 def publish_files(candidate, overlay, record, previous):
+    check_edited_profiles(candidate, overlay, record, previous)
     studio_directories = set()
     obsolete_packages = set()
     for rel in previous.keys() - record.keys():
@@ -248,18 +329,6 @@ def publish_files(candidate, overlay, record, previous):
                     # The candidate may share an inode with the live tree until promotion.
                     atomic_copy(overlay / rel, target, public_mode)
                 continue
-            # A moved profile may predate receipts or contain an operator's unpublished values.
-            # Hosts without a receipt may safely migrate a byte-identical incoming default.
-            profile = target.suffix == ".json" and "configs" in Path(rel).parts[:2]
-            moved_profile = "link" in expected or rel.startswith("configs/robot_learning/")
-            if rel == "configs/simulation/scene-studio.json" and current != previous.get(rel):
-                raise ValueError(f"Profile contains unpublished settings: {rel}. Move local preview limits to "
-                                 "scene-studio.local.json and restore the installed profile before deploying.")
-            if profile and (rel not in previous or moved_profile) and current != previous.get(rel):
-                default = (overlay / rel).resolve(strict=True)
-                if not default.is_relative_to(overlay.resolve()) or current != fingerprint(default):
-                    raise ValueError(f"Profile contains unpublished settings: {rel}. "
-                                     "Merge them into the incoming profile before deploying.")
         target.parent.mkdir(parents=True, exist_ok=True)
         # Never overwrite the inode of a file still hard-linked to the active installation.
         if "link" in expected:
@@ -410,12 +479,13 @@ def activate(role, destination, staging=None, *, locked=False, prepare_component
             release_id = hashlib.sha256(receipt.read_bytes()).hexdigest()
             previous = json.loads(current.read_bytes())["files"] if current.is_file() else {}
             validate_managed_paths(previous)
+            check_edited_profiles(root, overlay, managed, previous)
             check_single_filesystem(root)
             with maintenance(root):
                 candidate = Path(tempfile.mkdtemp(prefix="." + root.name + ".dozo-candidate-", dir=root.parent))
                 try:
                     credentials = account_credentials(root) if role == "simulation" else {}
-                    copy_installation(root, candidate)
+                    databases = copy_installation(root, candidate)
                     publish_files(candidate, overlay, managed, previous)
                     if role == "simulation":
                         move_private_policy(candidate)
@@ -465,6 +535,7 @@ def activate(role, destination, staging=None, *, locked=False, prepare_component
                     # Flush candidate files before changing the sole visible directory entry.
                     if sys.platform == "linux":
                         subprocess.run(["sync", "-f", str(candidate)], check=True)
+                    check_unwritten(root, databases)
                     exchange_directories(root, candidate)
                     try:
                         if after_exchange:
@@ -593,6 +664,7 @@ def main():
         folder = Path(tmp)
         overlay = folder / "overlay"
         build_env = {**os.environ, "DOZO_INSTALL_ROOT": options.root, "DOZO_SERVICE_USER": options.user}
+        # A staged overlay can be activated later without another dependency install.
         if options.role == "simulation":
             build_env["DOZO_RELEASE_LOCKED_NPM"] = "1"
         subprocess.run(["bash", str(repo / "scripts/install_overlay.sh"), options.role, str(overlay)], check=True, env=build_env)

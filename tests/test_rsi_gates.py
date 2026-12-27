@@ -101,7 +101,7 @@ class SequentialGateTest(unittest.TestCase):
         self.assertEqual((out["decision"], out["assigned"], out["stopped_early"], out["provisional"]),
                          ("promote", 2, True, True))
 
-    def test_posterior_matches_the_closed_form(self):
+    def test_posterior_formula(self):
         var = max(statistics.pvariance([1, 0, 1]), 0.05) / 3
         precision = 1 / 0.04 + 1 / var
         weighted = 0.1 / 0.04 + (2 / 3) / var
@@ -145,7 +145,7 @@ class RollbackTest(unittest.TestCase):
     def test_high_when_fresh_better(self):
         self.assertGreater(gates.rollback_probability(0.1, 0.01, [1.0] * 10, [0.0] * 10), 0.8)
 
-    def test_matches_the_closed_form(self):
+    def test_rollback_formula(self):
         fresh, old = [1.0, 0.0, 1.0], [0.0, 1.0]
         rate = (3 + 1.0) / (5 + 2.0)
         var = rate * (1 - rate) * (1 / 3 + 1 / 2)
@@ -157,6 +157,59 @@ class RollbackTest(unittest.TestCase):
     def test_no_comparison_never_rolls_back(self):
         self.assertEqual(gates.rollback_probability(0.1, 0.04, [], [1.0]), 1.0)
         self.assertEqual(gates.rollback_probability(0.1, 0.04, [1.0], []), 1.0)
+
+
+class ReferenceValueTest(unittest.TestCase):
+    """Values computed with a separate implementation of the same rules, with the settings below."""
+
+    FLOOR = 0.05
+    SETTINGS = dict(accept=0.975, reject=0.1, final_accept=0.8, healthy_loss_tolerance=0.0, outcome_variance_floor=FLOOR)
+
+    def test_posterior(self):
+        for mean, variance, differences, expected in (
+                (0.1, 0.04, [1, 0, 1], 0.9680869619525192), (0.1, 0.04, [1], 0.8067618846143836),
+                (-0.2, 0.09, [0, -1, 1, 0], 0.30561146937394146), (0.3, 0.01, [], 0.9986501019683699)):
+            with self.subTest(differences=differences):
+                self.assertAlmostEqual(gates.posterior(mean, variance, differences, self.FLOOR), expected, places=12)
+
+    def test_bias_and_prior_variance(self):
+        self.assertAlmostEqual(gates.bias([0.2, 0.4], 0.5), 0.37071067811865477, places=12)
+        self.assertAlmostEqual(gates.bias([-0.2, -0.4, 0.1], 0.5), 0.11863420280034792, places=12)
+        for error, spread, pool, expected in ((0.1, 0.2, 10, (0.05, False)), (0.0, 0.0, 10, (0.0005625, True)),
+                                              (0.0, 0.0, 1, (0.0625, True))):
+            variance, floored = gates.prior_variance(error, spread, pool=pool, replays_per_case=4)
+            self.assertAlmostEqual(variance, expected[0], places=12)
+            self.assertEqual(floored, expected[1])
+
+    def test_rollback(self):
+        self.assertAlmostEqual(gates.rollback_probability(0.1, 0.04, [1.0, 0.0, 1.0], [0.0, 1.0]),
+                               0.7279250306738205, places=12)
+        self.assertAlmostEqual(gates.rollback_probability(0.3, 0.02, [0.0, 0.0, 1.0, 0.0], [1.0, 1.0, 1.0]),
+                               0.9028127322262856, places=12)
+
+    def test_healthy_loss_of_the_fixed_gate(self):
+        out = gates.paired_fixed([row(False, True, before=(1, 1, 0, 1), after=(1, 0, 1, 1))],
+                                 gain_margin=0.0, healthy_loss_tolerance=0.0)
+        self.assertEqual(out["healthy_flipped"], 0.25)
+
+    def test_sequential_gate(self):
+        def pair(incumbent, candidate, before=(True, True), after=(True, True)):
+            return row(incumbent, candidate, before, after, executions=16)
+        rows = [pair(False, True), None, pair(True, True, (True, False), (True, False)),
+                pair(False, True), pair(False, True), pair(False, False)]
+        flips = [pair(False, True, after=(True, False))] * 3
+        for name, panel, mean, variance, expected, probability in (
+                # decision, assigned, incumbent, candidate, healthy flips, executions, stopped early, probability
+                ("stops early", rows, 0.1, 0.04, ("promote", 4, 1, 4, 0.0, 65, True), 0.9967145862088118),
+                ("reads every case", rows[:3], 0.1, 0.04, ("promote", 2, 1, 2, 0.0, 33, False), 0.871078650228214),
+                ("trusted prior", rows, 0.5, 0.001, ("promote", 0, 0, 0, 0.0, 0, True), 1.0),
+                ("hopeless prior", rows, -0.5, 0.001, ("reject", 0, 0, 0, 0.0, 0, True), 0.0),
+                ("healthy loss", flips, 0.1, 0.04, ("reject", 2, 0, 2, 0.5, 32, True), 0.9999999323345878)):
+            with self.subTest(name):
+                out = gates.paired_sequential(panel, cases=len(panel), prior_mean=mean, prior_variance=variance, **self.SETTINGS)
+                self.assertEqual(tuple(out[key] for key in ("decision", "assigned", "incumbent", "candidate",
+                                                            "healthy_flipped", "executions", "stopped_early")), expected)
+                self.assertAlmostEqual(out["probability"], probability, places=12)
 
 
 if __name__ == "__main__":

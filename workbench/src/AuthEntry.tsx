@@ -7,12 +7,20 @@ import { routeFromLocation } from "./routes";
 import "./theme.css";
 import { Login } from "./Login";
 
-const Application = React.lazy(() => import("./main"));
+// Overlap the shell download with session verification. Private reads still require a mounted application.
+const shell = import("./main").catch(() => null);
+// A failed speculative preload must not poison a later sign-in.
+const Application = React.lazy(async () => {
+  const app = (await shell) ?? await import("./main");
+  // Capture the protected address after login has restored the bookmark.
+  app.prepareWorkbench();
+  return app;
+});
 
 class StartupBoundary extends React.Component<{children:React.ReactNode}, {failed:boolean}> {
-  state = {failed:false};
+  override state = {failed:false};
   static getDerivedStateFromError() { return {failed:true}; }
-  render() {
+  override render() {
     if (this.state.failed) return <main role="alert"><CrashPage standalone /></main>;
     return this.props.children;
   }

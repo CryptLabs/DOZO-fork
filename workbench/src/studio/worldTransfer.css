@@ -12,18 +12,15 @@
 .world-evaluation,
 .wt-section {
   display: grid;
-  gap: 14px;
+  gap: var(--space-3);
   min-width: 0;
 }
-/* The subtitle states the whole flow, so it wraps instead of ending in an ellipsis. */
 .world-transfer-view .page-title { flex: 1 1 280px; }
-.world-transfer-view .page-title .label { white-space: normal; }
 /* Buttons keep their natural width inside the stacked grids. */
-.world-transfer button,
-.world-transfer a.btn {
+.world-transfer button {
   justify-self: start;
 }
-.world-transfer .label,
+.world-transfer p,
 .world-transfer h3 {
   margin: 0;
 }
@@ -36,7 +33,7 @@
 }
 .world-form legend,
 .world-evaluation h3 {
-  font-size: 14px;
+  font-size: var(--fs-14);
   font-weight: 600;
   padding: 0 8px 0 0;
 }
@@ -45,7 +42,7 @@
 .world-actions,
 .wt-toolbar {
   display: flex;
-  gap: 10px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 .world-fields > .field {
@@ -63,18 +60,19 @@
 /* File inputs, disclosures and JSON blocks inside the page. */
 .world-transfer input[type="file"] {
   width: 100%;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .world-transfer details > summary {
+  min-height: var(--target-min);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .world-transfer details > p {
   margin-top: 8px;
 }
 .world-transfer pre {
   margin: 8px 0 0;
-  font: 12px/1.5 var(--mono);
+  font: var(--fs-12)/1.5 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -82,22 +80,23 @@
 .world-intro {
   border-left: 2px solid var(--rule);
   padding-left: 12px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 1.5;
 }
 .world-intro p {
   margin: 0 0 4px;
 }
 .world-intro a {
+  min-height: var(--target-min);
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: var(--space-05);
 }
 /* Shared inline row and the faint separator icon of the evidence chain. */
 .wt-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .wt-faint {
@@ -106,31 +105,32 @@
 }
 
 /* Step bar: four equal step buttons; the current step uses the accent and finished steps a success mark. */
-.wt-steps {
+.wt-steps.line-tabs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--space-2);
 }
 .world-transfer .wt-step {
   justify-self: stretch;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   min-width: 0;
   padding: 10px 12px;
-  border-radius: var(--radius-element);
-  border: 1px solid var(--rule);
+  height: auto;
+  border: 0;
+  border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text);
   text-align: left;
 }
-.wt-step:hover {
-  border-color: var(--stroke);
+.world-transfer .wt-step:disabled {
+  color: var(--faint);
+  opacity: 1;
+  cursor: default;
 }
-.wt-step.current {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  background: var(--accent-soft);
-}
+.world-transfer .wt-step:not(:disabled):hover { border-color: var(--stroke); }
+.world-transfer .wt-step.current { border-color: var(--accent); }
 .wt-step-mark {
   flex: none;
   width: 26px;
@@ -141,7 +141,7 @@
   justify-content: center;
   border: 1.5px solid var(--stroke);
   color: var(--faint);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .wt-step.done .wt-step-mark {
   background: var(--success);
@@ -159,12 +159,12 @@
   min-width: 0;
 }
 .wt-step-text b {
-  font-size: 14px;
+  font-size: var(--fs-14);
 }
-.wt-step-text .label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.wt-step-text > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--faint);
 }
 
 /* Chips: world roles (r-*) and evidence chain states (c-*). Train and validation take series colors;
@@ -172,11 +172,11 @@
 .wt-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 500;
   white-space: nowrap;
   color: var(--muted);
@@ -193,22 +193,22 @@
 .wt-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 .wt-head b {
-  font-size: 16px;
+  font-size: var(--fs-16);
 }
 .wt-worlds {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 330px;
-  gap: 16px;
+  gap: var(--space-4);
   align-items: start;
 }
 .wt-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
 }
 .world-transfer .wt-world {
@@ -240,19 +240,19 @@
 .wt-world-body {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: var(--space-1);
   padding: 9px 11px 11px;
   min-width: 0;
 }
 .wt-world-body b {
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
 }
 .wt-reason {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--danger);
 }
 /* Top-view map (WorldMap): support and fixtures in neutral fills, a dashed reach line, the arm base, the
@@ -267,7 +267,7 @@
 .wt-map-reach { stroke: var(--muted); stroke-opacity: 0.35; stroke-dasharray: 3 3; }
 .wt-map-robot { fill: var(--popover); stroke: var(--muted); stroke-width: 1.5; }
 .wt-map-camera { fill: var(--series-2); }
-.wt-map-cube { stroke: #0006; }
+.wt-map-cube { stroke: var(--scrim-light); }
 .wt-world.rejected .wt-map-cube { fill-opacity: 0.45; }
 .wt-map-reject { fill: none; stroke: var(--danger); stroke-dasharray: 3 2; }
 /* World detail panel and its key-value list: labels on the left, monospace values right-aligned. */
@@ -275,11 +275,11 @@
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
 }
 .wt-detail-title {
-  font-size: 16px;
+  font-size: var(--fs-16);
 }
 .wt-detail-map {
   border-radius: var(--radius-element);
@@ -297,10 +297,10 @@
 .wt-kv > div {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 7px 0;
   border-top: 1px solid var(--rule-soft);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .wt-kv dt {
   color: var(--faint);
@@ -318,13 +318,13 @@
   overflow-wrap: anywhere;
 }
 .wt-kv code {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* Pass or fail value of a geometry check, with its icon. */
 .wt-check {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   font-family: var(--sans);
 }
 .wt-check.pass .icon { color: var(--success); }
@@ -334,7 +334,7 @@
 .wt-capture {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  gap: 16px;
+  gap: var(--space-4);
   align-items: start;
 }
 .world-capture-image {
@@ -361,7 +361,7 @@
   right: 10px;
   display: flex;
   justify-content: space-between;
-  gap: 6px;
+  gap: var(--space-1);
   pointer-events: none;
 }
 .world-capture-image .chip {
@@ -383,24 +383,24 @@
 .wt-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--space-3);
 }
 .wt-stat {
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
 }
 .wt-stat-v {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--space-2);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .wt-stat-v .mono {
-  font-size: 20px;
+  font-size: var(--fs-20);
   line-height: 30px;
   color: var(--text);
 }
@@ -416,7 +416,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 7px 0;
   border-bottom: 1px solid var(--rule);
 }
@@ -426,12 +426,12 @@
 .wt-eval {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: var(--space-4);
 }
 .wt-eval-col {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
   padding: 14px 16px;
   border-radius: var(--radius-element);
@@ -441,39 +441,39 @@
 .wt-tiles {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--space-2);
 }
 .wt-tiles > div {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
   padding: 9px 10px;
-  border-radius: 12px;
+  border-radius: var(--radius-container);
   background: var(--bg);
   border: 1px solid var(--rule);
   min-width: 0;
 }
 .wt-tiles .mono {
-  font-size: 16px;
+  font-size: var(--fs-16);
 }
 .wt-tiles .tone-success { color: var(--success); }
 .wt-tiles .tone-danger { color: var(--danger); }
 .wt-waiting {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   margin: 0;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   background: var(--warn-dim);
   color: var(--warn);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .wt-chain {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .wt-chain > .cap {
   margin-right: 4px;
@@ -481,7 +481,7 @@
 /* Related tools below the steps, and the score table used by research studies. */
 .wt-tools {
   display: grid;
-  gap: 10px;
+  gap: var(--space-2);
   padding-top: 12px;
   border-top: 1px solid var(--rule);
 }
@@ -489,19 +489,20 @@
 .world-score-table :is(th,td) { text-align: left; padding: .35rem; border-bottom: 1px solid var(--rule); }
 .world-transfer video { max-width: 100%; }
 
-/* Narrow windows: two-column layouts stack and the step bar uses two columns. */
-@media (max-width: 900px) {
+.world-transfer-view { container: transfer / inline-size; }
+/* Narrow views: two-column layouts stack and the step bar uses two columns. */
+@container transfer (width < 752px) {
   .wt-worlds,
   .wt-capture,
   .wt-eval {
     grid-template-columns: minmax(0, 1fr);
   }
-  .wt-steps {
+  .wt-steps.line-tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 /* Phones: stat cards and tiles stack, world cards go two across and the step numbers hide. */
-@media (max-width: 520px) {
+@container transfer (width < 488px) {
   .wt-stats,
   .wt-tiles {
     grid-template-columns: minmax(0, 1fr);

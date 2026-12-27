@@ -1,4 +1,4 @@
-"""Render the visible RGB-D surface with Isaac Sim on the 3090."""
+"""Render the visible RGB-D surface with Isaac Sim on the research host."""
 
 import json
 import sys

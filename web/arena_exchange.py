@@ -6,27 +6,11 @@ import ssl
 import time
 
 from dozo.model_arena import imports as arena_imports, jobs as arena_jobs, leaderboards as arena, papers as arena_papers, submissions
-from workspace_scope import ownership_write
+from json_request import request_body
+from session import ownership_write
 
 V1 = "/api/v1/arena/"
 MANAGE = "/api/arena/imports/"
-READ = re.compile(
-    r"/api/arena/imports/(?:jobs(?:/[a-f0-9]{32})?|papers(?:/[a-f0-9]{32}/evidence)?|submissions(?:/[a-f0-9]{32}/evidence)?|credentials)"
-)
-WRITE = {
-    MANAGE + k
-    for k in (
-        "jobs",
-        "jobs/upload",
-        "jobs/table",
-        "papers/save",
-        "credentials/issue",
-        "credentials/revoke",
-        "submissions/review",
-    )
-}
-
-
 def _raw(h, limit):
     lengths = h.headers.get_all("Content-Length") or []
     if (
@@ -48,20 +32,22 @@ def _raw(h, limit):
 
 
 def _json(h):
-    if h.headers.get_content_type() != "application/json":
-        raise ValueError("Use application/json.")
-    value = submissions.strict_json(
-        _raw(h, arena_imports.settings()["max_request_bytes"])
-    )
-    if not isinstance(value, dict):
-        raise ValueError("A JSON object is required.")
-    return value
+    # This endpoint also serves anonymous machine clients. Keep the same deadline as binary uploads.
+    config = arena_imports.settings()
+    limit = config["max_request_bytes"]
+    length = h.headers.get("Content-Length", "")
+    if re.fullmatch(r"[0-9]{1,10}", length) and int(length) > limit:
+        raise OverflowError("Request exceeds the configured size limit.")
+    seconds = config["request_timeout_seconds"]
+    h.connection.settimeout(seconds)
+    with arena_imports._read_deadline(h.connection, time.monotonic() + seconds):
+        return request_body(h, limit)
 
 
 def _error(h, exc):
     code = (
         403
-        if isinstance(exc, PermissionError)
+        if isinstance(exc, PermissionError) and exc.errno is None
         else 404
         if isinstance(exc, KeyError)
         else 409
@@ -82,7 +68,7 @@ def _error(h, exc):
     h.json_reply(code, {"error": message})
 
 
-def machine(h, path):
+def machine(h, path, actor):
     if h.headers.get("Origin") or h.headers.get("Cookie"):
         return h.json_reply(
             403,
@@ -162,12 +148,10 @@ def machine(h, path):
         return _error(h, exc)
 
 
-def browser(h, path):
-    from arena_api import identity
-    from access_gateway import research_can_edit
+def browser(h, path, user, w):
+    from session import research_can_edit
 
     root = h.server.launch_root
-    user, w = identity(h)
     suffix = path[len(MANAGE) :]
     admin = research_can_edit(h, admin_only=True)
     try:
@@ -227,13 +211,17 @@ def browser(h, path):
                     data = arena_jobs.create(root, w, user, body, pdf)
             return h.json_reply(202, data)
         if suffix == "credentials/issue":
-            return h.json_reply(201, submissions.issue(root, w, user, body["name"]))
+            with ownership_write(h):
+                data = submissions.issue(root, w, user, body["name"], request_id=body.get("request_id"))
+            return h.json_reply(200 if data.get("already_issued") else 201, data)
         if suffix == "credentials/revoke":
-            return h.json_reply(
-                200, submissions.revoke(root, w, user, body["id"], admin=admin)
-            )
+            with ownership_write(h):
+                data = submissions.revoke(root, w, user, body["id"], admin=admin)
+            return h.json_reply(200, data)
         if suffix == "submissions/review":
-            return h.json_reply(200, submissions.review(root, w, user, body))
+            with ownership_write(h):
+                data = submissions.review(root, w, user, body)
+            return h.json_reply(200, data)
         return h.json_reply(404, {"error": "Unknown Arena operation."})
     except (
         KeyError,

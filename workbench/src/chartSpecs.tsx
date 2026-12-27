@@ -3,9 +3,14 @@ import { siteLabels } from "./site";
 
 export type Channel<T = Metric> = [string, (m: T) => unknown];
 export type Spec<T = Metric> = { name: string; unit: string; channels: Channel<T>[] };
+// Gaps, nulls and non-finite values are missing measurements. Zero is a reading.
+export function hasReadings<T>(spec: Spec<T>, rows: T[]) {
+  return rows.some(row => spec.channels.some(([, read]) => Number.isFinite(read(row))));
+}
+
 const sys = (label: string, key: string): Channel => [
   label,
-  (m) => m.system[key],
+  (m) => m.system?.[key],
 ];
 export const charts: Record<string, Spec> = {
   utilization: {
@@ -47,8 +52,8 @@ export const charts: Record<string, Spec> = {
     name: "Camera throughput",
     unit: "fps",
     channels: [
-      ["Capture", (m) => m.rates.capture],
-      ["Published", (m) => m.rates.publish],
+      ["Capture", (m) => m.rates?.capture],
+      ["Published", (m) => m.rates?.publish],
     ],
   },
   depth: {
@@ -76,7 +81,7 @@ export const charts: Record<string, Spec> = {
       key,
       (m) =>
         Object.entries(
-          (m.system.temperatures_c as Record<string, number>) ?? {},
+          (m.system?.temperatures_c as Record<string, number>) ?? {},
         )
           .filter(([name]) => name.toLowerCase().startsWith(key.toLowerCase()))
           .reduce<number | null>(
@@ -105,7 +110,7 @@ export const charts: Record<string, Spec> = {
   gaps: {
     name: "Depth frame gaps",
     unit: "/s",
-    channels: [["Gaps", (m) => m.rates.gaps]],
+    channels: [["Gaps", (m) => m.rates?.gaps]],
   },
   clock: {
     name: "GPU frequency",
@@ -191,14 +196,7 @@ export function ChartPath({ id }: { id: string }) {
       </span>
     );
   }
-  const path = paths[id] ?? id.replace(/^(arm_[AB]|camera)-/, "$1/");
-  const cut = path.lastIndexOf("/") + 1;
-  return (
-    <span className="chart-path">
-      <span>{path.slice(0, cut)}</span>
-      {path.slice(cut)}
-    </span>
-  );
+  return <span className="chart-path">{charts[id]?.name ?? id.replace(/[-_]/g, " ")}</span>;
 }
 
 export type RtxRow = {

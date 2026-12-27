@@ -115,7 +115,7 @@ try {
   const listed = page.getByRole("row").filter({hasText:name});
   await listed.getByText("External publisher fixture-force",{exact:true}).waitFor();
   // Status names each unit beside its stream, and every new device starts unmonitored.
-  const statusTab = page.getByRole("tab",{name:/^Status/});
+  const statusTab = page.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link",{name:/^Status/});
   await statusTab.click();
   await buttons(page,name).waitFor();
   for (const [unit,stream] of Object.entries(labels))
@@ -135,7 +135,7 @@ try {
   await marker("fixture-left",{}).waitFor({state:"detached"});
   // Leaving Status with an unsaved switch asks first, and Keep editing keeps the draft.
   await buttons(page,"fixture-right").click();
-  await page.getByRole("tab",{name:/Sources/}).click();
+  await page.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link",{name:/Sources/}).click();
   await decideDraft(page, "Discard your unsaved device participation changes?");
   assert.equal(await buttons(page,"fixture-right").isChecked(),true);
   await buttons(page,name).click();
@@ -154,7 +154,7 @@ try {
   await row.getByText("Online",{exact:true}).waitFor();
   await row.getByText("Stale",{exact:true}).waitFor();
   // Devices shows the same state as Status.
-  await page.getByRole("tab",{name:/^Devices/}).click();
+  await page.getByRole("navigation",{name:"Hardware", exact:true}).getByRole("link",{name:/^Devices/}).click();
   await listed.getByText("Stale",{exact:true}).waitFor();
   await listed.getByRole("button",{name:"Edit",exact:true}).click();
   const edit = dialog("Edit "+name);

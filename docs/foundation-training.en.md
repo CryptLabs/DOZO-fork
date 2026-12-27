@@ -1,6 +1,6 @@
 # Train a published robot foundation model
 
-Open **Training → Foundation models**. Choose **Pre-training** or **Fine-tuning**, then a model and a registered dataset. The page displays the publisher's implementation, initial weights, data contract, hardware guidance and readiness checks. Open **Training parameters** to change the update count, batch size or save interval for this job. The form validates the overrides against the chosen dataset and selected GPUs. Submit with an editor account in the dataset's workspace. Use the run detail to inspect the native log, stop the worker and retrieve the original checkpoint files after successful training.
+Open **Data & training → Foundation models**. Choose **Pre-training** or **Fine-tuning**, then a model and a registered dataset. The page displays the publisher's implementation, initial weights, data contract, hardware guidance and readiness checks. Open **Training parameters** to change the update count, batch size or save interval for this job. The form validates the overrides against the chosen dataset and selected GPUs. Submit with an editor account in the dataset's workspace. Use the run detail to inspect the native log, stop the worker and retrieve the original checkpoint files after successful training.
 
 | Release | Published training stages in DOZO | Initial model and authoritative implementation |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Open **Training → Foundation models**. Choose **Pre-training** or **Fine-tunin
 An editor of the workspace can register a downloaded dataset without a shell.
 
 1. Under **Integrations → Hugging Face imports**, import the dataset repository with **Dataset** selected and wait for **Ready**.
-2. Open **Training → Foundation models**, choose the stage and model, then click **Register a dataset**.
+2. Open **Data & training → Foundation models**, choose the stage and model, then click **Register a dataset**.
 3. Choose the import. If the data sits in a subfolder of the repository, enter that path under **Folder inside the import**, for example `lerobot/libero`.
 4. Keep or change the suggested **Dataset ID** and **Label**. Edit **Training settings (JSON)**; **What each setting means** explains every key.
 5. Click **Register dataset**. The server compares every relative path, byte count and SHA-256 in the selected folder and its subfolders with the Hugging Face import manifest. Missing, extra or changed files block registration. Re-import the pinned commit to repair the snapshot. If the files match, the training adapter checks the model's data format and settings. The server saves the dataset digest and settings and selects the new dataset in the form.

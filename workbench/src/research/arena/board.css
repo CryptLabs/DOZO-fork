@@ -1,94 +1,11 @@
 /* Model arena leaderboard. Source: design/prototype/Arena.dc.html. Shared parts live in arena.css. */
-/* "Needs attention" banner above the summary cards: a link to Sources on a --warn-dim wash with a --warn icon. */
-.ab-attn {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 10px 14px;
-  border-radius: var(--radius-element);
-  border: 1px solid color-mix(in srgb, var(--warn) 25%, transparent);
-  background: linear-gradient(90deg, var(--warn-dim), transparent 70%);
-  color: var(--text);
-  font-size: 13px;
-  text-decoration: none;
-}
-.ab-attn > .icon {
-  color: var(--warn);
-}
-.ab-attn .go {
-  color: var(--muted);
-}
-.ab-attn:hover .go {
-  color: var(--text);
-}
-
-/* Summary cards: one link per figure with a 2 px top edge in its accent color (--kpi, set inline), the value at
-   28 px monospace and a --faint subtitle. The border shows on hover with --dur-fast. */
-.ab-kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
-  gap: 12px;
-}
-.ab-kpi {
-  position: relative;
-  overflow: hidden;
-  min-width: 0;
-  padding: 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  color: var(--text);
-  text-decoration: none;
-  transition: border-color var(--dur-fast) var(--ease);
-}
-.ab-kpi::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 2px;
-  background: var(--kpi);
-}
-.ab-kpi:hover {
-  border-color: var(--stroke);
-}
-.ab-kpi-head {
-  display: flex;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--faint);
-}
-.ab-kpi-head > :first-child {
-  flex: 1 1 0;
-}
-.ab-kpi-head .go {
-  color: var(--muted);
-  white-space: nowrap;
-}
-.ab-kpi-val {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 8px;
-  min-width: 0;
-}
-.ab-kpi-val b {
-  font: 500 28px/36px var(--mono);
-  white-space: nowrap;
-}
-.ab-kpi-val span,
-.ab-kpi-sub {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.ab-kpi-val span {
-  font-size: 13px;
-  color: var(--muted);
-}
-.ab-kpi-sub {
-  font-size: 12px;
-  color: var(--faint);
+.ar-page:has(> .ab-board) { gap: var(--space-2); }
+.ab-kpi-val { display: inline-flex; align-items: baseline; gap: var(--space-1); }
+.ab-more { display: flex; margin: var(--space-3) auto; }
+.ab-tools { display: flex; align-items: center; gap: var(--space-2); border-bottom: 1px solid var(--rule); }
+.ab-tools .ab-tabs { flex: 1; min-width: 0; border-bottom: none; }
+@media (width < 960px) {
+  .ab-tools { display: block; }
 }
 
 /* Board card: benchmark tabs, toolbar, filters and the table, in that order. */
@@ -100,7 +17,7 @@
 .ab-tabs {
   display: flex;
   align-items: flex-end;
-  gap: 28px;
+  gap: calc(var(--space-6) + var(--space-1));
   padding: 0 16px;
   border-bottom: 1px solid var(--rule);
   overflow-x: auto;
@@ -108,22 +25,22 @@
 .ab-tabgroup {
   display: flex;
   flex-direction: column;
-  padding-top: 10px;
+  padding-top: var(--space-1);
 }
 .ab-tabgroup .cap {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 12px;
 }
 .ab-tabgroup > div {
   display: flex;
-  gap: 16px;
+  gap: var(--space-4);
 }
 .ab-tabgroup button {
-  height: 40px;
+  height: 32px;
   padding: 0 2px;
   margin-bottom: -1px;
-  gap: 6px;
-  font-size: 13px;
+  gap: var(--space-1);
+  font-size: var(--fs-13);
   font-weight: 500;
   color: var(--faint);
   white-space: nowrap;
@@ -133,12 +50,12 @@
 .ab-tabgroup button:hover {
   color: var(--text);
 }
-.ab-tabgroup button[aria-selected="true"] {
+.ab-tabgroup button[aria-pressed="true"] {
   color: var(--text);
   border-bottom-color: var(--accent);
 }
 .ab-tabgroup .n {
-  font: 400 11px/1 var(--mono);
+  font: 400 var(--fs-11)/1 var(--mono);
   color: var(--disabled);
 }
 /* Toolbar: search and filter chips. A chip opens a popover panel of options (.ab-opt rows with counts); an
@@ -148,16 +65,16 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
-  padding: 12px 16px 8px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
 }
 .ab-search {
   height: 32px;
   width: 240px;
   max-width: 100%;
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   background: var(--bg);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .ab-search input::-webkit-search-cancel-button {
   display: none;
@@ -166,8 +83,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 0 16px 10px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
 }
 .ab-fchip {
   height: var(--control-sm);
@@ -175,7 +92,7 @@
   border: 1px solid var(--stroke);
   border-radius: 999px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -192,7 +109,7 @@
 }
 .ab-pop-panel {
   position: absolute;
-  z-index: 20;
+  z-index: var(--z-popover);
   top: calc(100% + 6px);
   left: 0;
   width: max-content;
@@ -201,7 +118,7 @@
   padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
   background: var(--popover);
   border: 1px solid var(--stroke);
   border-radius: var(--radius-element);
@@ -218,10 +135,10 @@
 .ab-opt {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   padding: 7px 10px;
-  border-radius: 8px;
-  font-size: 13px;
+  border-radius: var(--radius-element);
+  font-size: var(--fs-13);
   color: var(--muted);
   cursor: pointer;
 }
@@ -241,10 +158,10 @@
   flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .ab-opt .n {
-  font: 400 11px/1 var(--mono);
+  font: 400 var(--fs-11)/1 var(--mono);
   color: var(--faint);
 }
 .ab-opt:has(input:disabled) {
@@ -255,19 +172,19 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 8px 16px;
   border-top: 1px solid var(--rule-soft);
   background: color-mix(in srgb, var(--bg) 40%, transparent);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .ab-achip {
   height: 26px;
   padding: 0 4px 0 10px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  border-radius: 8px;
+  gap: var(--space-1);
+  border-radius: var(--radius-element);
   border: 1px solid var(--rule);
   background: var(--surface-raised);
   white-space: nowrap;
@@ -278,7 +195,7 @@
 .ab-achip button {
   width: 20px;
   height: 20px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   color: var(--muted);
 }
 .ab-achip button:hover {
@@ -288,7 +205,7 @@
 /* Text-style buttons (Show, Clear) and the note row under the table (source, protocol, the lab launch link). */
 .ab-link {
   padding: 0 4px;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -301,10 +218,10 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
+  gap: var(--space-1) var(--space-2);
   padding: 9px 16px;
   border-top: 1px solid var(--rule);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .ab-board > .empty {
@@ -318,7 +235,7 @@
   width: 100%;
   min-width: 1080px;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .ab-lab .ab-table {
   min-width: 760px;
@@ -331,7 +248,7 @@
   border-top: 1px solid var(--rule);
   text-align: left;
   vertical-align: bottom;
-  font-size: 12px;
+  font-size: var(--fs-12);
   font-weight: 400;
   color: var(--faint);
   white-space: nowrap;
@@ -374,17 +291,17 @@
 }
 .ab-table .mono {
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 /* Two-line headers: the suite or budget over its unit. .ab-groups spans the Deploy table's budget columns. */
 .ab-th2 {
   display: inline-flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--space-05);
 }
 .ab-th2 small {
-  font: 400 11px/1 var(--mono);
+  font: 400 var(--fs-11)/1 var(--mono);
   color: var(--disabled);
 }
 .ab-groups th {
@@ -396,9 +313,9 @@
 }
 /* Sort buttons in headers and the Compare checkbox column. */
 .ab-sort {
-  gap: 4px;
+  gap: var(--space-1);
   padding: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--faint);
 }
 .ab-sort:hover,
@@ -427,7 +344,7 @@
 .ab-ckpt {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   min-width: 0;
   color: var(--text);
   text-decoration: none;
@@ -447,7 +364,7 @@
   white-space: nowrap;
 }
 .ab-model small {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 15px;
   color: var(--faint);
   white-space: nowrap;
@@ -456,7 +373,7 @@
 }
 /* "In the lab" links: checkpoint count and latest lab value, or a link to train the model. */
 .ab-inlab {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   text-decoration: none;
 }
@@ -471,11 +388,11 @@
   text-overflow: ellipsis;
 }
 .ab-inlab small {
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--faint);
 }
 .ab-inlab b {
-  font: 600 12px var(--mono);
+  font: 600 var(--fs-12) var(--mono);
   color: var(--accent);
 }
 a.ab-inlab:hover {
@@ -483,13 +400,13 @@ a.ab-inlab:hover {
 }
 /* Plain text cells: Updated state, Deploy memory with its fit chip, parameters with provenance, license. */
 .ab-upd {
-  font: 400 11px var(--mono);
+  font: 400 var(--fs-11) var(--mono);
   color: var(--faint);
   white-space: nowrap;
 }
 .ab-text {
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .ab-mem,
@@ -497,7 +414,7 @@ a.ab-inlab:hover {
   display: inline-flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 3px;
+  gap: var(--space-05);
   white-space: nowrap;
 }
 .ab-license {
@@ -511,23 +428,23 @@ a.ab-inlab:hover {
 }
 .ab-license small {
   display: block;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--faint);
 }
 /* Family group rows and the collapsed footer of models without a result. */
-.ab-famrow td {
+table tbody .ab-famrow td {
   height: auto;
-  padding: 14px 16px 6px !important;
+  padding: 14px 16px 6px;
   border-top: 1px solid var(--rule);
 }
 .ab-famrow div,
 .ab-missing div {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .ab-famrow b {
-  font-size: 13px;
+  font-size: var(--fs-13);
   font-weight: 600;
 }
 .ab-missing div {
@@ -536,15 +453,15 @@ a.ab-inlab:hover {
   flex-wrap: wrap;
   max-width: min(100%, calc(100vw - 96px));
 }
-.ab-missing td {
+table tbody .ab-missing td {
   height: auto;
-  padding: 12px 16px !important;
+  padding: 12px 16px;
   border-top: 1px solid var(--rule);
   color: var(--faint);
 }
 .ab-missing-marks {
   display: inline-flex;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 /* Legend under the board: the score scale gradient, fit glyphs, ≠, the third-party hatch and the evidence corner,
@@ -553,28 +470,28 @@ a.ab-inlab:hover {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 18px;
+  gap: var(--space-2) var(--space-4);
   padding: 10px 16px;
   border-top: 1px solid var(--rule);
 }
 .ab-leg {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 .ab-scale {
   width: 120px;
   height: 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
 }
 .ab-ne {
-  font: 600 12px var(--mono);
+  font: 600 var(--fs-12) var(--mono);
   color: var(--warn);
 }
 .ab-hatch {
   width: 14px;
   height: 10px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   background: repeating-linear-gradient(135deg, var(--stroke) 0 2px, transparent 2px 4px);
 }
 .ab-corner {
@@ -590,23 +507,23 @@ a.ab-inlab:hover {
 .ab-tray {
   position: sticky;
   bottom: 16px;
-  z-index: 10;
+  z-index: var(--z-sticky);
   align-self: center;
   max-width: 100%;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
   padding: 8px 8px 8px 16px;
-  border-radius: 16px;
+  border-radius: var(--radius-container);
   background: color-mix(in srgb, var(--surface-raised) 95%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
   box-shadow: var(--shadow-pop);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .ab-tray-marks {
   display: inline-flex;
-  gap: 4px;
+  gap: var(--space-1);
 }
 .ab-tray-names {
   min-width: 0;
@@ -618,7 +535,7 @@ a.ab-inlab:hover {
 .ab-charts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr));
-  gap: 12px;
+  gap: var(--space-3);
   align-items: start;
 }
 .ab-chart {
@@ -626,23 +543,23 @@ a.ab-inlab:hover {
   padding: 16px 20px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .ab-chart-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--space-2) var(--space-3);
 }
 .ab-chart-head .h2 {
   flex: 1 1 auto;
-  font-size: 16px;
+  font-size: var(--fs-16);
   line-height: 24px;
 }
 .ab-budgets {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
+  gap: var(--space-1) var(--space-4);
 }
 .ab-budgets span {
   border-left: 3px solid var(--success);
@@ -653,7 +570,7 @@ a.ab-inlab:hover {
 }
 .ab-plot-data {
   border-top: 1px solid var(--rule-soft);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .ab-plot-data summary {
   cursor: pointer;
@@ -680,7 +597,7 @@ a.ab-inlab:hover {
 .ab-plot-data small {
   display: block;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 .ab-plot-data a {
   color: var(--accent);
@@ -688,24 +605,24 @@ a.ab-inlab:hover {
 .ab-strips {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
   margin-top: 4px;
 }
 .ab-strip {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr) 128px;
-  gap: 12px;
+  gap: var(--space-3);
   align-items: center;
   min-height: 40px;
 }
 .ab-strip-label {
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--muted);
 }
 .ab-lane {
   position: relative;
   height: 34px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   background: var(--rule-soft);
 }
 .ab-lane .tick {
@@ -729,7 +646,7 @@ a.ab-inlab:hover {
   border: 2px solid var(--c);
 }
 .ab-strip-best {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -745,7 +662,7 @@ a.ab-inlab:hover {
 .ab-lane-axis {
   position: relative;
   height: 14px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   color: var(--faint);
 }
 .ab-lane-axis span {
@@ -755,25 +672,25 @@ a.ab-inlab:hover {
 .ab-famlegend {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 14px;
+  gap: var(--space-2) var(--space-3);
   padding-top: 10px;
   border-top: 1px solid var(--rule-soft);
 }
 .ab-famlegend span {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
 }
 
 /* Phone: the compare tray rises above the bottom bar. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .ab-tray {
     bottom: calc(80px + env(safe-area-inset-bottom));
   }
 }
 /* Phone: the search takes the full toolbar line; suite strips narrow their label and best-value columns (52 and
    72 px) and put the best model's name under its value; charts lose some padding and the tray hides the names. */
-@media (max-width: 720px) {
+@media (width < 720px) {
   .ab-toolbar .spacer {
     display: none;
   }
@@ -782,7 +699,7 @@ a.ab-inlab:hover {
   }
   .ab-strip {
     grid-template-columns: 52px minmax(0, 1fr) 72px;
-    gap: 8px;
+    gap: var(--space-2);
   }
   .ab-strip-best {
     white-space: normal;
@@ -823,7 +740,7 @@ a.ab-inlab:hover {
   .ab-lab tbody tr {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px 10px;
+    gap: var(--space-1) var(--space-2);
     padding: 14px 0;
     border-top: 1px solid var(--rule);
   }
@@ -843,20 +760,20 @@ a.ab-inlab:hover {
   .ab-lab .lab tbody tr > .ab-lab-name { grid-area: 1 / 2; }
   .ab-lab .lab tbody tr > .ab-lab-score { grid-area: 1 / 3; text-align: right; }
   .ab-lab .ar-cell > span::after { content: "%"; }
-  .ab-lab .ab-ckpt input { flex: none; margin: 0; width: 20px; height: 20px; }
-  .ab-lab .ab-lab-date { color: var(--muted); font-size: 12px; }
+  .ab-lab .ab-ckpt input { flex: none; margin: 0; }
+  .ab-lab .ab-lab-date { color: var(--muted); font-size: var(--fs-12); }
   .ab-lab tbody a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
   .ab-lab .ab-table tbody tr > [data-label] {
     grid-column: auto;
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 2px 6px;
+    gap: var(--space-05) var(--space-1);
   }
   .ab-lab [data-label]::before {
     content: attr(data-label);
     color: var(--muted);
-    font-size: 12px;
+    font-size: var(--fs-12);
   }
 }
 
@@ -872,11 +789,11 @@ a.ab-inlab:hover {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-1);
     padding: 10px;
     border-top: 1px solid var(--rule);
   }
-  .ab-published thead tr::before { content: "Sort by"; font-size: 12px; color: var(--muted); }
+  .ab-published thead tr::before { content: "Sort by"; font-size: var(--fs-12); color: var(--muted); }
   .ab-published .ab-table tr > th { padding: 0; border: 0; width: auto; }
   .ab-published th:not(:has(.ab-sort)) { position: absolute; clip-path: inset(50%); }
   .ab-published .ab-sort {
@@ -890,7 +807,7 @@ a.ab-inlab:hover {
   .ab-published tbody tr:where(:not(.ab-famrow, .ab-missing)) {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 8px 6px;
+    gap: var(--space-2) var(--space-1);
     padding: 12px 10px;
     border-top: 1px solid var(--rule-soft);
     align-items: center;
@@ -914,7 +831,7 @@ a.ab-inlab:hover {
     content: attr(data-label);
     display: block;
     margin-bottom: 4px;
-    font: 12px/15px var(--sans);
+    font: var(--fs-12)/15px var(--sans);
     color: var(--muted);
   }
   .ab-published tbody tr > td.sc { align-self: end; }

@@ -3,6 +3,7 @@ from base64 import b64encode
 import fcntl
 from io import BytesIO
 import json
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from unittest.mock import patch
 from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_workspace_scope import Request, actor
+from dozo.core.records import file_hash
 from dozo.data.integrity import digest_json
 from dozo.hardware.deployment.transfer import profile
 from dozo.scenes import SceneStore
@@ -49,7 +51,7 @@ class WorldTransferHTTP(unittest.TestCase):
         req = Request(self.root,path,"GET" if body is None else "POST",b"" if body is None else body)
         req.headers["X-Dozo-Config"] = SceneStore(self.root).revision()
         if authorize(req,path,actor_,actor_["workspace"]):
-            serve_scenes(req,path,writing=body is not None)
+            serve_scenes(req,path)
         return req
 
     def test_physics_fit_requires_editor_and_persists_raw_source_on_the_family(self):
@@ -121,7 +123,7 @@ class WorldTransferHTTP(unittest.TestCase):
         manifest = folder / "inputs/demonstrations.json"
         vla_runs.write(manifest, dict(source, schema_version=2, instruction=GraspYellowCube.instruction,
                                       action_schema=GraspYellowCube.action_schema))
-        source["manifest_sha256"] = vla_runs.file_digest(manifest)
+        source["manifest_sha256"] = file_hash(manifest)
         config = dict(input="scene_demonstrations", base_revision="base", scene_input=source)
         vla_runs.write(folder / "config.json", config)
         vla_runs.write(folder / "checkpoint/normalization.json", {"action_schema": GraspYellowCube.action_schema})
@@ -130,10 +132,49 @@ class WorldTransferHTTP(unittest.TestCase):
         files = vla_runs.inventory(folder)
         vla_runs.write(folder / "artifacts.json", files)
         job = dict(id=identity, state="completed", kind="finetune", recipe="fixture", label="Fixture", has_checkpoint=True,
-                   created_at=1, updated_at=2, scene_input=source, config_digest=vla_runs.digest(config),
+                   parent_id=None, created_at=1, updated_at=2, scene_input=source, config_digest=vla_runs.digest(config),
                    artifact_digest=vla_runs.digest(files))
         vla_runs.write(folder / "job.json", job)
         return {"checkpoint_id": identity, "checkpoint_digest": job["artifact_digest"]}
+
+    def _bind_matrix(self):
+        from dozo.scenes.evaluation_matrix import commit
+        from resource_catalog import ResourceCatalog
+        models = [{"checkpoint_id": "vla-" + letter * 32, "checkpoint_digest": letter * 64} for letter in "ab"]
+        matrix = commit(self.family, ["reference"], models, ["isaac", "mujoco"], list(range(12)), False)
+        WorldStore(self.root, "workcell").bind(self.family["id"], "matrix", matrix, self.family["revision"])
+        ResourceCatalog(self.root).record("vla", models[0]["checkpoint_id"], "workcell", "alice")
+        return models[1]["checkpoint_id"]
+
+    def test_matrix_read_opens_a_bounded_number_of_connections(self):
+        from resource_catalog import ResourceCatalog
+        key = self._bind_matrix()
+        ResourceCatalog(self.root).record("vla", key, "workcell", "alice")
+        with patch("sqlite3.connect", wraps=sqlite3.connect) as connect:
+            result = self.call(self.viewer, self.path)
+        self.assertEqual(result.status, 200, result.body)
+        self.assertEqual(len(result.body["events"][-1]["receipt"]["cells"]), 48)
+        self.assertLessEqual(connect.call_count, 10)
+
+    def test_matrix_denies_each_missing_grant(self):
+        from resource_catalog import ResourceCatalog
+        key = self._bind_matrix()
+        catalog = ResourceCatalog(self.root)
+        self.assertEqual(self.call(self.viewer, self.path).status, 404)
+        catalog.record("vla", key, "workcell", "alice")
+        request = self.call(self.viewer, self.path)
+        self.assertEqual(request.status, 200)
+        catalog.change("vla", key, "archive", user="alice", workspace="workcell")
+        self.assertEqual(self.call(self.viewer, self.path).status, 404)
+        # Even a caller that reuses the same scope must recheck every dependency.
+        serve_scenes(request, self.path)
+        self.assertEqual(request.status, 404)
+
+    def test_matrix_denies_a_checkpoint_in_another_workspace(self):
+        from resource_catalog import ResourceCatalog
+        key = self._bind_matrix()
+        ResourceCatalog(self.root).record("vla", key, "other", "b")
+        self.assertEqual(self.call(self.alice, self.path).status, 404)
 
     def test_matrix_http_pins_checks_denominator_and_access(self):
         from dozo.core.research_config import ConfigChanged, research_config
@@ -153,6 +194,12 @@ class WorldTransferHTTP(unittest.TestCase):
         self.assertEqual(other.status,201,other.body)
         body["checkpoints"] = [self._scene_checkpoint("vla-" + letter * 32, other.body["id"]) for letter in ("e", "a")]
         config = research_config()
+        from dozo.hardware.deployment import transfer
+        refused = self.call(self.alice, endpoint, body)
+        self.assertEqual(refused.status, 400, refused.body)
+        self.assertIn("max_steps", refused.body["error"])
+        limits = dict(transfer.profile(), max_steps=64)  # The shipped 32 steps cannot hold this grasp.
+        self.enterContext(patch.object(transfer, "profile", return_value=limits))
         self.assertEqual(self.call(self.alice, endpoint, dict(body, revision=0)).status, 409)
         self.assertEqual(self.call(self.alice, endpoint, dict(body, checkpoints=[model])).status, 409)
         self.assertTrue(all(not row["purge_blocked"] for row in checkpoints.index(self.root, config)))
@@ -251,6 +298,29 @@ class WorldTransferHTTP(unittest.TestCase):
             self.assertEqual(self.call(self.alice, path + "/handover", dict(body, device_id="arm")).status, 400)
             runtime.write(folder / "job.json", dict(job, method_digest="e" * 64))
             self.assertEqual(self.call(self.alice, path + "/evaluation", body).status, 409)
+
+    def test_a_damaged_run_record_leaves_the_run_list_readable_in_its_workspace_only(self):
+        from dozo.scenes import runtime
+        from resource_catalog import ResourceCatalog
+        endpoint = "/api/scenes/runs"
+        catalog = ResourceCatalog(self.root)
+        good, damaged = ["scene-run-" + digit * 32 for digit in "12"]
+        for key in (good, damaged):
+            folder = runtime.run_folder(self.root, key)
+            folder.mkdir(parents=True)
+            runtime.write(folder / "job.json", dict(id=key, state="completed", stage="Completed", engine="mujoco",
+                                                    mode="preview", scene_id=self.scene, created_at=1, updated_at=1))
+            catalog.record("scene-run", key, "workcell", "alice")
+        self.assertEqual(len(self.call(self.alice, endpoint).body["runs"]), 2)
+        (folder / "job.json").write_bytes(b"")
+        listing = self.call(self.viewer, endpoint)
+        self.assertEqual(listing.status, 200, listing.body)
+        rows = {row["id"]: row for row in listing.body["runs"]}
+        self.assertEqual({key: row["state"] for key, row in rows.items()}, {good: "completed", damaged: "unreadable"})
+        self.assertEqual(rows[damaged]["owner"], "alice")
+        self.assertEqual(self.call(self.bob, endpoint).body, {"runs": [], "revision": SceneStore(self.root).revision()})
+        # The record itself stays strict.
+        self.assertEqual(self.call(self.alice, endpoint + "/" + damaged).status, 400)
 
     def test_transfer_cannot_import_an_unrelated_native_report(self):
         run = "scene-run-"+"1"*32

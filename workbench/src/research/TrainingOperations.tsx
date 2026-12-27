@@ -13,6 +13,8 @@
 // numerical ones), opens the recipe catalog, submits a benchmark of a policy checkpoint (VlaLaunch) and starts a
 // new training run. With `launch` or `version` in the URL, the same component renders the New training run page
 // (TrainingForm) instead of the library.
+import { editorCan } from "../ui/copy";
+import { Menu } from "../ui/Menu";
 import { routeHref } from "../routes";
 import { handbookHref } from "../handbookLinks";
 import type { TrainingRoute } from "./trainingRoute";
@@ -35,7 +37,7 @@ import { plural } from "../ui/plural";
 
 // Library state filter options. The list spans both registries: `starting` and `interrupted` occur only on GPU
 // runs, `queued` only on numerical runs.
-const states = ["all", "starting", "queued", "running", "completed", "failed", "cancelled", "interrupted"];
+const states = ["all", "starting", "queued", "running", "completed", "failed", "cancelled", "interrupted", "unreadable"];
 
 /**
  * Manage runs, or the New training run page when the route asks to launch. Mounted by TrainingWorkspace with a
@@ -150,8 +152,8 @@ export function TrainingOperations({
   );
   // Delay initial selection until both registries reply. A saved URL always keeps its identity.
   // When the newest run is a benchmark, open the fine-tune it scored (else the newest training run) instead.
-  const latest = all[0];
-  const latestTraining = all.find((run) => !isVla(run) || run.kind !== "benchmark");
+  const latest = all.find(run => run.state !== "unreadable");
+  const latestTraining = all.find((run) => run.state !== "unreadable" && (!isVla(run) || run.kind !== "benchmark"));
   const initialFocus =
     latest && isVla(latest) && latest.kind === "benchmark"
       ? all.find((r) => r.id === latest.parent_id && isVla(r) && r.kind === "finetune") || latestTraining || latest
@@ -163,7 +165,7 @@ export function TrainingOperations({
   useEffect(() => {
     if (!defaultId && ready && initialFocus) setDefaultId(initialFocus.id);
   }, [defaultId, ready, initialFocus?.id]);
-  const id = job || defaultId;
+  const id = all.some(run => run.id === (job || defaultId) && run.state === "unreadable") ? "" : job || defaultId;
   // A launch link whose dataset version is gone, or whose parent is not a completed run with a checkpoint, shows
   // this error with the library instead of opening the form with the wrong input.
   const linkError =
@@ -252,6 +254,9 @@ export function TrainingOperations({
     experiments.recipes.some(r => r.readiness?.ready ?? true);
   // When no GPU run can start but numerical training can, the primary action becomes New numerical job.
   const preferNumerical = !!data?.operator && !!numerical && !gpuReady;
+  const newDisabled = !preferNumerical && !gpuReady;
+  const benchmarkDisabled = !trained.length || !experiments?.operator || unsupported;
+  const noVersion = library && !versions.length && newDisabled;
   const hasSceneRecipe = experiments?.recipes.some(r => r.input === "scene_demonstrations");
   /** The run type label and icon on a library row. */
   const track_ = (j: (typeof all)[number]): [string, IconName] =>
@@ -264,99 +269,6 @@ export function TrainingOperations({
   // selectFromLibrary focus the column.
   const inspector = (
     <div className="tl-main" key="inspector" ref={details} tabIndex={-1} data-run={id}>
-      {id ? (
-        id.startsWith("vla-") ? (
-          <VlaInspector
-            key={id}
-            id={id}
-            index={experiments}
-            panels={panels}
-            select={onSelect}
-            launch={(parent, suite) => setBenchmarkForm({ parent, suite })}
-          />
-        ) : (
-          <JobInspector
-            key={id}
-            id={id}
-            versions={versions}
-            recipes={recipes}
-            canRun={!!data?.operator}
-            panels={panels}
-            fineTune={(j) => onLaunch({ job: j.id })}
-            changed={changed}
-            select={onSelect}
-          />
-        )
-      ) : data && experiments && !all.length ? (
-        <div className="card">
-          <EmptyState icon="data" title="Where to start training">
-            Numerical models use saved versions in <a href={routeHref("data")}>Datasets</a>.{" "}
-            {data.operator && <>Open a version and choose <b>Train on this version</b>. </>}
-            {hasSceneRecipe && <>Scene editor demonstrations go directly to{" "}
-              {experiments.operator
-                ? <a href={recordHref("training", { view: "runs", launch: "scene" })}>scene training</a>
-                : "scene training"}. </>}
-            Check registered datasets and model requirements in <a href={routeHref("foundation")}>Foundation models</a>.
-          </EmptyState>
-        </div>
-      ) : (
-        <div className="card">
-          <EmptyState icon="queue" title={all.length || !ready ? "Loading run" : "No selected run"}>
-            Choose a run in the library to inspect its measurements.
-          </EmptyState>
-        </div>
-      )}
-    </div>
-  );
-  return (
-    <>
-      {header(
-        <div className="page-tools">
-          {focus && (
-            <a className="btn" href={recordHref("training", { view: "runs", job: id })}>
-              <Icon name="left" size={14} />
-              All runs
-            </a>
-          )}
-          <button type="button" className="btn" onClick={() => showCatalog(true)} disabled={!data && !experiments}>
-            <Icon name="flow" size={14} />
-            Recipes
-          </button>
-          {/* A numerical run compares in Metrics. Otherwise Run benchmark, disabled for a viewer or when no */}
-          {/* completed checkpoint has a compatible suite; the title names only the checkpoint requirement. */}
-          {jobs.some((run) => run.id === id) ? (
-            <a className="btn" href={recordHref("training", { view: "metrics", job: id })}>
-              <Icon name="curve" size={14} />
-              Compare in Metrics
-            </a>
-          ) : (
-            <button
-              type="button"
-              className="btn"
-              disabled={!trained.length || !experiments?.operator || unsupported}
-              title={unsupported || !trained.length ? "A completed policy checkpoint with a compatible benchmark is required." : undefined}
-              onClick={() => setBenchmarkForm({ parent: suiteParent })}
-            >
-              <Icon name="gauge" size={14} />
-              Run benchmark
-            </button>
-          )}
-          {/* The primary action: New training run, disabled with the runner's readiness message or the access */}
-          {/* reason, unless only numerical training can start now. */}
-          {preferNumerical ? (
-            <button type="button" className="btn primary lg" onClick={() => onLaunch({ version: numerical.id })}>
-              <Icon name="plus" size={16} stroke={2} /> New numerical job
-            </button>
-          ) : (
-            <button type="button" className="btn primary lg" disabled={!gpuReady}
-              title={!experiments?.operator ? "Workspace editor access is required." : !gpuReady ? experiments.readiness.message : undefined} onClick={() => onLaunch()}>
-              <Icon name="plus" size={16} stroke={2} /> New training run
-            </button>
-          )}
-        </div>,
-      )}
-      {(error || libraryError || linkError) && <Banner tone="danger">{error || libraryError || linkError}</Banner>}
-      {experimentError && <Banner tone="danger">VLA service: {experimentError}</Banner>}
       {/* Compute status: active runs in both registries, the CPU queue and workers, and GPU runner readiness. */}
       {/* A runner problem is muted while a numerical run is selected, because it does not affect that run. */}
       <div className="tl-status" aria-label="Compute status" role="group">
@@ -391,22 +303,105 @@ export function TrainingOperations({
             Read-only access
           </span>
         )}
-        <a className="btn ghost sm" href={handbookHref("openvla-finetune", "en", "reproduce-the-runtime")}>
-          <Icon name="book" size={14} /> OpenVLA setup guide
-        </a>
         <span className="spacer" />
-        {/* The secondary numerical launch, hidden when it is already the primary action. */}
-        {preferNumerical ? null : library && !versions.length ? (
-          <a className="btn ghost sm" href={routeHref("data")}>Open Datasets for numerical training</a>
-        ) : (
-          <button type="button" className="btn ghost sm" title="Train a numerical recipe on a frozen dataset"
-            disabled={!data?.operator || !versions.length} onClick={() => onLaunch({ version: numerical?.id ?? versions[0]?.id })}>
-            <Icon name="plus" size={14} />
-            New numerical job
-          </button>
-        )}
         <PanelChooser panels={panels} />
       </div>
+      {id ? (
+        id.startsWith("vla-") ? (
+          <VlaInspector
+            key={id}
+            id={id}
+            index={experiments}
+            panels={panels}
+            select={onSelect}
+            launch={(parent, suite) => setBenchmarkForm({ parent, suite })}
+          />
+        ) : (
+          <JobInspector
+            key={id}
+            id={id}
+            versions={versions}
+            recipes={recipes}
+            canRun={!!data?.operator}
+            panels={panels}
+            fineTune={(j) => onLaunch({ job: j.id })}
+            changed={changed}
+            select={onSelect}
+          />
+        )
+      ) : data && experiments && !all.length ? (
+        <div className="card">
+          <EmptyState icon="data" title="No runs submitted">
+            Numerical models use saved versions in <a href={routeHref("data")}>Datasets</a>.{" "}
+            {data.operator && <>Open a version and choose <b>Train on this version</b>. </>}
+            {hasSceneRecipe && <>Scene editor demonstrations go directly to{" "}
+              {experiments.operator
+                ? <a href={recordHref("training", { view: "runs", launch: "scene" })}>scene training</a>
+                : "scene training"}. </>}
+            Check registered datasets and model requirements in <a href={routeHref("foundation")}>Foundation models</a>.
+          </EmptyState>
+        </div>
+      ) : (
+        <div className="card">
+          <EmptyState icon="queue" title={!ready ? "Loading run" : latest ? "No selected run" : "Run unavailable"}>
+            {latest ? "Choose a run in the library to inspect its measurements." : ready && "No readable run is available."}
+          </EmptyState>
+        </div>
+      )}
+    </div>
+  );
+  return (
+    <>
+      {header(
+        <div className="page-tools">
+          {focus && (
+            <a className="btn" href={recordHref("training", { view: "runs", job: id })}>
+              <Icon name="left" size={14} />
+              All runs
+            </a>
+          )}
+          <Menu trigger="More" label="More">
+            <a href={recordHref("training", {view:"about"})}>About training</a>
+            <button type="button" onClick={() => showCatalog(true)} disabled={!data && !experiments}>Recipes</button>
+            <a href={handbookHref("openvla-finetune", "en", "reproduce-the-runtime")}>OpenVLA setup guide</a>
+            {!preferNumerical && !!versions.length && <button type="button" disabled={!data?.operator}
+              onClick={() => onLaunch({version:numerical?.id ?? versions[0]?.id})}>New numerical job</button>}
+          </Menu>
+          {/* A numerical run compares in Metrics. Otherwise Run benchmark, disabled for a viewer or when no */}
+          {/* completed checkpoint has a compatible suite; the title names only the checkpoint requirement. */}
+          {jobs.some((run) => run.id === id) ? (
+            <a className="btn" href={recordHref("training", { view: "metrics", job: id })}>
+              <Icon name="curve" size={14} />
+              Compare in Training metrics
+            </a>
+          ) : (
+            <button
+              type="button"
+              className="btn"
+              disabled={benchmarkDisabled}
+              title={unsupported || !trained.length ? "A completed policy checkpoint with a compatible benchmark is required." : undefined}
+              onClick={() => setBenchmarkForm({ parent: suiteParent })}
+            >
+              <Icon name="gauge" size={14} />
+              Run benchmark
+            </button>
+          )}
+          <button type="button" className="btn primary lg tr-launch" disabled={newDisabled}
+            onClick={() => onLaunch(preferNumerical ? {version:numerical.id} : undefined)}>
+            <Icon name="plus" size={16} stroke={2} /> New training run
+          </button>
+        </div>,
+      )}
+      {ready && (newDisabled || (benchmarkDisabled && !jobs.some(run => run.id === id))) && (
+        <div className="label tl-admission">
+          {!data?.operator && !experiments?.operator ? editorCan("start a run")
+            : noVersion ? <>Create or open a dataset version first. <a href={routeHref("data")}>Open Datasets</a></>
+            : newDisabled ? <>Choose a compatible version in <a href={routeHref("data")}>Datasets</a> to train a numerical model.</>
+            : "A completed policy checkpoint with a compatible benchmark is required."}
+        </div>
+      )}
+      {(error || libraryError || linkError) && <Banner tone="danger">{error || libraryError || linkError}</Banner>}
+      {experimentError && <Banner tone="danger">VLA service: {experimentError}</Banner>}
       <div className={"tl-columns" + (showLibrary ? "" : " no-library")}>
         {detailFirst && inspector}
         {showLibrary && (
@@ -414,20 +409,20 @@ export function TrainingOperations({
             <div className="tl-library-head">
               <h2 className="h2">Run library</h2>
               <span className="mono label">{all.length}</span>
+              <label className="search tl-search">
+                <Icon name="search" size={16} />
+                <input type="search" aria-label="Find a run" placeholder="Find a run" value={query} onChange={(e) => search(e.target.value)} />
+              </label>
             </div>
-            <label className="search tl-search">
-              <Icon name="search" size={16} />
-              <input type="search" aria-label="Find a job" placeholder="Find a job" value={query} onChange={(e) => search(e.target.value)} />
-            </label>
             <div className="tl-filters">
-              <Select className="input" aria-label="Filter by run type" value={track} onValueChange={setTrack}>
+              <Select className="input compact tl-filter" aria-label="Filter by run type" value={track} onValueChange={setTrack}>
                 <option value="all">All run types</option>
                 <option value="pretrain">Pre-training</option>
                 <option value="finetune">VLA fine-tuning</option>
                 <option value="benchmark">Task benchmarks</option>
                 <option value="numerical">Numerical models</option>
               </Select>
-              <Select className="input" aria-label="Filter by job state" value={filter} onValueChange={filterBy}>
+              <Select className="input compact tl-filter" aria-label="Filter by job state" value={filter} onValueChange={filterBy}>
                 {states.map((x) => (
                   <option key={x} value={x}>
                     {x === "all" ? "All states" : x[0].toUpperCase() + x.slice(1)}
@@ -441,9 +436,9 @@ export function TrainingOperations({
               {matches.map((j) => {
                 const [trackName, icon] = track_(j);
                 return (
-                  <button key={j.id} type="button" aria-pressed={id === j.id} className="tl-item" onClick={() => selectFromLibrary(j.id)}>
+                  <button key={j.id} type="button" disabled={j.state === "unreadable"} aria-pressed={id === j.id} className="tl-item" onClick={() => selectFromLibrary(j.id)}>
                     <span className="tl-item-top">
-                      <span className="label">
+                      <span className="label tl-run-type">
                         <Icon name={icon} size={13} />
                         {trackName}
                       </span>
@@ -460,43 +455,20 @@ export function TrainingOperations({
                     <span className="label">
                       {isVla(j)
                         ? <><Time at={j.created_at} />{j.error ? " · " + j.error : ""}</>
-                        : `${versions.find((v) => v.id === j.version_id)?.name || j.version_id} · epoch ${j.epoch} / ${j.epochs}`}
+                        : j.state === "unreadable" ? j.error || "The training record could not be read." : `${versions.find((v) => v.id === j.version_id)?.name || j.version_id} · epoch ${j.epoch} / ${j.epochs}`}
                     </span>
                   </button>
                 );
               })}
               {!ready && [0, 1, 2].map((i) => <Skeleton key={i} height={64} />)}
-              {ready && !matches.length && (
-                <EmptyState
-                  icon={all.length ? "search" : "queue"}
-                  title={all.length ? "No runs match these filters." : "No runs submitted"}
-                  action={
-                    all.length ? (
-                      <button
-                        type="button"
-                        className="btn"
-                        onClick={() => {
-                          search("");
-                          filterBy("all");
-                          setTrack("all");
-                        }}
-                      >
-                        Clear filters
-                      </button>
-                    ) : (
-                      !gpuReady && !preferNumerical
-                        ? <a className="btn primary" href={routeHref("data")}>Open Datasets</a>
-                        : <button type="button" className="btn primary"
-                            onClick={() => onLaunch(gpuReady ? undefined : { version: numerical?.id })}>
-                            New training run
-                          </button>
-                    )
-                  }
-                >
-                  {all.length ? `Searched ${plural(all.length, "run")}.`
-                    : !data?.operator && !experiments?.operator ? "A workspace editor can start the first run."
-                    : gpuReady || preferNumerical ? "Review the training data and recipe before submitting."
-                    : "Open or create a dataset version to train a numerical model."}
+              {ready && !!all.length && !matches.length && (
+                <EmptyState icon="search" title="No runs match these filters."
+                  action={<button type="button" className="btn" onClick={() => {
+                    search("");
+                    filterBy("all");
+                    setTrack("all");
+                  }}>Clear filters</button>}>
+                  Searched {plural(all.length, "run")}.
                 </EmptyState>
               )}
             </div>

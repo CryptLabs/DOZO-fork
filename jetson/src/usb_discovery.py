@@ -22,7 +22,7 @@ def discover(root=Path("/sys/bus/usb/devices")):
             continue  # The device may have been unplugged during this scan.
         if not re.fullmatch(r"[0-9a-f]{4}", vendor) or not re.fullmatch(r"[0-9a-f]{4}", product):
             continue
-        def attribute(name):
+        def attribute(name, path=path):
             try:
                 text = (path / name).read_text(errors="replace").strip()
                 return "".join(c for c in text if c.isprintable())[:160]

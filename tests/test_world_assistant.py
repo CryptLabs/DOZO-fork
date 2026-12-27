@@ -72,6 +72,20 @@ class WorldAssistantTest(unittest.TestCase):
         detail = json.loads(call(self.caller(), "world_development_evidence", {"family_id": derived["id"]})["text"])
         self.assertEqual(detail["experience"]["source_run_id"], self.result["run_id"])
 
+    def test_a_cut_list_of_families_or_results_gives_the_total(self):
+        rows = [dict(id=f"family-{i}", name=f"World {i}", task_id="lift", scene_id=self.family["scene_id"]) for i in range(70)]
+        with patch("dozo.scenes.worlds.WorldStore.list", return_value=rows):
+            answer = call(self.caller(), "world_development_evidence", {})
+        listed = json.loads(answer["text"])
+        self.assertEqual((listed["total"], len(listed["families"])), (70, 60))
+        self.assertEqual(answer["summary"], "60 of 70 workspace world families")
+        family = self.store.get(self.family["id"])
+        with patch("dozo.scenes.worlds.WorldStore.get", return_value={**family, "events": family["events"] * 30}):
+            answer = call(self.caller(), "world_development_evidence", {"family_id": family["id"]})
+        record = json.loads(answer["text"])
+        self.assertEqual((record["development_total"], len(record["development_results"])), (30, 20))
+        self.assertEqual(answer["summary"], "latest 20 of 30 accessible development evaluations")
+
     def test_viewer_scope_sealed_and_unverified_sources(self):
         read = lambda caller: json.loads(call(caller, "world_development_evidence",
                                               {"family_id": self.family["id"]})["text"])["development_results"]

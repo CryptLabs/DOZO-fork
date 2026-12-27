@@ -31,7 +31,7 @@ gssh(){ ssh -o ControlMaster=auto -o ControlPersist=60 -o "ControlPath=/tmp/dozo
 event(){
     local payload='{"motor_commands":0}'
     if [[ $1 == complete ]]; then payload=$(cat "$out/comparison.json"); fi
-    if ! printf '%s' "$payload" | jssh "python3 /opt/dozo/src/task_feed.py event '$id' matched '$1' --name 'Localize the yellow block' --method '$method' --domain 'Simulation to hardware observation'"; then
+    if ! printf '%s' "$payload" | jssh "DOZO_ROOT='$workcell' python3 '$workcell/src/task_feed.py' event '$id' matched '$1' --name 'Localize the yellow block' --method '$method' --domain 'Simulation to hardware observation'"; then
         echo "Could not publish task stage $1" >&2
     fi
 }

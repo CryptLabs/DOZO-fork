@@ -97,6 +97,19 @@ class SiteSetupTests(unittest.TestCase):
             self.assertNotEqual(self.setup_cli("--from-file", source, "--update").returncode, 0)
             self.assertEqual(self.private.read_bytes(), saved)
 
+    def test_yaml_that_names_the_serial_channels_replaces_them(self):
+        source = self.root / "site.local.yaml"
+        a, b = "/dev/serial/by-id/arm-a", "/dev/serial/by-id/arm-b"
+        self.assertEqual(self.setup_cli("--workcell-host", "192.0.2.11", "--arm-port", "arm_A=" + a,
+                                        "--arm-port", "arm_B=" + b).returncode, 0)
+        for text, ports in (("baudrate: 9600", {"arm_A": a, "arm_B": b}), (f"ports: {{arm_B: {b}}}", {"arm_B": b}),
+                            ("ports: {}", {})):
+            source.write_text("arms: {" + text + "}")
+            result = self.setup_cli("--from-file", source, "--update")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            arms = read_site(self.template)["arms"]
+            self.assertEqual((arms["ports"], arms["baudrate"]), (ports, 9600))
+
     def test_custom_gateway_and_studio_ports_are_validated_before_saving(self):
         result = self.setup_cli("--research-port", "18700", "--studio-port", "18701")
         self.assertEqual(result.returncode, 0, result.stderr)

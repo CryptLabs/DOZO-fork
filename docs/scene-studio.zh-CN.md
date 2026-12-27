@@ -6,11 +6,19 @@
 
 Simulation Computer 未安装 MuJoCo Studio 时，仍可编辑场景并保存工作区模板。启动或重复运行 MuJoCo 任务需要 Studio。可以为兼容的任务选择已安装的其他引擎，或请管理员启用 Studio。
 
+## 编辑场景和查看运行结果
+
+点击场景名可选择 **New scene** 或 **Open scene**。宽屏下，在左侧展开 **Objects** 或 **Asset library**。选中物体后可在右侧修改变换参数，取消选择后可编辑场景属性。窗口宽度为 720 至 1279 个 CSS 像素时，左侧面板可在画布上方展开。宽度小于 720 个 CSS 像素时，**Scene editor** 和 **World transfer** 只允许查看。加宽窗口即可继续编辑。
+
+在画布下方选择 **Run** 或 **Train**。按 **Collapse** 收起后，仍能看到上一次结果，运行列表和详情会暂停刷新。拖动抽屉上边缘，或将焦点移到 **Resize scene drawer** 后按上下方向键，即可调整高度。默认高度为窗口的 40%，每次按键调整 5 个百分点。Home 设为最低的 22%，End 设为最高的 75%。浏览器会记住高度。保存新版本会保留运行参数。如果删除了已选的目标物体，请在评测前重新选择。
+
 ## 录制第一次演示
 
 用工作区编辑者账号打开 [Set up a demonstration](/workbench/?studio=scene&sceneMode=demonstrate#simulation)。在 **Asset library** 点 **RoArm-M3** 旁的加号，再点 **Save scene**。也可以打开已有机械臂的场景。点 **Set up a demonstration**，页面会跳到 **Scene simulation** 并选中 **Demonstrations**。选择兼容的仿真引擎和 **Sweep left and return** 任务，确认 **Demonstration robot** 后点 **Run simulation**。这个任务无需视觉模型。使用 Isaac Sim 或通过 GPU 渲染的 MuJoCo 时，需要空闲的 CUDA GPU。
 
 在 **Run history → Scene recordings** 查看运行。列表为空时可直接进入录制设置。如果搜索或筛选隐藏了已有的记录，点 **Clear filters** 恢复显示。**Preview** 用来检查布局，**Demonstrations** 录制用于训练场景策略的回合数据。
+
+通过 API 调用 `GET /api/scenes/runs?scene_id=<scene revision ID>` 可列出指定场景版本的运行。省略筛选参数可查看当前工作区内有权访问的全部运行，包括无法读取的记录。调用 `GET /api/scenes/runs/<run ID>` 可取得该次运行已记录的 `artifact_sha256`、`plan_digest` 和 `report_sha256`。
 
 ## 从空地面开始
 
@@ -18,7 +26,7 @@ Simulation Computer 未安装 MuJoCo Studio 时，仍可编辑场景并保存工
 2. 放入 **Yellow cube**。要使用 NVIDIA 的真实纸箱，在 **Asset library** 选 **White corrugated box**，如有提示，先下载，再拖到桌面。通过移动、旋转、缩放手柄调整物体，或直接修改数值。位置用米，三个旋转角依次为横滚、俯仰和偏航，单位为度。位置锚点是旋转前包围盒的底面中心。机械臂以 URDF 底座为锚点，缩放固定为 1 保持关节几何尺寸。
 3. 点 **Save scene**。场景为空或未命名时该按钮不可用，检查器会说明原因。变换工具旁的 **Undo** 与 **Redo**，或 Cmd/Ctrl-Z、Shift-Cmd/Ctrl-Z 和 Ctrl-Y，可以撤销或重做本草稿中的放置、变换和删除；在文本框中这些按键只编辑该文本框。用加号添加的资产会放到最近的空位，优先放在机械臂前方。以后用 **Open scene** 找回。修改摆放并保存会生成新的内容版本。每次仿真会记录场景 ID、资产来源、运行仿真的设置和所选机械臂。选中已保存的版本后可复制浏览器地址。
 4. 在 **Scene simulation** 选 **Physics engine → Isaac Sim** 和 **Run → Preview**，再点 **Run simulation**。运行时查看原生渲染帧，结束后查看回放、原生场景文件和报告。自由转动编辑器视角只影响摆放时的视图，仿真录像的相机由场景范围和运行配置决定。
-5. 要采集训练数据，改选 **Run → Demonstrations**，选中一台机械臂，再点 **Run simulation**。可选择默认的带种子摆动任务（机械臂向外摆动并返回）或黄色积木抓取任务。仿真器记录末端位移。其他机械臂保持各自的底座和初始姿态。采集完成后点 **Fine-tune OpenVLA**，再点 **Open training run** 看训练进度。在 **Training → Manage runs** 选该检查点，通过 **Run benchmark → Scene editor · held-out motion** 在独立保留回合上评价动作预测。[训练及评测手册](training-benchmarks.zh-CN.md)
+5. 要采集训练数据，改选 **Run → Demonstrations**，选中一台机械臂，再点 **Run simulation**。可选择默认的带种子摆动任务（机械臂向外摆动并返回）或黄色积木抓取任务。仿真器记录末端位移。其他机械臂保持各自的底座和初始姿态。采集完成后点 **Fine-tune OpenVLA**，再点 **Open training run** 看训练进度。在 **Data & training → Manage runs** 选该检查点，通过 **Run benchmark → Scene editor · held-out motion** 在独立保留回合上评价动作预测。[训练及评测手册](training-benchmarks.zh-CN.md)
 
 下表是已运行场景的具体摆放。位置、旋转和缩放均按 X、Y、Z 三个分量填写。
 
@@ -28,6 +36,10 @@ Simulation Computer 未安装 MuJoCo Studio 时，仍可编辑场景并保存工
 | RoArm-M3 | −0.12, −0.04, 0.04 | 0, 0, 10 | 1, 1, 1 |
 | 白色瓦楞纸箱 | 0.03, 0.11, 0.05 | 0, 0, 0 | 0.15, 0.15, 0.15 |
 | 黄色积木 | 0.11, 0.03, 0.045 | 0, 0, 0 | 1, 1, 1 |
+
+工作区编辑者可打开正在运行的场景，选择状态旁的 **Cancel**。**Cancelling…** 表示已收到请求。系统会停止原生进程组，需要时删除 Isaac 容器，然后释放 GPU 占用。正常情况下请预留 15 秒。如果 Docker 暂不可用，系统会保留占用，直到确认清理完成。**Cancelled** 表示运行记录已保留，但不计为完整评分。重复取消不会改变已结束的运行。
+
+策略研究显示 **Unreadable record** 时，其他活动仍能使用。请从可信备份恢复受影响的 `job.json`。系统根据原工作区和来源的当前权限决定是否显示损坏记录。无法恢复归属信息时，仅平台管理员在历史资源工作区可见。
 
 ## 管理场景文件
 
@@ -41,7 +53,7 @@ Simulation Computer 未安装 MuJoCo Studio 时，仍可编辑场景并保存工
 
 在 **Simulation → Online library** 打开在线库，也可以在场景编辑器点击 **Browse online library**。默认查询 NVIDIA 当前目录，输入其他公开 Hugging Face 数据集地址或仓库名可切换来源。搜索 `crate black` 后，进入可视区域的结果会加载该提交版本的发布者缩略图。右侧显示许可、文件数和完整包大小。打开素材库、搜索或翻页后，高亮项自动加载三维模型。点击其他行即可切换，快速浏览时只转换停留选中的模型。首次查看时可先旋转几何模型，贴图加载完成后保留当前视角。超出下载上限的模型在预览限额内仍可浏览。按住鼠标左键拖动可旋转，右键拖动可平移，滚轮可缩放。触摸屏上单指旋转、双指平移或捏合缩放。点击 **Reset preview view** 可让整个模型重新居中。缺少图像时显示资产图标。点击 **Download to library** 才会把固定版本的模型下载到 Simulation Computer，核验各文件并生成编辑器网格。看到 **In local library** 后点 **Back to editor**，即可把模型拖入任意场景，以后可直接从本地库复用。可填写提交号查询历史版本，也可通过 **Package details** 手动注册有多个入口的 USD。只读用户也能浏览和预览。右侧先显示最长边 512 像素的轻量预览图。点击 **Publisher image** 可按发布者提供的分辨率加载原图。
 
-左侧按包名前缀分组显示当前页的资产。在列表内滚动，使用底部的 **Previous** 和 **Next** 翻页。选择其他包时，预览和详情会在原位更新。确认所选包和版本之前，下载按钮保持禁用。具有资产管理权限时，可在 **Browse dataset** 和 **Package details** 之间切换，列表位置和未完成的表单会保留。有可用详情时，**Package details** 打开当前选择的包。修改过表单后，再次打开会恢复草稿。点击 **Use selected package** 可以用当前选择替换草稿，点击 **Start blank** 可以手动填写。初始尺寸是占位值，安装时会读取 USD 模型的实际边界。
+左侧按包名前缀分组显示当前页的资产。在列表内滚动，使用底部的 **Previous** 和 **Next** 翻页。选择其他包时，预览和详情会在原位更新。确认所选包和版本之前，下载按钮保持禁用。下载和登记资产包需要平台管理员账号。管理员可在 **Browse dataset** 和 **Package details** 之间切换，列表位置和未完成的表单会保留。有可用详情时，**Package details** 打开当前选择的包。修改过表单后，再次打开会恢复草稿。点击 **Use selected package** 可以用当前选择替换草稿，点击 **Start blank** 可以手动填写。初始尺寸是占位值，安装时会读取 USD 模型的实际边界。
 
 安装在线资产需要研究主机启用 OpenUSD。未启用时仍可搜索目录、查看发布者图片和缓存的三维预览，并把已安装的资产放入场景。
 
@@ -84,7 +96,7 @@ Simulation Computer 按需解析零件绑定的 USD 材质，只获取这些材�
 
 ## OpenVLA 实际读到什么
 
-每个示范回合保存原生 RGB `uint8 [T,H,W,3]` 和动作 `float32 [T,7]`。第 t 行把控制前拍摄的图像配给随后这个间隔内实际测得的动作。前 3 列是世界坐标系下工具中心点的 XYZ 平移，单位米。后 3 个旋转分量是 `R_after @ R_before.T` 的旋转向量，单位弧度。最后一列是夹爪状态，采集约定 −1 表示张开，读取时映射到 OpenVLA 的 +1。本示范在整个摆动过程中保持夹爪张开。
+每个示范回合保存原生 RGB `uint8 [T,H,W,3]` 和动作 `float32 [T,7]`。第 t 行把控制前拍摄的图像配给随后这个间隔内实际测得的动作。前 3 列是世界坐标系下工具中心点的 XYZ 平移，单位米。后 3 个旋转分量是 `R_after @ R_before.T` 的旋转向量，单位弧度。最后一列是夹爪状态，采集约定 −1 表示张开，读取时映射到 OpenVLA 的 +1。摆动示范全程保持夹爪张开。抓取示范还会以 +1 记录闭合状态，读取时映射为 0。
 
 按完整回合分开训练和验证，用训练回合的动作估计归一化尺度。在各自回合内均匀选帧，保留图像、语言指令、动作、帧下标、划分和哈希。要观察训练是否更新，可看损失和梯度。要评价预测用独立回合的动作误差。要证明学会了任务，还需要在闭环中运行微调后的策略，并设定可测的任务成功条件。[场景数据读取实现](../dozo/robot_learning/policies/vla/openvla/openvla_scene.py) · [OpenVLA 参数与张量手册](../dozo/robot_learning/policies/vla/openvla/openvla-finetune.zh-CN.md) · [OpenVLA 项目](https://openvla.github.io/)
 
@@ -136,7 +148,7 @@ curl -fsSI "$DOZO_URL/workbench/"
 
 | 相对研究主机部署根目录的位置 | 内容 |
 | --- | --- |
-| `configs/{simulation,research,vla,evaluation}/` | 安装后的场景、运行、训练和评测配置。修改源码仓库后同步有利于复现。 |
+| `configs/{simulation,research,robot_learning,evaluation}/` | 安装后的场景、运行、训练和评测配置。修改源码仓库后同步有利于复现。 |
 | `cache/scene-studio/kit/` | 下载资产所用的 Isaac 着色器缓存。渲染器离线运行，输入只读，每次使用独立的 Kit 用户目录，将输出写入本次运行目录。首次空缓存渲染可能较慢。 |
 | `var/dozo/scenes/assets/<cache-key>/` | 完整的 `package/`、文件及哈希清单 `manifest.json`、实测 `geometry.json` 和用于仅几何降级的 `preview.obj`。 |
 | `var/dozo/scenes/discovery/{blobs,meshes}/` | 研究主机上已校验的源文件及可复用的材质 GLB。场景文件保存固定版本的引用，原生仿真读取已安装的完整包。 |
@@ -210,7 +222,7 @@ curl -fsSI "$DOZO_URL/workbench/"
 | `camera_direction` | `[0.44,1.12,1.14]` | 从场景中心指向相机的世界方向，计算前会归一化。 |
 | `camera_fovy_deg` | `43` | 垂直视场角，单位度，增大会扩宽视野。 |
 | `min_view_radius_m` | `0.38` | 对空场景或小场景构图时的最小取景半径，单位米。 |
-| `preview_safety_timeout_s` | `420` | 两种原生运行模式的实际耗时上限，单位秒。 |
+| `preview_safety_timeout_s` | `420` | 预览、示范、开爪对照、适配器运行以及在 Isaac Lab 中回放录制的实际耗时上限，单位秒。方法运行另加选择模型的 `episode_wall_time_s`。策略测试使用 `policy.timeout_s`，抓取任务使用 `grasp_policy_timeout_s`。 |
 | `dynamic_box_density_kg_m3` | `600` | 内置动态积木的密度，单位千克/立方米，质量随体积改变。 |
 | `jpeg_quality` | `84` | 网页当前仿真 JPEG 帧的压缩质量。 |
 | `dome_intensity` | `440` | Isaac 环境穹顶光强度。 |
@@ -261,10 +273,10 @@ curl -fsSI "$DOZO_URL/workbench/"
 ## 在场景页面训练和测试检查点
 
 1. 打开已保存的布局，或从空场景拖入 RoArm 和物体，点击 **Save scene**。选择所有资产均支持的引擎。本实验中的 NVIDIA USD 纸箱支持 Isaac。
-2. 在 **Scene simulation** 选择 **Run → Demonstrations**、目标机械臂和 **Run simulation**。录制完成后，在场景训练区选择该次示范，核对训练与验证的回合数及帧数，然后点 **Fine-tune OpenVLA**。面板会显示优化步数，**Open training run** 可查看训练记录。若要使用修改后的布局训练，请保存新版本并重新录制。
+2. 在 **Scene simulation** 选择 **Run → Demonstrations**、目标机械臂和 **Run simulation**。录制完成后，在 **Train from demonstrations** 选择该次示范，核对训练与验证的回合数及帧数，然后点 **Fine-tune OpenVLA**。面板会显示优化步数，**Open training run** 可查看训练记录。若要使用修改后的布局训练，请保存新版本并重新录制。
 3. 点 **Test this checkpoint**，或手动选择 **Run → Policy test**、**Policy robot** 和 **Policy checkpoint**。卡片显示适配器大小、验证误差、数据来源和检查点摘要。展开 **Unavailable checkpoints** 可查看各模型不可用的原因。来自另一场景的模型也可用于测试，前提是动作格式兼容。
 4. 点击 **Run policy test**。每次推理前仿真器都会渲染相机画面，页面显示最新可用帧和当前决策步。首次加载模型通常较慢；浏览器刷新期间仿真可能已执行多步。运行结束后，原链接可直接播放 H.264 录像，查看动作轨迹、数组和任务判定。
-5. 从 **Training → Run benchmark → Scene editor · held-out motion** 可另行启动留出集评测。基础模型和微调模型读取同一组观测。在场景闭环测试中则应查看实际末端运动和任务是否达标。
+5. 从 **Data & training → Manage runs → Run benchmark → Scene editor · held-out motion** 可另行启动留出集评测。基础模型和微调模型读取同一组观测。在场景闭环测试中则应查看实际末端运动和任务是否达标。
 
 设模型做出 T 次决策。归档包含 uint8 RGB 图像 `rgb[T,H,W,3]`、末帧 `final_rgb[H,W,3]`、预测和实测的七维动作 `[T,7]`，以及每步六个关节目标。前六个动作分量分别是世界坐标系的平移增量（米）和旋转向量增量（弧度），最后一个分量控制开合。五个机械臂关节通过阻尼逆运动学逼近目标，另一个关节控制夹爪。两个引擎共用这份动作定义。
 
@@ -276,7 +288,7 @@ curl -fsSI "$DOZO_URL/workbench/"
 
 Simulation Computer 的回合下载支持 HEAD 请求和字节范围。例如，可以从 **Recorded episodes** 复制文件地址，用 `curl -I "$URL"` 查看字节数，用 `curl -f -C - -o episode.npz "$URL"` 继续下载本地未完成的文件，再将 `shasum -a 256 episode.npz` 与示范清单比较。已固定的文件若缺失或被修改，服务返回 HTTP 409。用户接收的内容来自服务端核对过的同一份字节快照。
 
-每个示范回合都通过原生工具中心点位姿和夹爪反馈校验。左移量和回位误差达到配置要求后才会发布训练清单。新清单保存任务 ID 和两项测量值。旧版清单中原有的标准左移回位指令按相同任务解释。其他旧标签可继续查阅，提交新训练或策略测试时会提示缺少验证。可以在仓库内运行 `python -m dozo.scenes.demo_artifacts /path/to/scene-run`，单独用原生轨迹复算各回合。
+摆动任务的每个示范回合都通过原生工具中心点位姿和夹爪反馈校验。左移量和回位误差达到配置要求后才会发布训练清单。新清单保存任务 ID 和两项测量值。旧版清单中原有的标准左移回位指令按相同任务解释。其他旧标签可继续查阅，提交新训练或策略测试时会提示缺少验证。可以在仓库内运行 `python -m dozo.scenes.demo_artifacts /path/to/scene-run`，单独用原生轨迹复算各回合。
 
 
 ### 黄色方块抓取任务

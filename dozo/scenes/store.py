@@ -10,12 +10,14 @@ in degrees.
 Callers: ``web/scene_api.py`` (the ``/api/scenes`` routes), ``web/workspace_scope.py`` (mapping a
 revision to its file for workspace grants), the scene runtime, reconstruction and World modules.
 """
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 
+from dozo.core.records import digest_json
 from dozo.simulation.grasp_settings import load_grasp_settings
 from . import assets as packages
 
@@ -134,7 +136,7 @@ class SceneStore:
 
         The workbench sends it back in ``X-Dozo-Config`` on every scene write.
         """
-        return packages.digest([self.config, self._registered()])
+        return digest_json([self.config, self._registered()])
 
     def check_revision(self, revision):
         """Raise CatalogChanged unless ``revision`` matches the current catalog revision."""
@@ -171,17 +173,17 @@ class SceneStore:
         # set of selectable sources with the revision for the next set.
         registered = self._registered()
         rows = [self._asset(row) for row in self.config['assets'] + registered]
-        return dict(revision=packages.digest([self.config, registered]), operator=operator, assets=rows,
+        return dict(revision=digest_json([self.config, registered]), operator=operator, assets=rows,
                     sources=[a['source'] for a in rows if 'source' in a], limits=self.limits)
 
-    def register(self, body, revision):
+    def register(self, body, revision, *, ownership=nullcontext()):
         """Register an operator-supplied USD source as an Isaac asset and return its catalog row.
 
         ``body`` names a lowercase asset ID, a label, the pinned source fields, an optional thumbnail
         and the initial bounding size in meters. ``revision`` must match the catalog revision.
         Registering an identical row again is a no-op. Raises CatalogChanged, or ValueError for
         invalid fields or an ID already used by a different asset. ``web/workspace_scope.py``
-        limits the route to platform administrators.
+        limits the route to platform administrators, and ``ownership`` rechecks that around the write.
         """
         keys = {'id', 'label', 'repository', 'revision', 'package', 'entrypoint', 'license', 'size_m', 'thumbnail'}
         if set(body) - keys or not isinstance(body.get('id'), str) or not re.fullmatch(ASSET, body['id']):
@@ -202,7 +204,8 @@ class SceneStore:
             if current and current != row:
                 raise ValueError("This asset ID is already in use. Assign this source a new ID.")
             if not current:
-                publish(self.sources_file, self._registered() + [row])
+                with ownership:
+                    publish(self.sources_file, self._registered() + [row])
         return self._asset(row)
 
     def asset(self, asset_id):
@@ -223,17 +226,19 @@ class SceneStore:
             raise ValueError("The USD/OpenCV runtime is disabled on this Simulation Computer.")
         return self.root / self.config['inspector_python']
 
-    def install(self, asset_id):
+    def install(self, asset_id, *, ownership=nullcontext()):
         """Download and inspect a registered source package into the cache, then return its row.
 
         An already installed package is reverified instead of downloaded again, and a configured
         asset without a source is returned unchanged. Raises like ``asset`` and ``inspector_python``,
         RuntimeError when the inspector interpreter is missing, and for any package validation failure.
+        ``ownership`` rechecks the caller's access after the download, around the publication.
         """
         row = self.asset(asset_id)
         if 'source' in row:
             interpreter = self.inspector_python
-            packages.install(self.cache, row['source'], self.limits, interpreter, self.base / 'discovery' / 'blobs')
+            packages.install(self.cache, row['source'], self.limits, interpreter, self.base / 'discovery' / 'blobs',
+                             ownership=ownership)
         return self.asset(asset_id)
 
     def usd_path(self, pinned):
@@ -403,7 +408,7 @@ class SceneStore:
         data = path.read_bytes()
         row = json.loads(data)
         content = {k: v for k, v in row.items() if k not in ('id', 'created_at')}
-        if row.get('id') != scene_id or scene_id != 'scene-' + packages.digest(content):
+        if row.get('id') != scene_id or scene_id != 'scene-' + digest_json(content):
             raise ValueError("The saved scene failed its content digest check.")
         return row, data
 

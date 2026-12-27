@@ -72,6 +72,18 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, ac
  action TEXT NOT NULL, target TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_time ON audit(at);
 CREATE TABLE IF NOT EXISTS metadata(id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS assistant_cleanup(
+ kind TEXT NOT NULL CHECK(kind IN ('account','workspace')), target TEXT NOT NULL,
+ PRIMARY KEY(kind,target));
+-- A gateway rolled back to the earlier directory code also performs these updates.
+CREATE TRIGGER IF NOT EXISTS assistant_retire_account AFTER UPDATE OF deleted ON accounts
+WHEN OLD.deleted=0 AND NEW.deleted=1 BEGIN
+ INSERT OR IGNORE INTO assistant_cleanup VALUES('account',OLD.user);
+END;
+CREATE TRIGGER IF NOT EXISTS assistant_retire_workspace AFTER UPDATE OF deleted ON workspaces
+WHEN OLD.deleted=0 AND NEW.deleted=1 BEGIN
+ INSERT OR IGNORE INTO assistant_cleanup VALUES('workspace',OLD.id);
+END;
 CREATE TABLE IF NOT EXISTS factory_policy(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), mode TEXT NOT NULL, version INTEGER NOT NULL);
 """
@@ -102,6 +114,11 @@ class Accounts(Directory, Factors):
                 db.execute("""UPDATE accounts SET last_sign_in=
                               (SELECT max(at) FROM audit WHERE actor=accounts.user AND action='sign_in')""")
             self._migrate(db)
+            # Include deletions during a rollback after the original v1 scan. Never replay
+            # historical audit entries against an active, reprovisioned administrator.
+            if db.execute("INSERT OR IGNORE INTO metadata VALUES('assistant-cleanup-v2')").rowcount:
+                db.execute("INSERT OR IGNORE INTO assistant_cleanup SELECT 'account',user FROM accounts WHERE deleted=1")
+                db.execute("INSERT OR IGNORE INTO assistant_cleanup SELECT 'workspace',id FROM workspaces WHERE deleted=1")
 
     def _connection(self):
         db = sqlite3.connect(self.db_path, timeout=10, isolation_level=None)
@@ -472,7 +489,7 @@ class Accounts(Directory, Factors):
 
 
 def bearer(handler):
-    from auth_routes import session_token
+    from session import session_token
 
     return session_token(handler)
 
@@ -530,7 +547,7 @@ if __name__ == "__main__":
                 raise SystemExit("The passphrases differ.")
             getattr(authority, args.command.replace("-", "_"))(args.user, password)
     except ValueError as e:
-        raise SystemExit(str(e))
+        raise SystemExit(str(e)) from None
     print(
         "Administrator identity ready. On a new installation, run set-password admin from the host console to enable sign-in."
         if args.command == "provision-admin"

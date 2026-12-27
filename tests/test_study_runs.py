@@ -13,10 +13,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -28,11 +32,22 @@ from dozo.core import research_components
 from dozo.core.records import write_json
 from dozo.core.research_config import ConfigChanged
 from dozo.data.integrity import IntegrityError
-from dozo.robot_learning.evaluation import study_registry, study_runs
+from dozo.robot_learning.evaluation import study_records, study_registry, study_runs
 from dozo.robot_learning.rsi import store as rsi_store
 
+PINNED = {"source": "checkout-runtime", "revision": "a"}  # A fixed code revision, for tests of the queue alone.
 OWNER = {"kind": "rsi", "line": "rsi-line-" + "1" * 32, "cap": 1}  # The owner of an RSI line's runs.
 RELEASE = TESTS.parent / "configs/robot_learning/studies.json"  # The shipped catalog, for its rsi-generation entry.
+
+
+class StudyReasonTests(unittest.TestCase):
+    def test_the_workbench_has_a_sentence_for_every_reason_a_run_can_close_with(self):
+        source = Path(study_runs.__file__).read_text() + Path(study_records.__file__).read_text()
+        written = set(re.findall(r'reason="(\w+)"', source))
+        page = (TESTS.parent / "workbench/src/research/studies/api.ts").read_text()
+        shown = set(re.findall(r"(?m)^  (\w+): ", page.split("export const reasons", 1)[1].split("};", 1)[0]))
+        self.assertGreater(len(written), 8)
+        self.assertEqual(written - shown, set())
 
 
 class StudyRunTests(unittest.TestCase):
@@ -47,7 +62,7 @@ class StudyRunTests(unittest.TestCase):
         self.register()
         for started in (
             patch.object(study_registry, "SOURCE", self.source),
-            patch.dict(os.environ, {"PYTHONPATH": str(TESTS), study_runs.INTERPRETER_ENV: sys.executable}),
+            patch.dict(os.environ, {"PYTHONPATH": str(TESTS), study_records.INTERPRETER_ENV: sys.executable}),
         ):
             started.start()
             self.addCleanup(started.stop)
@@ -85,11 +100,11 @@ class StudyRunTests(unittest.TestCase):
         """Poll the run every 50 ms for up to 30 s until it reaches one of ``states``; return its record."""
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            folder, current = study_runs.get(self.root, workspace, job["id"])
+            folder, current = study_records.get(self.root, workspace, job["id"])
             if current["state"] in states:
                 # The supervisor publishes the final status before it finishes the notification.
                 lock = folder / "worker.lock"
-                if current["state"] in study_runs.ENDED and lock.is_file():
+                if current["state"] in study_records.ENDED and lock.is_file():
                     with lock.open("rb") as held:
                         fcntl.flock(held, fcntl.LOCK_SH)
                 return current
@@ -103,19 +118,126 @@ class StudyRunTests(unittest.TestCase):
         for i, (workspace, state) in enumerate((("alpha", "waiting"), ("alpha", "waiting"),
                                                ("beta", "waiting"), ("history", "completed"))):
             identity = "study-run-" + format(i, "032x")
-            folder = study_runs.run_folder(self.root, identity)
+            folder = study_records.run_folder(self.root, identity)
             folder.mkdir(parents=True)
             row = dict(id=identity, workspace=workspace, study_id="coin-flip", state=state, created_at=i)
             write_json(folder / "job.json", row)
             rows.append(row)
         def started(root, folder, job, place):
             return {**job, "state": "queued"}
-        with (patch.object(study_runs, "_read", wraps=study_runs._read) as read,
-              patch.object(study_runs, "read_notes", side_effect=AssertionError("dispatch fetched display tags")),
+        with (patch.object(study_records, "_read", wraps=study_records._read) as read,
+              patch.object(study_records, "read_notes", side_effect=AssertionError("dispatch fetched display tags")),
               patch.object(study_runs, "_start", side_effect=started)):
             # Alpha's one slot goes to its older run and beta gets its own; display tags are never read.
             self.assertEqual(study_runs.dispatch(self.root), [rows[0]["id"], rows[2]["id"]])
             self.assertEqual(read.call_count, len(rows))
+
+    def test_ended_study_runs_are_read_once(self):
+        for i in range(200):
+            folder = study_records.run_folder(self.root, f"study-run-{i:032x}")
+            folder.mkdir(parents=True)
+            job = dict(id=folder.name, workspace="alpha", study_id="fixture", state="completed", created_at=i)
+            (folder / "job.json").write_text(json.dumps(job))
+            (folder / "notes.json").write_text('{"note":"saved","tags":["one"]}')
+        rows = study_records.runs(self.root, "alpha")
+        self.assertEqual(len(rows), 200)
+        rows[0]["owner"] = "caller"
+        rows[0]["tags"].append("caller")
+        with patch.object(study_records, "open_native", wraps=study_records.open_native) as opened:
+            again = study_records.runs(self.root, "alpha")
+        self.assertEqual(len(again), 200)
+        self.assertLessEqual(opened.call_count, 5)
+        self.assertNotIn("owner", again[0])
+        self.assertEqual(again[0]["tags"], ["one"])
+
+    def test_changed_note_shows_in_the_list(self):
+        folder = study_records.run_folder(self.root, "study-run-" + "a" * 32)
+        folder.mkdir(parents=True)
+        job = dict(id=folder.name, workspace="alpha", study_id="fixture", state="completed", created_at=1)
+        write_json(folder / "job.json", job)
+        self.assertEqual(study_records.runs(self.root, "alpha")[0]["tags"], [])
+        study_records.save_notes(self.root, "alpha", folder.name, "alice", dict(note="saved", tags=["one"], base_revision=0))
+        self.assertEqual(study_records.runs(self.root, "alpha")[0]["tags"], ["one"])
+        self.assertNotIn("tags", study_records.runs(self.root, "alpha", poll=False)[0])
+        (folder / "notes.json").unlink()
+        self.assertEqual(study_records.runs(self.root, "alpha")[0]["tags"], [])
+        write_json(folder / "job.json", dict(job, workspace="other", state="failed"))
+        self.assertEqual(study_records.runs(self.root, "alpha"), [])
+        self.assertEqual(study_records.runs(self.root, "other")[0]["state"], "failed")
+        (folder / "job.json").unlink()
+        self.assertEqual(study_records.runs(self.root, "other"), [])
+
+    def test_ended_cache_is_scoped_to_the_installation_and_excludes_linked_runs(self):
+        identity = "study-run-" + "b" * 32
+        other = self.root / "other-installation"
+        for root, workspace in ((self.root, "alpha"), (other, "beta")):
+            path = study_records.run_folder(root, identity)
+            path.mkdir(parents=True)
+            write_json(path / "job.json", dict(id=identity, workspace=workspace, state="completed", study_id="fixture", created_at=0))
+            write_json(path / "notes.json", dict(note="", tags=[workspace]))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            roots = [self.root, other] * 3
+            results = pool.map(lambda root: study_records.runs(root, None), roots)
+            for root, rows in zip(roots, results):
+                self.assertEqual([row["tags"] for row in rows], [["alpha" if root == self.root else "beta"]])
+        folder = study_records.run_folder(self.root, identity)
+        shutil.rmtree(folder)
+        folder.symlink_to(study_records.run_folder(other, identity), target_is_directory=True)
+        self.assertEqual(study_records.runs(self.root, None), [])
+        self.assertEqual(study_records.runs(other, "alpha"), [])
+
+    def test_malformed_or_duplicate_record_cannot_hide_or_duplicate_a_healthy_run(self):
+        job = dict(workspace="alpha", study_id="fixture", state="completed", created_at=1)
+        for i, value in enumerate((job, dict(job, created_at=None), [], dict(job, id="study-run-" + "0" * 32))):
+            folder = study_records.run_folder(self.root, f"study-run-{i:032x}")
+            folder.mkdir(parents=True)
+            write_json(folder / "job.json", dict(id=folder.name, **value) if i < 2 else value)
+        for poll in (True, False):
+            rows = study_records.runs(self.root, "alpha", poll=poll)
+            self.assertEqual([row["id"] for row in rows if row["state"] == "completed"], ["study-run-" + "0" * 32])
+            self.assertEqual([row["id"] for row in rows if row["state"] == "unreadable"],
+                             [f"study-run-{1:032x}"] if poll else [])
+
+    def test_excessively_nested_record_or_scope_cannot_interrupt_the_run_list(self):
+        healthy, damaged = [study_records.run_folder(self.root, f"study-run-{i:032x}") for i in (1, 2)]
+        for folder in (healthy, damaged):
+            folder.mkdir(parents=True)
+            write_json(folder / "run-scope.json", dict(id=folder.name, workspace="alpha", study_id="fixture"))
+        write_json(healthy / "job.json", dict(id=healthy.name, workspace="alpha", study_id="fixture",
+                                              state="completed", created_at=1))
+        nested = b"[" * 10000 + b"]" * 10000
+        (damaged / "job.json").write_bytes(nested)
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual([row["state"] for row in study_records.runs(self.root, "alpha")],
+                             ["completed", "unreadable"])
+            self.assertEqual(study_records.runs(self.root, "beta"), [])
+            (damaged / "run-scope.json").write_bytes(nested)
+            self.assertEqual([row["id"] for row in study_records.runs(self.root, "alpha")], [healthy.name])
+            self.assertEqual([row["id"] for row in study_records.runs(self.root, "alpha", poll=False)], [healthy.name])
+
+    def test_truncated_job_uses_only_its_published_scope(self):
+        finished = self.wait(self.launch(seed=11, flips=20))
+        folder = study_records.run_folder(self.root, finished["id"])
+        (folder / "job.json").write_bytes(b"{")
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(study_records.runs(self.root, finished["workspace"])[0]["state"], "unreadable")
+            self.assertEqual(study_records.runs(self.root, "another"), [])
+
+    def test_a_list_opens_an_ended_run_of_another_workspace_or_study_once(self):
+        """The page polls its run list, so the history of other workspaces must not be read again each time."""
+        for i, (workspace, state) in enumerate((("alpha", "completed"), ("beta", "completed"), ("beta", "waiting"))):
+            folder = study_records.run_folder(self.root, "study-run-" + format(i, "032x"))
+            folder.mkdir(parents=True)
+            write_json(folder / "job.json", dict(id=folder.name, workspace=workspace, study_id="coin-flip", state=state, created_at=i))
+        everything = study_records.runs(self.root, None)
+        self.assertEqual(len(everything), 3)
+        with patch.object(study_records, "_read", wraps=study_records._read) as read:
+            self.assertEqual([row["workspace"] for row in study_records.runs(self.root, "alpha")], ["alpha"])
+            self.assertEqual(read.call_count, 1)  # Only the waiting run can still change.
+            read.reset_mock()
+            self.assertEqual(study_records.runs(self.root, "alpha", "other"), [])
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(study_records.runs(self.root, None), everything)
 
     def test_public_admission_checks_the_resolved_catalog_and_dispatches_only_its_workspace(self):
         """A launch or sweep reviewed against an older catalog is refused, and a sweep starts only its own workspace's runs."""
@@ -127,12 +249,14 @@ class StudyRunTests(unittest.TestCase):
         for admit, payload in ((study_runs.launch, body), (study_runs.create_sweep, sweep)):
             with self.assertRaisesRegex(ConfigChanged, "catalog"):
                 admit(self.root, "alpha", "alice", payload, request_revision=revision)
-        # Beta's run is left waiting; the dispatch that follows alpha's sweep tries only alpha's two runs.
+        # Beta's run is left waiting; the dispatch that follows alpha's sweep considers only alpha's two runs.
+        # The refusal of the first one also answers for the second.
         with patch.object(study_runs, "_start", side_effect=ConfigChanged("held")) as start:
             study_runs.launch(self.root, "beta", "bob", {**body, "queue": True})
             start.reset_mock()
-            study_runs.create_sweep(self.root, "alpha", "alice", sweep)
-            self.assertEqual([call.args[2]["workspace"] for call in start.call_args_list], ["alpha", "alpha"])
+            admitted = study_runs.create_sweep(self.root, "alpha", "alice", sweep)
+            self.assertEqual([call.args[2]["workspace"] for call in start.call_args_list], ["alpha"])
+            self.assertEqual([row["message"] for row in admitted["run_rows"]], ["Waiting: held"] * 2)
 
     def test_registry_lock_covers_first_publication_and_retries_keep_the_admitted_revision(self):
         """The workspace registry lock is held while a run or a preparing sweep is first published, and only then.
@@ -143,7 +267,7 @@ class StudyRunTests(unittest.TestCase):
         study_registry.save_study(self.root, "alpha", "alice", study, None)
         revision = study_registry.catalog(self.root, "alpha")[2]
         lock = study_registry._store(self.root, "alpha").with_suffix(".lock")
-        create, save_sweep = study_runs._create, study_runs._save_sweep
+        create, save_sweep = study_runs._create, study_records._save_sweep
 
         def locked():
             with lock.open("a") as probe:
@@ -171,7 +295,7 @@ class StudyRunTests(unittest.TestCase):
         sweep = {**body, "vary": {"seed": [1, 2]}}
         requests = [(study_runs.launch, body), (study_runs.create_sweep, sweep)]
         with (patch.object(study_runs, "_create", side_effect=publish_run),
-              patch.object(study_runs, "_save_sweep", side_effect=publish_sweep),
+              patch.object(study_records, "_save_sweep", side_effect=publish_sweep),
               patch.object(study_runs, "_start", side_effect=hold_slot)):
             ids = [admit(self.root, "alpha", "alice", payload, request_revision=revision)["id"] for admit, payload in requests]
         # Archiving the study afterward does not stop a retry with the same request ID from returning its run.
@@ -180,7 +304,7 @@ class StudyRunTests(unittest.TestCase):
             replay = admit(self.root, "alpha", "alice", payload, request_revision=revision)
             self.assertEqual(replay["id"], identity)
         # The single run and both sweep runs record the catalog revision they were admitted under.
-        rows = study_runs.runs(self.root, "alpha")
+        rows = study_records.runs(self.root, "alpha")
         self.assertEqual([r["registry_revision"] for r in rows], [revision] * 3)
 
     def test_sweep_checks_failures_when_a_slot_opens_and_after_a_failed_start(self):
@@ -191,12 +315,12 @@ class StudyRunTests(unittest.TestCase):
         for during_scan in (True, False):
             with patch.object(study_runs, "dispatch"):
                 sweep = study_runs.create_sweep(self.root, "alpha", "alice", body)
-            folder = study_runs.run_folder(self.root, sweep["runs"][0])
+            folder = study_records.run_folder(self.root, sweep["runs"][0])
             original = study_runs._live_records
 
             def fail_first():
-                job = {**study_runs._read(folder), "state": "failed", "reason": "code_changed"}
-                study_runs._save(folder, job)
+                job = {**study_records._read(folder), "state": "failed", "reason": "code_changed"}
+                study_records._save(folder, job)
                 return job
 
             def live(*args, **kwargs):
@@ -209,7 +333,7 @@ class StudyRunTests(unittest.TestCase):
                 self.assertEqual(study_runs.dispatch(self.root), [])
             # A failure seen during the scan stops the sweep before any start; otherwise one start is tried.
             self.assertEqual(start.call_count, 0 if during_scan else 1)
-            detail =study_runs.sweep_detail(self.root, "alpha", sweep["id"])
+            detail =study_records.sweep_detail(self.root, "alpha", sweep["id"])
             self.assertEqual((detail["state"], detail["counts"]), ("stopped", {"failed": 1, "cancelled": 2}))
 
     def test_interrupted_sweep_cannot_start_a_partial_batch(self):
@@ -225,7 +349,7 @@ class StudyRunTests(unittest.TestCase):
         with patch.object(study_runs, "_create", side_effect=interrupt), self.assertRaises(OSError):
             study_runs.create_sweep(self.root, "alpha", "alice", body)
         # While the sweep is still preparing, a retry and an operator's resume are both refused.
-        sweep, = study_runs.sweeps(self.root, "alpha")
+        sweep, = study_records.sweeps(self.root, "alpha")
         with self.assertRaisesRegex(ConfigChanged, "interrupted"):
             study_runs.create_sweep(self.root, "alpha", "alice", body)
         with self.assertRaises(ConfigChanged):
@@ -234,7 +358,7 @@ class StudyRunTests(unittest.TestCase):
         self.assertEqual(study_runs.dispatch(self.root), [])
         with self.assertRaisesRegex(ConfigChanged, "interrupted"):
             study_runs.create_sweep(self.root, "alpha", "alice", body)
-        self.assertEqual(study_runs.sweep_detail(self.root, "alpha", sweep["id"])["counts"], {"cancelled": 1})
+        self.assertEqual(study_records.sweep_detail(self.root, "alpha", sweep["id"])["counts"], {"cancelled": 1})
 
     def test_sweep_limit_is_checked_before_expanding_parameter_combinations(self):
         """An oversized sweep is refused with its run count before any combination is built or any file is written."""
@@ -251,18 +375,47 @@ class StudyRunTests(unittest.TestCase):
         vary = {name: SinglePass(range(256)) for name in ("flips", "seed", "bias")}
         with self.assertRaisesRegex(ValueError, "would start 16777216"):
             study_runs.create_sweep(self.root, "alpha", "alice", {"study_id": "coin-flip", "phase": "pilot", "vary": vary})
-        self.assertFalse(study_runs.directory(self.root).exists())
+        self.assertFalse(study_records.directory(self.root).exists())
+
+    def test_a_sweep_stays_open_while_the_record_of_a_run_cannot_be_read(self):
+        """One failed read of the last open run does not end its sweep; a deleted run does not keep it open."""
+        body = {"study_id": "coin-flip", "phase": "pilot", "vary": {"seed": [1, 2]}}
+        with patch.object(study_runs, "dispatch"):
+            sweep = study_runs.create_sweep(self.root, "alpha", "alice", body)
+        first, second = (study_records.run_folder(self.root, run) for run in sweep["runs"])
+        study_records._save(first, {**study_records._read(first), "state": "failed", "reason": "exit_code"})
+        read = study_records._read
+
+        def failing(folder):
+            if folder == second:
+                raise OSError(5, "Input/output error")
+            return read(folder)
+
+        with patch.object(study_records, "_read", side_effect=failing), self.assertLogs(study_runs.__name__, "WARNING") as logged:
+            study_runs.dispatch(self.root)
+            study_runs.dispatch(self.root)
+        self.assertEqual(len(logged.records), 1)
+        detail = study_records.sweep_detail(self.root, "alpha", sweep["id"])
+        self.assertEqual(detail["state"], "running")
+        self.assertIn("cannot be read", detail["message"])
+        # The next readable pass starts the run and clears the message.
+        self.assertEqual(study_runs.dispatch(self.root), [sweep["runs"][1]])
+        self.assertIsNone(study_records.sweep_detail(self.root, "alpha", sweep["id"])["message"])
+        self.wait({"id": sweep["runs"][1]})
+        shutil.rmtree(second)
+        study_runs.dispatch(self.root)
+        self.assertEqual(study_records.sweep_detail(self.root, "alpha", sweep["id"])["state"], "completed")
 
     def test_sweep_index_recovers_old_paused_sweep_and_drops_stale_or_unpublished_candidates(self):
         """The live-sweep index is rebuilt from sweep records, then read alone, and drops markers for ended or missing sweeps."""
         # An ended sweep, a paused sweep with one waiting run, and no index yet.
-        sweeps = study_runs.sweep_directory(self.root)
+        sweeps = study_records.sweep_directory(self.root)
         sweeps.mkdir(parents=True)
         ended = "study-sweep-" + "0" * 32
         paused = "study-sweep-" + "1" * 32
         missing = "study-sweep-" + "2" * 32
         run = "study-run-" + "7" * 32
-        path = study_runs.run_folder(self.root, run)
+        path = study_records.run_folder(self.root, run)
         path.mkdir(parents=True)
         write_json(path / "job.json", dict(id=run, sweep=paused, state="waiting", created_at=1))
         write_json(sweeps / (ended + ".json"), {"state": "completed"})
@@ -272,7 +425,7 @@ class StudyRunTests(unittest.TestCase):
         index = sweeps.parent / "live-sweeps-v1"
         self.assertEqual({p.name for p in index.iterdir()}, {"initialized", paused})
         # Later dispatches read only the indexed sweep.
-        with patch.object(study_runs, "_read_sweep", wraps=study_runs._read_sweep) as read:
+        with patch.object(study_records, "_read_sweep", wraps=study_records._read_sweep) as read:
             self.assertEqual(study_runs.dispatch(self.root), [])
             self.assertEqual([args.args[1] for args in read.call_args_list], [paused])
         # A reconcile pass restores a lost marker; stale markers are dropped on the next pass.
@@ -292,7 +445,7 @@ class StudyRunTests(unittest.TestCase):
             second = study_runs.launch(self.root, "alpha", "alice", opts)
         self.assertEqual(first["state"], "waiting")
         study_runs.cancel(self.root, "alpha", second["id"])
-        live = study_runs.directory(self.root).parent / "live-runs-v1" / first["id"]
+        live = study_records.directory(self.root).parent / "live-runs-v1" / first["id"]
         live.unlink()  # Operator restored native files without the index entry.
         # Without its marker an ordinary dispatch does not see the run.
         self.assertEqual(study_runs.dispatch(self.root), [])
@@ -318,7 +471,7 @@ class StudyRunTests(unittest.TestCase):
         self.assertLessEqual(pilot["started_at"], pilot["finished_at"])
         self.assertEqual(pilot["registry_revision"], study_registry.registry()[2])
         # The run page shows final progress, the validated report, a CPU-only log and the pinned file list.
-        view = study_runs.detail(self.root, "alpha", pilot["id"])
+        view = study_records.detail(self.root, "alpha", pilot["id"])
         self.assertEqual(view["progress"], {"stage": "Flipping", "done": 20, "total": 20})
         self.assertEqual(view["report"]["pins"]["seed"], 11)
         self.assertIsNone(view["report_error"])
@@ -330,16 +483,16 @@ class StudyRunTests(unittest.TestCase):
         confirm = self.wait(self.launch("confirm", parents={"pilot": pilot["id"]}, seed=11))
         self.assertEqual(confirm["state"], "completed", confirm)
         self.assertEqual(confirm["parents"], {"pilot": {"run_id": pilot["id"], "artifact_sha256": pilot["artifact_sha256"]}})
-        folder = study_runs.run_folder(self.root, confirm["id"])
+        folder = study_records.run_folder(self.root, confirm["id"])
         request = json.loads((folder / "request.json").read_text())
-        self.assertEqual(request["parents"], {"pilot": str(study_runs.run_folder(self.root, pilot["id"]))})
+        self.assertEqual(request["parents"], {"pilot": str(study_records.run_folder(self.root, pilot["id"]))})
         self.assertEqual(set(request), {"study_id", "phase", "params", "parents", "seed_note"})
         # The same seed and phase reproduce the same flips.
         again = self.wait(self.launch(seed=11, flips=20))
         self.assertEqual(again["artifact_sha256"]["flips.json"], pilot["artifact_sha256"]["flips.json"])
         # The run list is newest first and scoped to the workspace.
-        self.assertEqual([row["id"] for row in study_runs.runs(self.root, "alpha")], [again["id"], confirm["id"], pilot["id"]])
-        self.assertEqual(study_runs.runs(self.root, "beta"), [])
+        self.assertEqual([row["id"] for row in study_records.runs(self.root, "alpha")], [again["id"], confirm["id"], pilot["id"]])
+        self.assertEqual(study_records.runs(self.root, "beta"), [])
 
     def test_parent_must_be_a_completed_unchanged_run_of_this_workspace(self):
         """A confirm run refuses a failed, foreign, unknown, wrong-phase, path-like or modified parent."""
@@ -348,7 +501,7 @@ class StudyRunTests(unittest.TestCase):
         failed = self.wait(self.launch(behavior="exit_nonzero"))
         self.assertEqual((failed["state"], failed["reason"], failed["exit_code"]), ("failed", "exit_code", 3))
         self.assertIsNone(failed["artifact_sha256"])
-        self.assertIn("failed on purpose", study_runs.detail(self.root, "alpha", failed["id"])["log_tail"])
+        self.assertIn("failed on purpose", study_records.detail(self.root, "alpha", failed["id"])["log_tail"])
         # Failed parent, another workspace's pilot, an unknown ID, the wrong phase key and a path are all refused.
         for parents, workspace in (({"pilot": failed["id"]}, "alpha"), ({"pilot": pilot["id"]}, "beta"),
                                    ({"pilot": "study-run-" + "0" * 32}, "alpha"), ({"confirm": pilot["id"]}, "alpha"),
@@ -359,21 +512,41 @@ class StudyRunTests(unittest.TestCase):
         # A completed run of another phase is not a pilot, and an edited pilot file fails its rehash.
         with self.assertRaisesRegex(ValueError, "not a pilot run"):
             self.launch("confirm", parents={"pilot": confirm["id"]})
-        (study_runs.run_folder(self.root, pilot["id"]) / "flips.json").write_text("{}")
+        (study_records.run_folder(self.root, pilot["id"]) / "flips.json").write_text("{}")
         with self.assertRaisesRegex(IntegrityError, "changed after completion"):
             self.launch("confirm", parents={"pilot": pilot["id"]})
         # The rejected admissions created no run, and the earlier results are still readable.
-        self.assertEqual(len(study_runs.runs(self.root, "alpha")), 3)
-        self.assertEqual(study_runs.detail(self.root, "alpha", confirm["id"])["report"]["phase"], "confirm")
+        self.assertEqual(len(study_records.runs(self.root, "alpha")), 3)
+        self.assertEqual(study_records.detail(self.root, "alpha", confirm["id"])["report"]["phase"], "confirm")
+
+    def test_a_parent_or_request_changed_while_the_run_waits_prevents_the_recipe_starting(self):
+        """A waiting run fails as input_changed when its parent's files or its request differ from admission."""
+        for change in ("report.json", "request.json", None):
+            pilot = self.wait(self.launch(flips=5))
+            with patch.object(study_runs, "_standalone_active", return_value=1):
+                confirm = study_runs.launch(self.root, "alpha", "alice", {
+                    "study_id": "coin-flip", "phase": "confirm", "parents": {"pilot": pilot["id"]}, "queue": True})
+            owner = pilot if change == "report.json" else confirm
+            if change:
+                path = study_records.run_folder(self.root, owner["id"]) / change
+                path.write_text(path.read_text().replace('"fixture"', '"edited"'))
+            self.assertEqual(study_runs.dispatch(self.root), [confirm["id"]])
+            closed = self.wait(confirm)
+            if change:
+                self.assertEqual((closed["state"], closed["reason"]), ("failed", "input_changed"), closed)
+                self.assertIn(change, closed["message"])
+                self.assertFalse((study_records.run_folder(self.root, confirm["id"]) / "flips.json").exists())
+            else:
+                self.assertEqual(closed["state"], "completed", closed)
 
     def test_malformed_report_fails_the_run_and_keeps_its_files(self):
         """A recipe that exits 0 with an invalid report fails as invalid_report; the run page shows why and the files stay."""
         job = self.wait(self.launch(behavior="malformed_report"))
         self.assertEqual((job["state"], job["reason"], job["exit_code"]), ("failed", "invalid_report", 0))
-        view = study_runs.detail(self.root, "alpha", job["id"])
+        view = study_records.detail(self.root, "alpha", job["id"])
         self.assertIsNone(view["report"])
         self.assertIn("missing or unknown fields", view["report_error"])
-        self.assertTrue((study_runs.run_folder(self.root, job["id"]) / "flips.json").is_file())
+        self.assertTrue((study_records.run_folder(self.root, job["id"]) / "flips.json").is_file())
 
     def test_cancel_duplicate_submit_and_retry_preserve_completed_runs(self):
         """Concurrent submits admit one run, cancel is workspace-scoped and repeatable, and earlier results stay verified."""
@@ -410,15 +583,15 @@ class StudyRunTests(unittest.TestCase):
         # The freed slot takes a new run, and the first completed run is unchanged and still verifies.
         retried = self.wait(self.launch(flips=4))
         self.assertEqual(retried["state"], "completed")
-        folder, current = study_runs.get(self.root, "alpha", good["id"])
+        folder, current = study_records.get(self.root, "alpha", good["id"])
         self.assertEqual(current, good)
-        self.assertEqual(study_runs.verify(folder, current), good["artifact_sha256"])
+        self.assertEqual(study_records.verify(folder, current), good["artifact_sha256"])
 
     def test_dead_supervisor_and_wall_time_limit_are_reported(self):
         """A running run whose supervisor lock is free reads as supervisor_lost with its files kept; a slow run times out."""
         # A hand-written running record with a partial file and no supervisor.
         identity = "study-run-" + "a" * 32
-        folder = study_runs.directory(self.root) / identity
+        folder = study_records.directory(self.root) / identity
         folder.mkdir(parents=True)
         (folder / "worker.lock").touch()
         (folder / "partial.json").write_text("{}")
@@ -427,14 +600,68 @@ class StudyRunTests(unittest.TestCase):
         # While something holds worker.lock the run is live; once released it is closed as lost.
         with (folder / "worker.lock").open("a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            self.assertEqual(study_runs.status(folder)["state"], "running")
-        lost = study_runs.status(folder)
+            self.assertEqual(study_records.status(folder)["state"], "running")
+        lost = study_records.status(folder)
         self.assertEqual((lost["state"], lost["reason"]), ("failed", "supervisor_lost"))
         self.assertTrue((folder / "partial.json").is_file())
         # With a 1 s wall-time limit the slow recipe is stopped and the run fails with timeout.
         self.register({"run_timeout_s": 1})
         expired = self.wait(self.launch(behavior="slow"))
         self.assertEqual((expired["state"], expired["reason"]), ("failed", "timeout"))
+        # A run that is past its limit once its inputs are verified does not start its recipe.
+        folder = study_records.run_folder(self.root, expired["id"])
+        write_json(folder / "job.json", {**study_records._read(folder), "state": "queued", "reason": None, "finished_at": None,
+                                         "deadline": time.time()})
+        with (folder / "worker.lock").open("a") as held, patch.object(study_runs.subprocess, "Popen") as start:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            study_runs.supervise(self.root, expired["id"], os.dup(held.fileno()))
+        start.assert_not_called()
+        closed = study_records._read(folder)
+        self.assertEqual((closed["state"], closed["reason"]), ("failed", "timeout"))
+        self.assertIn("before its recipe started", closed["message"])
+
+    def test_a_result_survives_a_failed_write_of_the_final_record(self):
+        """The supervisor repeats the write that closes a run; if it never succeeds, the lost run names its report."""
+        write = study_runs.write_json
+
+        def run(failures):
+            job = self.launch(flips=3)
+            self.wait(job)
+            # Supervise the finished folder once more in this process, from its state before the start.
+            folder = study_records.run_folder(self.root, job["id"])
+            write_json(folder / "job.json", {**study_records._read(folder), "state": "queued", "reason": None,
+                                             "artifact_sha256": None, "finished_at": None})
+            left = [failures]
+
+            def full(path, value, **options):
+                if path.name == "job.json" and value["state"] == "completed" and left[0]:
+                    left[0] -= 1
+                    raise OSError(28, "No space left on device")
+                write(path, value, **options)
+
+            with (folder / "worker.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with patch.object(study_records, "write_json", side_effect=full), \
+                        patch.object(study_records, "FINAL_RETRY_S", (0.01, 0.01)), \
+                        self.assertLogs(study_runs.__name__, "WARNING"):
+                    held = os.dup(lock.fileno())
+                    try:
+                        study_runs.supervise(self.root, job["id"], held)
+                    except OSError:
+                        os.close(held)  # A supervisor process that dies here releases the lock.
+                        raise
+            return folder
+
+        self.assertEqual(study_records.status(run(2))["state"], "completed")
+        with patch.object(study_records, "_save", side_effect=FileNotFoundError()) as save, \
+                patch.object(study_runs.time, "sleep") as sleep, self.assertRaises(FileNotFoundError):
+            study_runs._save_final(self.root / "removed", {"id": "removed"})
+        self.assertEqual((save.call_count, sleep.call_count), (1, 0))  # A removed run is not waited for.
+        with self.assertRaisesRegex(OSError, "No space left"):
+            run(3)
+        lost = study_records.runs(self.root, "alpha")[0]
+        self.assertEqual((lost["state"], lost["reason"]), ("failed", "supervisor_lost"))
+        self.assertIn("valid report", lost["message"])
 
     def test_gpu_study_needs_the_simulation_lease_and_unknown_inputs_are_rejected(self):
         """Unknown studies, extra request fields, a missing interpreter and a held GPU lease each refuse admission."""
@@ -443,7 +670,7 @@ class StudyRunTests(unittest.TestCase):
             study_runs.launch(self.root, "alpha", "alice", {"study_id": "missing", "phase": "pilot"})
         with self.assertRaises(ValueError):
             study_runs.launch(self.root, "alpha", "alice", {"study_id": "coin-flip", "phase": "pilot", "extra": 1})
-        with patch.dict(os.environ, {study_runs.INTERPRETER_ENV: str(self.root / "missing-python")}):
+        with patch.dict(os.environ, {study_records.INTERPRETER_ENV: str(self.root / "missing-python")}):
             with self.assertRaisesRegex(ValueError, "interpreter"):
                 self.launch()
         # A GPU study is refused while other work holds the simulation GPU lease, and leaves no run behind.
@@ -453,7 +680,22 @@ class StudyRunTests(unittest.TestCase):
             fcntl.flock(lease, fcntl.LOCK_EX)
             with self.assertRaisesRegex(ConfigChanged, "GPU is reserved"):
                 self.launch()
-        self.assertEqual(study_runs.runs(self.root, "alpha"), [])
+        self.assertEqual(study_records.runs(self.root, "alpha"), [])
+
+    def test_gpu_study_waits_out_a_status_poll(self):
+        """The status page holds the lock of a free card for a moment. That is no other run."""
+        from dozo.training import gpu_devices
+        self.register(needs_gpu=True)
+        (self.root / "logs").mkdir()
+        cards = [{"index": 0, "uuid": "GPU-free", "name": "RTX", "memory_mib": 24564, "ready": True}]
+        poll = (self.root / "logs/simulation-gpu.lock").open("a")
+        self.addCleanup(poll.close)
+        fcntl.flock(poll, fcntl.LOCK_SH)
+        clock = SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: poll.close())
+        with patch.object(gpu_devices, "inventory", return_value=cards), patch.object(
+                gpu_devices, "simulation_index", return_value=0), patch.object(gpu_devices, "time", clock):
+            run = self.launch()
+        self.assertEqual(self.wait(run)["state"], "completed")
 
     def test_gpu_study_runs_on_the_card_the_operator_assigned_to_simulation(self):
         """A GPU study uses the card set for simulation: refused while it is busy, else run with only that card visible."""
@@ -468,7 +710,7 @@ class StudyRunTests(unittest.TestCase):
             with patch.object(gpu_devices, "simulation_index", return_value=1):
                 done = self.wait(self.launch())
         self.assertEqual(done["state"], "completed")
-        self.assertIn("cuda 'GPU-free-for-simulation'", study_runs.detail(self.root, "alpha", done["id"])["log_tail"])
+        self.assertIn("cuda 'GPU-free-for-simulation'", study_records.detail(self.root, "alpha", done["id"])["log_tail"])
 
 
     # Runs a research component owns --------------------------------------------------------------------
@@ -524,7 +766,7 @@ class StudyRunTests(unittest.TestCase):
         self.assertEqual(self.wait(first)["state"], "cancelled")
         # The cap is free but the component is off: the run keeps waiting and says why.
         self.assertEqual(study_runs.dispatch(self.root), [])
-        _, held = study_runs.get(self.root, "alpha", second["id"])
+        _, held = study_records.get(self.root, "alpha", second["id"])
         self.assertEqual(held["state"], "waiting")
         self.assertIn("switched off", held["message"])
         # Switching RSI back on lets the next dispatch start it.
@@ -546,17 +788,170 @@ class StudyRunTests(unittest.TestCase):
         self.assertEqual(self.wait(first)["state"], "cancelled")
         # The scoped dispatch starts the owned run and does not touch the operator's run.
         self.assertEqual(study_runs.dispatch(self.root, owner_kind="rsi"), [second["id"]])
-        _, held = study_runs.get(self.root, "alpha", standalone["id"])
+        _, held = study_records.get(self.root, "alpha", standalone["id"])
         self.assertEqual((held["state"], held["message"]), ("waiting", "Waiting: held"))
         self.assertEqual(self.wait(second)["state"], "completed")
         # The gateway's unscoped dispatch then starts the operator's run.
         self.assertEqual(study_runs.dispatch(self.root), [standalone["id"]])
         self.assertEqual(self.wait(standalone)["state"], "completed")
 
+    def test_a_run_that_cannot_start_does_not_stop_the_queue_of_another_workspace(self):
+        """The dispatcher states an unexpected error on the run that raised it and starts the runs behind it."""
+        document = coin.registry()
+        document["studies"].append({**document["studies"][0], "id": "broken", "module": "broken_recipe"})
+        self.source.write_text(json.dumps(document))
+        body = {"phase": "pilot", "queue": True}
+        with patch.object(study_runs, "_standalone_active", return_value=1), \
+                patch.object(study_records, "code_revision", return_value={"source": "checkout-runtime", "revision": "a"}):
+            broken = study_runs.launch(self.root, "beta", "bob", {**body, "study_id": "broken"})
+            healthy = study_runs.launch(self.root, "alpha", "alice", {**body, "study_id": "coin-flip"})
+
+        def revision(module):
+            if module == "broken_recipe":
+                raise PermissionError(13, "Permission denied", "/srv/recipes/broken_recipe.py")
+            return {"source": "checkout-runtime", "revision": "a"}
+
+        with patch.object(study_records, "code_revision", side_effect=revision), patch.object(study_runs.subprocess, "Popen"), \
+                self.assertLogs(study_runs.__name__, "ERROR") as logged:
+            self.assertEqual(study_runs.dispatch(self.root), [healthy["id"]])
+            study_runs.dispatch(self.root)
+        self.assertEqual(len(logged.records), 1)  # A repeated reason is not logged on every pass.
+        _, waiting = study_records.get(self.root, "beta", broken["id"])
+        self.assertEqual(waiting["state"], "waiting")
+        self.assertEqual(waiting["message"], "Waiting: could not start (PermissionError).")
+        with patch.object(study_records, "code_revision", return_value={"source": "checkout-runtime", "revision": "a"}), \
+                patch.object(study_runs.subprocess, "Popen"):
+            self.assertEqual(study_runs.dispatch(self.root), [broken["id"]])
+
+    def waiting_sweep(self, workspace, seeds, **extra):
+        """Admit a sweep under a fixed code revision whose runs all wait: ``(sweep ID, run folders)``."""
+        with patch.object(study_runs, "dispatch"), patch.object(study_records, "code_revision", return_value=PINNED):
+            sweep = study_runs.create_sweep(self.root, workspace, "alice", {
+                "study_id": "coin-flip", "phase": "pilot", "vary": {"seed": seeds}, **extra})
+        return sweep["id"], [study_records.run_folder(self.root, run) for run in sweep["runs"]]
+
+    def test_a_computer_that_cannot_start_a_supervisor_costs_one_run_and_keeps_the_failure_limit(self):
+        """A failed process start ends its run, so one pass must not try it with every waiting run."""
+        limited, _ = self.waiting_sweep("alpha", [1, 2, 3], stop_after_failures=1)
+        other, _ = self.waiting_sweep("beta", [1, 2, 3])
+        with patch.object(study_records, "code_revision", return_value=PINNED), \
+                patch.object(study_runs.subprocess, "Popen", side_effect=OSError(35, "Resource temporarily unavailable")), \
+                self.assertLogs(study_runs.__name__, "ERROR"):
+            self.assertEqual(study_runs.dispatch(self.root), [])
+        detail = study_records.sweep_detail(self.root, "alpha", limited)
+        self.assertEqual((detail["state"], detail["counts"]), ("stopped", {"failed": 1, "cancelled": 2}))
+        self.assertEqual(study_records.sweep_detail(self.root, "beta", other)["counts"], {"waiting": 3})
+
+    def test_a_run_folder_that_cannot_be_used_does_not_stop_the_queue_of_another_workspace(self):
+        """A run folder replaced by a link, or one that takes no writes, holds up only its own sweep."""
+        linked, (first,) = self.waiting_sweep("alpha", [1], stop_after_failures=1)
+        shutil.move(first, self.root / "moved")
+        first.symlink_to(self.root / "moved")
+        _, (second,) = self.waiting_sweep("gamma", [1], placement="offline")
+        _, (healthy,) = self.waiting_sweep("beta", [1])
+        save = study_records._save
+
+        def refused(folder, record):
+            if folder == second:
+                raise PermissionError(13, "Permission denied", str(folder))
+            save(folder, record)
+
+        with patch.object(study_records, "code_revision", return_value=PINNED), patch.object(study_runs.subprocess, "Popen"), \
+                patch.object(study_records, "_save", side_effect=refused), \
+                self.assertLogs(study_runs.__name__) as logged:
+            self.assertEqual(study_runs.dispatch(self.root), [healthy.name])
+        self.assertTrue(any(second.name in line for line in logged.output))
+        self.assertEqual(study_records.sweep_detail(self.root, "alpha", linked)["state"], "running")
+        self.assertEqual(study_runs.control_sweep(self.root, "alpha", linked, "cancel")["state"], "cancelled")
+
+    def test_a_slow_version_check_is_not_repeated_for_each_waiting_run(self):
+        """Launches and cancels wait for the lock, so a git call that times out is made once per study and pass."""
+        _, folders = self.waiting_sweep("alpha", [1, 2, 3], max_parallel=3)
+        with patch.object(study_records, "code_revision", side_effect=subprocess.TimeoutExpired("git", 8)) as asked, \
+                self.assertLogs(study_runs.__name__, "ERROR"):
+            self.assertEqual(study_runs.dispatch(self.root), [])
+        self.assertEqual(asked.call_count, 1)
+        for folder in folders:
+            self.assertEqual(study_records._read(folder)["message"], "Waiting: could not start (TimeoutExpired).")
+
+    def test_one_refusal_holds_for_the_runs_with_the_same_study_and_placement(self):
+        """A blocked machine is asked once per pass, every run shows the reason, and other placements still start."""
+        asked = []
+
+        def place(entry, choice):
+            asked.append(choice)
+            if choice == "offline":
+                raise ValueError("Offline cannot take this run: Not answering.")
+            return {"machine": choice, "silence_s": 60}
+
+        body = {"study_id": "coin-flip", "phase": "pilot", "max_parallel": 3}
+        with patch.object(study_runs, "dispatch"):
+            blocked, free = (study_runs.create_sweep(self.root, "alpha", "alice", {
+                **body, "placement": placement, "vary": {"seed": seeds}}) for placement, seeds in (("offline", [1, 2, 3]), ("bench", [4])))
+        self.assertEqual(study_runs.dispatch(self.root, lambda workspace: place), free["runs"])
+        self.assertEqual(asked, ["offline", "bench"])
+        rows = study_records.sweep_detail(self.root, "alpha", blocked["id"])["run_rows"]
+        self.assertEqual({row["message"] for row in rows}, {"Waiting: Offline cannot take this run: Not answering."})
+        self.assertEqual(study_runs.dispatch(self.root, lambda workspace: place), [])
+        self.assertEqual(asked, ["offline", "bench", "offline"])  # The next pass asks again.
+
+    def test_a_failed_state_write_leaves_the_run_waiting(self):
+        """A start that fails after it changed its copy of the record must not publish that copy."""
+        with patch.object(study_runs, "_standalone_active", return_value=1):
+            job = study_runs.launch(self.root, "alpha", "alice", {"study_id": "coin-flip", "phase": "pilot", "queue": True})
+        save = study_records._save
+
+        def full(folder, record):
+            if record["state"] == "queued":
+                raise OSError(28, "No space left on device")
+            save(folder, record)
+
+        with patch.object(study_records, "_save", side_effect=full), self.assertLogs(study_runs.__name__, "ERROR"):
+            self.assertEqual(study_runs.dispatch(self.root), [])
+        _, waiting = study_records.get(self.root, "alpha", job["id"])
+        self.assertEqual((waiting["state"], waiting["deadline"]), ("waiting", None))
+        self.assertEqual(waiting["message"], "Waiting: could not start (OSError).")
+        self.assertEqual(study_runs.dispatch(self.root), [job["id"]])
+        self.assertEqual(self.wait(job)["state"], "completed")
+
+    def test_a_launch_refused_by_an_unexpected_error_leaves_no_run_behind(self):
+        """The dispatcher must not start an experiment whose launch the caller saw fail; a queued one says why it waits."""
+        body = {"study_id": "coin-flip", "phase": "pilot"}
+        for error in (OSError(28, "No space left on device"), KeyError("gpu"), KeyboardInterrupt()):
+            with patch.object(study_records, "interpreter", side_effect=error), self.assertRaises(type(error)):
+                study_runs.launch(self.root, "alpha", "alice", body)
+            self.assertEqual(study_records.runs(self.root, "alpha"), [])
+            self.assertEqual(study_runs.dispatch(self.root), [])
+        # Without a free descriptor the record cannot be read again either.
+        read = patch.object(study_records, "_read", side_effect=OSError(24, "Too many open files"))
+
+        def exhausted(root):
+            read.start()
+            raise OSError(24, "Too many open files")
+
+        with patch.object(study_records, "interpreter", side_effect=exhausted), self.assertRaisesRegex(OSError, "Too many"):
+            try:
+                study_runs.launch(self.root, "alpha", "alice", body)
+            finally:
+                read.stop()
+        self.assertEqual(study_records.runs(self.root, "alpha"), [])
+        with patch.object(study_records, "interpreter", side_effect=OSError(28, "No space left on device")), \
+                self.assertLogs(study_runs.__name__, "ERROR"):
+            queued = study_runs.launch(self.root, "alpha", "alice", {**body, "queue": True})
+        self.assertEqual(queued["state"], "waiting")
+        self.assertEqual(queued["message"], "Waiting: could not start (OSError).")
+        # Once a supervisor runs, a later error keeps the record of that run.
+        study_runs.cancel(self.root, "alpha", queued["id"])
+        with patch.object(study_runs.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")), \
+                self.assertRaises(RuntimeError):
+            self.launch(flips=3)
+        started = study_records.runs(self.root, "alpha")[0]
+        self.assertEqual(self.wait(started)["state"], "completed")
+
     def test_scoped_dispatch_does_not_poll_an_unrelated_supervisor(self):
         """An owner-scoped dispatch neither reads nor closes an operator's run, with or without the live index."""
         # An operator's running record whose supervisor lock is free.
-        folder = study_runs.directory(self.root) / ("study-run-" + "a"*32)
+        folder = study_records.directory(self.root) / ("study-run-" + "a"*32)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "worker.lock").touch()
         row = dict(id=folder.name, workspace="alpha", state="running", study_id="coin-flip")
@@ -567,10 +962,10 @@ class StudyRunTests(unittest.TestCase):
                 write_json(hints / "initialized", {"version": 1})
                 write_json(hints / folder.name, {})
             self.assertEqual(study_runs.dispatch(self.root, owner_kind="rsi", reconcile=rebuild), [])
-            self.assertEqual(study_runs._read(folder), row)
+            self.assertEqual(study_records._read(folder), row)
         # Only an unscoped dispatch closes it as supervisor_lost.
         study_runs.dispatch(self.root)
-        self.assertEqual(study_runs._read(folder)["reason"], "supervisor_lost")
+        self.assertEqual(study_records._read(folder)["reason"], "supervisor_lost")
 
     def test_managed_launch_pins_requested_catalog_and_retries_after_a_failed_write(self):
         """An owned launch checks the catalog revision, leaves nothing after an interrupted write, and its retry is idempotent."""
@@ -588,7 +983,7 @@ class StudyRunTests(unittest.TestCase):
             write_json(path, value)
         with patch.object(study_runs, "write_json", interrupted), self.assertRaisesRegex(OSError, "interrupted"):
             study_runs.launch_managed(*args)
-        self.assertEqual(list(study_runs.directory(self.root).glob("study-run-*")), [])
+        self.assertEqual(list(study_records.directory(self.root).glob("study-run-*")), [])
         # The retry with the same request ID admits the run once and then returns it again.
         with patch.object(study_runs, "_start", side_effect=ConfigChanged("held")):
             job = study_runs.launch_managed(*args)
@@ -601,7 +996,7 @@ class StudyRunTests(unittest.TestCase):
         body = {"study_id": "coin-flip", "phase": "pilot", "params": {"flips": 3}}
         with self.assertRaisesRegex(ValueError, "request ID"):
             study_runs.launch_managed(self.root, "alpha", "rsi-driver", body, OWNER, {})
-        self.assertEqual(study_runs.runs(self.root, "alpha"), [])
+        self.assertEqual(study_records.runs(self.root, "alpha"), [])
 
     def test_public_launch_and_sweep_refuse_a_study_rsi_starts(self):
         """Operators cannot launch or sweep the RSI-managed study, and RSI cannot own a run of an ordinary study."""
@@ -621,7 +1016,7 @@ class StudyRunTests(unittest.TestCase):
             study_runs.create_sweep(self.root, "alpha", "alice", {**body, "vary": {"generation": [0, 1]}})
         with self.assertRaisesRegex(ValueError, "research component"):
             self.owned()  # coin-flip is not a managed study.
-        self.assertEqual(study_runs.runs(self.root, "alpha"), [])
+        self.assertEqual(study_records.runs(self.root, "alpha"), [])
 
     def test_managed_launch_is_local_idempotent_and_pins_its_input_files(self):
         """An owned run stays on the Simulation Computer, is idempotent per request ID, and pins its input files read-only."""
@@ -643,7 +1038,7 @@ class StudyRunTests(unittest.TestCase):
         # Inputs are written read-only with their digests recorded, and the completed run pins the same digests.
         digests = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
         self.assertEqual(job["inputs_sha256"], digests)
-        folder = study_runs.run_folder(self.root, job["id"])
+        folder = study_records.run_folder(self.root, job["id"])
         for name, data in files.items():
             self.assertEqual((folder / name).read_bytes(), data)
             self.assertEqual((folder / name).stat().st_mode & 0o777, 0o444)
@@ -659,14 +1054,14 @@ class StudyRunTests(unittest.TestCase):
         for owner in ({**OWNER, "cap": 0}, {**OWNER, "cap": True}, {"kind": "rsi", "line": OWNER["line"]}, None):
             with self.assertRaises(ValueError, msg=owner):
                 study_runs.launch_managed(self.root, "alpha", "rsi-driver", plain, owner, {})
-        self.assertEqual([row["id"] for row in study_runs.runs(self.root, "alpha")], [job["id"]])
+        self.assertEqual([row["id"] for row in study_records.runs(self.root, "alpha")], [job["id"]])
 
     def test_a_changed_owned_input_prevents_the_recipe_starting(self):
         """An input edited while its owned run waits fails the run as input_changed before the recipe starts."""
         self.manage()
         first = self.owned(behavior="slow")
         second = self.owned(files={"input.json": b"{}"}, flips=3)
-        path = study_runs.run_folder(self.root, second["id"]) / "input.json"
+        path = study_records.run_folder(self.root, second["id"]) / "input.json"
         path.chmod(0o644)
         path.write_bytes(b'{"changed":true}')
         study_runs.cancel(self.root, "alpha", first["id"])
@@ -686,7 +1081,7 @@ class StudyRunTests(unittest.TestCase):
             with self.subTest(linked=linked):
                 with patch.object(study_runs, "_start", side_effect=ConfigChanged("held")):
                     job = self.owned(files={"input.json": b"{}", "other.json": b"{}"})
-                folder = study_runs.run_folder(self.root, job["id"])
+                folder = study_records.run_folder(self.root, job["id"])
                 path = folder / "other.json"
                 path.unlink()
                 if linked:
@@ -721,7 +1116,7 @@ class StudyRunTests(unittest.TestCase):
         content, digest, line = rsi_store.pin_revision(self.root, "alpha", revision)
         job = self.launch(supervisor=revision, flips=3)
         # The pinned bytes match the store, and the run is not owned by RSI.
-        folder = study_runs.run_folder(self.root, job["id"])
+        folder = study_records.run_folder(self.root, job["id"])
         self.assertEqual((folder / "rsi-revision-supervisor.json").read_bytes(), content)
         self.assertEqual((folder / "rsi-revision-supervisor.json").stat().st_mode & 0o777, 0o444)
         self.assertEqual(job["params"]["supervisor"], revision)
@@ -739,7 +1134,7 @@ class StudyRunTests(unittest.TestCase):
         first = self.launch(behavior="slow", supervisor=revision)
         second = study_runs.launch(self.root, "alpha", "alice", {"study_id": "coin-flip", "phase": "pilot", "queue": True,
                                                                  "params": {"supervisor": revision, "flips": 3}})
-        path = study_runs.run_folder(self.root, second["id"]) / "rsi-revision-supervisor.json"
+        path = study_records.run_folder(self.root, second["id"]) / "rsi-revision-supervisor.json"
         path.chmod(0o644)
         path.write_bytes(b"{}")
         study_runs.cancel(self.root, "alpha", first["id"])
@@ -766,7 +1161,7 @@ class StudyRunTests(unittest.TestCase):
                 study_runs.launch(self.root, "alpha", "alice", {**body, "placement": placement})
         with self.assertRaisesRegex(ValueError, "Choose a revision of this workspace."):
             study_runs.launch(self.root, "beta", "alice", body)
-        self.assertEqual(study_runs.runs(self.root, "alpha"), [])
+        self.assertEqual(study_records.runs(self.root, "alpha"), [])
 
     def test_a_revision_study_is_not_launchable_while_rsi_is_off_and_sweeps_refuse_it(self):
         """A study with a revision parameter cannot be swept, and leaves the catalog while RSI is switched off."""
@@ -778,7 +1173,7 @@ class StudyRunTests(unittest.TestCase):
         self.enable(False)
         with self.assertRaises(KeyError):
             study_runs.launch(self.root, "alpha", "alice", body)
-        self.assertEqual(study_runs.runs(self.root, "alpha"), [])
+        self.assertEqual(study_records.runs(self.root, "alpha"), [])
 
     def test_a_plain_launch_keeps_the_job_free_of_pinned_inputs(self):
         """An ordinary launch records no owner, input digests or RSI inputs."""

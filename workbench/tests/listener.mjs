@@ -22,7 +22,7 @@ try {
     await button(page, "Gateway & nodes").click();
     await field(page).waitFor();
   }
-  async function submit(page, name = "Save changes", endpoint = api) {
+  async function submit(page, name = "Save all changes", endpoint = api) {
     const result = page.waitForResponse(res => res.url() === endpoint && res.request().method() === "POST");
     await button(page, name).click();
     return result;
@@ -41,7 +41,7 @@ try {
   assert.equal(initial.active_listen_host, "127.0.0.1");
   assert.equal(await field(page).inputValue(), "*");
   await field(page).fill("");
-  assert.equal(await button(page, "Save changes").isEnabled(), false);
+  assert.equal(await button(page, "Save all changes").isEnabled(), false);
   await field(page).fill("bad.example");
   assert.equal((await submit(page)).status(), 400);
   assert.equal(await field(page).inputValue(), "bad.example");
@@ -67,10 +67,10 @@ try {
   assert.equal(page.url(), initialURL);
   assert.equal((await submit(peer)).status(), 409);
   assert.equal(await field(peer).inputValue(), "127.0.0.1");
-  assert.equal(await button(peer, "Save changes").isEnabled(), false);
+  assert.equal(await button(peer, "Save all changes").isEnabled(), false);
   await button(peer, "Reload listener").click();
   await peer.waitForFunction(() => document.querySelector("input[aria-describedby=gateway-listen-help]")?.value === "::1");
-  assert.equal(await button(peer, "Save changes").isEnabled(), false);
+  assert.equal(await button(peer, "Save all changes").isEnabled(), false);
   // A clean dialog can apply an address saved elsewhere. The original connection receives the result.
   const applied = await submit(peer, "Apply saved address", api + "/apply");
   assert.equal(applied.status(), 200);

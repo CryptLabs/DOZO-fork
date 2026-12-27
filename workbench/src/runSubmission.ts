@@ -18,6 +18,15 @@ async function storageSlot(descriptor: string) {
 
 /** An intent survives reload until its endpoint acknowledges a valid native run ID. */
 export async function submitRun<T>(kind: keyof typeof prefixes, revisions: unknown, body: object, send: (key: string) => Promise<T>): Promise<T> {
+  return submitOnce(kind, prefixes[kind], revisions, body, send);
+}
+
+/** Reconcile a lost reply using the same intent key. Only the request key is ever stored. */
+export function issueCredential<T>(name: string, send: (key: string) => Promise<T>) {
+  return submitOnce("arena-credential", "", null, {name}, send);
+}
+
+async function submitOnce<T>(kind: string, prefix: string, revisions: unknown, body: object, send: (key: string) => Promise<T>) {
   const scope = submissionScope();
   const descriptor = JSON.stringify([scope, kind, revisions, body], (_, value) =>
     value && typeof value === "object" && !Array.isArray(value)
@@ -35,9 +44,9 @@ export async function submitRun<T>(kind: keyof typeof prefixes, revisions: unkno
 
   const result = await send(key);
   const id = (result as {id?: unknown} | null)?.id;
-  const prefix = prefixes[kind];
   if (typeof id !== "string" || !id.startsWith(prefix) || !/^[a-f0-9]{32}$/.test(id.slice(prefix.length))) {
-    throw new Error("The server did not confirm a run ID. Retry to recover this submission.");
+    throw new Error(prefix ? "The server did not confirm a run ID. Retry to recover this submission."
+      : "The server did not confirm a credential ID. Retry with the same name.");
   }
   if (pending.get(slot) === key) pending.delete(slot);
   try { if (sessionStorage.getItem(slot) === key) sessionStorage.removeItem(slot); } catch { /* Storage disabled. */ }

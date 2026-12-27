@@ -4,7 +4,9 @@
 // Reads GET /api/scenes/runs for completed world-bound demonstrations, GET /api/training/vla for recipes,
 // readiness and this experiment's earlier training runs, and GET /api/scenes/worlds/{id} when the source
 // experiment is not the one on screen. The server pins the recordings and checks the workspace and splits.
-import { useRef, useState } from "react";
+import { editorCan } from "../ui/copy";
+import { useAction } from "../write";
+import { useState } from "react";
 import { usePoll } from "../data";
 import { useComputeAllocation } from "../research/ComputeAllocation";
 import { recordHref } from "../research/api";
@@ -13,7 +15,7 @@ import { type VlaIndex, vlaPath } from "../research/vlaApi";
 import { site } from "../site";
 import { Banner, Time } from "../ui";
 import { Select } from "../ui/Select";
-import { liveRun, sceneApi, sceneRequest, type SceneRun } from "./sceneApi";
+import { sceneApi, sceneRequest, type SceneRun } from "./sceneApi";
 import { transferPath, worldScene, type Transfer, type WorldSummary } from "./worldTransfer";
 
 /**
@@ -36,22 +38,22 @@ export type WorldSource = { family_id: string; world_id: string; run_id: string;
  */
 export function WorldTraining({
   current,
+  sources,
+  setSources,
   families,
   writable,
 }: {
   current: Transfer;
+  sources: WorldSource[];
+  setSources: (sources: WorldSource[]) => void;
   families: WorldSummary[];
   writable: boolean;
 }) {
   const [requested, pick] = useState(current.id);
-  const [sources, setSources] = useState<WorldSource[]>([]);
   const [choice, choose] = useState(() => new URLSearchParams(location.search).get("sceneRun") ?? ""),
     [split, setSplit] = useState<WorldSource["split"]>("train");
-  const [job, setJob] = useState(""),
-    [error, fail] = useState(""),
-    [busy, setBusy] = useState(false);
-  // Closes the gap between a click and the busy state so a double click submits once.
-  const active = useRef(false);
+  const [job, setJob] = useState("");
+  const {busy, error, run} = useAction();
   // Read a source experiment other than the current one once (live = false).
   const other = usePoll<Transfer>(
     requested !== current.id ? transferPath + "/" + encodeURIComponent(requested) : null,
@@ -93,8 +95,6 @@ export function WorldTraining({
       !sources.some((s) => (s.family_id === e.family_id && s.world_id === e.world_id) || s.run_id === e.run_id),
   );
   const input = available.find((r) => r.run_id === choice) ?? available[0];
-  const simulationsActive = readings.data?.runs.some(liveRun);
-  const trainingActive = index.data?.runs.some((r) => r.state === "starting" || r.state === "running");
   // Training runs whose recorded sources include this experiment.
   const savedJobs = index.data?.runs.filter((r) => r.scene_input?.sources?.some((source) => source.family_id === current.id)) ?? [];
   const ready =
@@ -109,31 +109,22 @@ export function WorldTraining({
     !!index.lastRead &&
     !readings.error &&
     !readings.delayed &&
-    !!readings.lastRead &&
-    !simulationsActive &&
-    !trainingActive;
+    !!readings.lastRead;
   const hasSplits = sources.some((s) => s.split === "train") && sources.some((s) => s.split === "validation");
   // Submit the run with the site settings revision read just before the write and the VLA index revision the
   // form was built from. Success clears the list and links the new training run.
   async function train() {
-    if (!ready || !hasSplits || active.current || !index.data || !recipe) return;
-    active.current = true;
-    setBusy(true);
-    fail("");
-    try {
+    const vla = index.data?.revision;
+    if (!ready || !hasSplits || !vla || !recipe) return;
+    await run(async () => {
       const settings = await sceneRequest<{ revision: string }>("/api/research/config");
       const result = await submitVlaRun(
         { kind: "finetune", recipe: recipe.id, world_sources: sources, ...compute.request },
-        { settings: settings.revision, vla: index.data.revision },
+        { settings: settings.revision, vla },
       );
       setJob(result.id);
       setSources([]);
-    } catch (e) {
-      fail(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-      active.current = false;
-    }
+    });
   }
   return (
     <section className="world-evaluation" aria-label="Multi-world training">
@@ -252,9 +243,7 @@ export function WorldTraining({
       {(!recipe || !ready) && (
         <p className="label">
           {!index.data || !readings.data ? "Checking training availability…"
-            : simulationsActive ? "A simulation is using the runner. Submit training when it finishes."
-            : trainingActive ? "A training run is active. Wait for it to finish before submitting another."
-            : !index.data.operator ? "A workspace editor can submit training runs."
+            : !index.data.operator ? editorCan("submit training runs")
             : !index.data.readiness.ready ? index.data.readiness.message
             : !recipe ? "No scene training recipe is available on this Simulation Computer."
             : recipe.readiness?.ready === false ? recipe.readiness.message

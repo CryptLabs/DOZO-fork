@@ -5,17 +5,19 @@
 // Editors register a study, save a new revision, check the recipe module on the Simulation Computer and
 // archive or restore a record; each is a POST /api/studies/registry carrying the catalog revision, and a save also
 // carries the record revision it was edited from, so the server refuses a save over a newer revision.
+import { mergeDraft, needsReload, reviewChanges } from "../../write";
 import { useEffect, useRef, useState } from "react";
-import { errorText } from "../../access/api";
+import { errorText, readJson, unavailableRead } from "../../access/api";
 import { usePoll } from "../../data";
 import { site } from "../../site";
 import { Banner, Icon, Time } from "../../ui";
 import { LoadingTableRow } from "../../ui/LoadingState";
 import { Select } from "../../ui/Select";
 import { askToDiscard, reviewDrafts } from "../../navigationDecision";
-import { useDraftNavigationGuard } from "../../ui/useDraftNavigationGuard";
+import { useDraftNavigationGuard } from "../../useDraftNavigationGuard";
 import {
   archiveStudy,
+  catalogPath,
   checkModule,
   orderedJson,
   readParam,
@@ -213,10 +215,15 @@ function StudyImport({ apply }: { apply: (draft: Draft) => void }) {
  * the record revision it was loaded from (null for a new study). The form is inert while either request runs, and
  * the navigation guard is released only once the save succeeded.
  */
-function Editor({ record, catalog, writable, close, saved }: {
+function Editor({ record, catalog, writable, close, saved, changed }: {
+  changed: () => void;
   record: RegistryRecord | null; catalog: Catalog; writable: boolean; close: () => void; saved: (id: string) => void;
 }) {
-  const initial = toDraft(record?.entry);
+  const [updated, setUpdated] = useState<{record: RegistryRecord | null; catalog: string; previous: string} | null>(null);
+  const base = updated?.record ?? record;
+  // Use the recovery snapshot only until polling delivers a newer catalog.
+  const revision = updated?.previous === catalog.revision ? updated.catalog : catalog.revision;
+  const initial = toDraft(base?.entry);
   const [draft, setDraft] = useState<Draft>(initial);
   const [operation, setOperation] = useState<"check" | "save" | null>(null);
   const busy = operation !== null;
@@ -245,10 +252,33 @@ function Editor({ record, catalog, writable, close, saved }: {
     // A local Error (from toStudy) carries its own message; a server refusal has a status and goes through errorText.
     try { await action(); } catch (e) { setProblem(e instanceof Error && !("status" in e) ? e.message : errorText(e)); } finally { setOperation(null); }
   }
-  const verify = () => run("check", async () => setCheck(await checkModule(catalog.revision, draft.module.trim())));
+  const verify = () => run("check", async () => setCheck(await checkModule(revision, draft.module.trim())));
   const save = () => run("save", async () => {
     const study = toStudy(draft);
-    await saveStudy(catalog.revision, study, record?.revision ?? null);
+    try {
+      await saveStudy(revision, study, base?.revision ?? null);
+    } catch (error) {
+      if (!needsReload(error)) throw error;
+      changed();
+      const [latest, registry] = await Promise.all([
+        readJson<Catalog>(catalogPath),
+        readJson<{workspace: RegistryRecord[]}>(registryPath),
+      ]).catch(cause => {
+        if (unavailableRead(cause)) close();
+        throw cause;
+      });
+      if (!latest.can_edit || latest.workspace !== catalog.workspace) return close();
+      const next = registry.workspace.find(item => item.id === study.id) ?? null;
+      // Never let an ID collision turn a new registration into an overwrite.
+      if (!!base !== !!next || next?.archived || (next?.revision === base?.revision && latest.revision === revision)) throw error;
+      if (next) {
+        setDraft(previous => mergeDraft(previous, initial, toDraft(next.entry)));
+        setCheck(null);
+      }
+      setUpdated({record:next, catalog:latest.revision, previous:catalog.revision});
+      setProblem(reviewChanges);
+      return;
+    }
     // The operator may have left the registry while the save was in flight; do not navigate them back.
     if (!editor.current?.isConnected) return;
     committed();
@@ -258,8 +288,9 @@ function Editor({ record, catalog, writable, close, saved }: {
     <form ref={editor} tabIndex={-1} inert={busy} className="card study-editor" aria-label={record ? "Edit " + record.entry.title : "Register a study"} onSubmit={(e) => { e.preventDefault(); if (canSave && dirty) void save(); }}>
       <header className="study-row wrap">
         <div className="study-sweep-title"><h3>{record ? record.entry.title : "Register a study"}</h3>
-          <span className="label">{record ? `Workspace study · revision ${record.revision} → ${record.revision + 1}` : "Workspace study · first revision"}</span></div>
+          <span className="label">{base ? `Workspace study · revision ${base.revision} → ${base.revision + 1}` : "Workspace study · first revision"}</span></div>
       </header>
+      {updated?.record && <details><summary>Current study record</summary><pre style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{JSON.stringify(updated.record.entry, null, 2)}</pre></details>}
       {!record && !dirty && <StudyImport apply={value => {
         setDraft(value);
         setCheck(null);
@@ -312,7 +343,7 @@ function Editor({ record, catalog, writable, close, saved }: {
           <div className="study-row">
             <label className="field"><span>Description</span>
               <textarea className="input" rows={2} aria-label={`Phase ${i + 1} description`} required placeholder="What does this phase do?" value={p.description} onChange={(e) => setPhase(i, { description: e.target.value })} /></label>
-            <button type="button" className="icon-btn" aria-label={`Remove phase ${i + 1}`} disabled={draft.phases.length === 1}
+            <button type="button" className="icon-btn study-remove" aria-label={`Remove phase ${i + 1}`} disabled={draft.phases.length === 1}
               onClick={() => set({ phases: draft.phases.filter((_, j) => j !== i) })}><Icon name="trash" size={14} /></button>
           </div>
         </fieldset>
@@ -352,18 +383,18 @@ function Editor({ record, catalog, writable, close, saved }: {
             <div className="study-row">
               <label className="field"><span>Description</span>
                 <textarea className="input" rows={2} aria-label={`Parameter ${i + 1} description`} value={p.doc} onChange={(e) => setParam(i, { doc: e.target.value })} /></label>
-              <button type="button" className="icon-btn" aria-label={`Remove parameter ${i + 1}`}
+              <button type="button" className="icon-btn study-remove" aria-label={`Remove parameter ${i + 1}`}
                 onClick={() => set({ parameters: draft.parameters.filter((_, j) => j !== i) })}><Icon name="trash" size={14} /></button>
             </div>
           </fieldset>);
       })}
       <button type="button" className="btn sm" onClick={() => set({ parameters: [...draft.parameters, blankParam()] })}><Icon name="plus" size={13} />Add parameter</button>
       {missingRsi && <Banner tone="warn">This study requires the RSI component. Install it before saving or remove the revision parameter.</Banner>}
-      <Banner tone="info">Saving creates revision {record ? record.revision + 1 : 1}. Every run pins the revision it used, so earlier runs keep theirs and stay reproducible.</Banner>
+      <Banner tone="info">Saving creates revision {base ? base.revision + 1 : 1}. Every run pins the revision it used, so earlier runs keep theirs and stay reproducible.</Banner>
       {problem && <Banner tone="danger">{problem}</Banner>}
       <div className="study-actions end">
         <button type="button" className="btn" disabled={busy} onClick={async () => { if (!dirty || await askToDiscard(DISCARD)) close(); }}>Cancel</button>
-        <button type="submit" className="btn primary" disabled={!canSave || !dirty}>{operation === "save" ? "Saving…" : `Save revision ${record ? record.revision + 1 : 1}`}</button>
+        <button type="submit" className="btn primary" disabled={!canSave || !dirty}>{operation === "save" ? "Saving…" : `Save revision ${base ? base.revision + 1 : 1}`}</button>
       </div>
     </form>
   );
@@ -424,7 +455,7 @@ export function StudyRegistry({ catalog, runs, runsStale, writable, refresh, cha
     button.scrollIntoView({ block: "center", inline: "nearest" });
   }, [returnId, catalog, registry.data, registry.error, hasRuns, runs]);
   function openButton(id: string, title: string) {
-    return <button ref={returnId === id ? returnButton : undefined} className="btn sm"
+    return <button ref={returnId === id ? returnButton : undefined} className="btn sm study-row-action"
       aria-label={`Open ${title}`} onClick={() => openStudy(id)}>Open</button>;
   }
   function filterByRuns(checked: boolean) {
@@ -467,14 +498,13 @@ export function StudyRegistry({ catalog, runs, runsStale, writable, refresh, cha
         <header className="card-head">
           <h2>Registered studies</h2>
           <span className="spacer" />
+          <div>
+            <label className="study-row"><input type="checkbox" checked={hasRuns} disabled={!hasRuns && !runs}
+              onChange={e => filterByRuns(e.target.checked)} />Only studies with runs in this workspace</label>
+            {runsStale && <span className="label">{runs ? "Showing the last verified run counts." : "Run counts unavailable."}</span>}
+          </div>
           {writable && !editing && <button className="btn sm primary" onClick={() => setEditing("new")}><Icon name="plus" size={14} />Register a study</button>}
         </header>
-        <p className="label study-registry-note">Each run keeps the workspace study revision it used. Release studies are read-only.</p>
-        <div className="study-registry-note">
-          <label className="study-row"><input type="checkbox" checked={hasRuns} disabled={!hasRuns && !runs}
-            onChange={e => filterByRuns(e.target.checked)} />Only studies with runs in this workspace</label>
-          {runsStale && <span className="label">{runs ? "Showing the last verified run counts." : "Run counts unavailable."}</span>}
-        </div>
         {problem && <Banner tone="danger">{problem}</Banner>}
         {registry.error && <Banner tone="warn">Showing the last verified registry. {registry.error}</Banner>}
         <div className="table-scroll">
@@ -499,8 +529,8 @@ export function StudyRegistry({ catalog, runs, runsStale, writable, refresh, cha
                   <td className="label">{r.revisions.at(-1)!.author} · <Time at={r.revisions.at(-1)!.at} /></td>
                   <td><div className="study-cmp-actions">
                     {!r.archived && openButton(r.id, r.entry.title)}
-                    {writable && !r.archived && <button className="btn sm" onClick={() => void edit(r)}>Edit</button>}
-                    {writable && <button className="btn sm" onClick={() => void toggle(r)}>{r.archived ? "Restore" : "Archive"}</button>}
+                    {writable && !r.archived && <button className="btn sm study-row-action" onClick={() => void edit(r)}>Edit</button>}
+                    {writable && <button className="btn sm study-row-action" onClick={() => void toggle(r)}>{r.archived ? "Restore" : "Archive"}</button>}
                   </div></td>
                 </tr>
               ))}
@@ -518,9 +548,10 @@ export function StudyRegistry({ catalog, runs, runsStale, writable, refresh, cha
               <li key={v.n}><span className="mono">r{v.n}</span><span className="label">{v.author} · <Time at={v.at} /></span></li>))}</ul>
           </details>
         )}
+        <p className="label study-registry-note">Each run keeps the workspace study revision it used. Release studies are read-only.</p>
       </section>
       {editing && catalog?.can_edit && !registry.unavailable && (
-        <Editor key={editing === "new" ? "new" : editing.id + editing.revision} record={editing === "new" ? null : editing} catalog={catalog} writable={writable}
+        <Editor changed={changed} key={editing === "new" ? "new" : editing.id + editing.revision} record={editing === "new" ? null : editing} catalog={catalog} writable={writable}
           close={() => setEditing(null)} saved={(id) => { setEditing(null); changed(); openStudy(id); }} />
       )}
     </div>

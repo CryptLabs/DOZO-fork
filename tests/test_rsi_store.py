@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from dozo.core.records import digest_json
 from dozo.core.research_config import ConfigChanged
 from dozo.data.integrity import IntegrityError
 from dozo.robot_learning.rsi import profile, records, store
@@ -44,7 +45,7 @@ class StoreTest(unittest.TestCase):
         line = self.make()
         self.assertRegex(line["id"], records.LINE_ID.pattern)
         self.assertEqual((line["n"], line["state"], line["generation"], line["current"]), (1, "running", 0, None))
-        self.assertEqual(line["plugin_digest"], records.digest(profile.plugin("example")))
+        self.assertEqual(line["plugin_digest"], digest_json(profile.plugin("example")))
         self.assertEqual(line["profile_revision"], profile.revision())
         self.assertEqual(line["history"][0]["state"], "running")
         self.assertEqual(line["history"][0]["actor"], "editor")
@@ -263,7 +264,7 @@ class StoreTest(unittest.TestCase):
         first = store.add_revision(self.root, "lab", line["id"], ARTIFACT, parent=None, generation=0,
                                    kind="initial", decision=None)
         self.assertRegex(first["id"], records.REVISION_ID.pattern)
-        self.assertEqual(first["sha256"], records.digest(ARTIFACT))
+        self.assertEqual(first["sha256"], digest_json(ARTIFACT))
         path = self.root / "var/dozo/rsi/lab" / line["id"] / "revisions" / (first["id"] + ".json")
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o444)
         record, content = store.revision(self.root, "lab", line["id"], first["id"])
@@ -306,7 +307,7 @@ class StoreTest(unittest.TestCase):
     def test_restored_uses_the_nearest_match_and_stops_before_revisiting_a_revision(self):
         line_id = self.make()["id"]
         first, second, current = (records.new_revision_id() for _ in range(3))
-        digest = records.digest(ARTIFACT)
+        digest = digest_json(ARTIFACT)
         head = ({"id": current, "parent": second, "sha256": digest}, b"")
         ancestor = ({"id": second, "parent": first, "sha256": digest}, b"")
         # Bound the reads so a regression cannot hang the test runner.
@@ -315,7 +316,7 @@ class StoreTest(unittest.TestCase):
         cycle = ({"id": first, "parent": second, "sha256": digest}, b"")
         with patch.object(store, "revision", side_effect=[head, ancestor, cycle]):
             with self.assertRaisesRegex(IntegrityError, "cycle"):
-                store.restored(self.root, "lab", line_id, current, records.digest({}))
+                store.restored(self.root, "lab", line_id, current, digest_json({}))
 
     def test_an_unreadable_line_record_is_an_integrity_error_and_still_has_its_id(self):
         line = self.make()
@@ -342,7 +343,7 @@ class StoreTest(unittest.TestCase):
         # The cap counts the readable lines that have not ended: two of a limit of three leave room for one.
         document = profile.load()
         document["limits"]["max_lines_per_workspace"] = 3
-        with patch.object(profile, "snapshot", return_value=(document, records.digest(document))):
+        with patch.object(profile, "snapshot", return_value=(document, digest_json(document))):
             self.make(title="Third")
             with self.assertRaises(ConfigChanged):
                 self.make(title="Fourth")
@@ -400,7 +401,7 @@ class StoreTest(unittest.TestCase):
         broken = self.make(title="Broken")
         (store._line_dir(self.root, "lab", broken["id"]) / "line.json").write_bytes(b"{")
         content, sha256, owner = store.pin_revision(self.root, "lab", made["id"])
-        self.assertEqual((content, sha256, owner), (records.canonical(ARTIFACT), records.digest(ARTIFACT), line["id"]))
+        self.assertEqual((content, sha256, owner), (records.canonical(ARTIFACT), digest_json(ARTIFACT), line["id"]))
         with self.assertRaises(ValueError):
             store.pin_revision(self.root, "other", made["id"])
         with self.assertRaises(ValueError):
@@ -415,7 +416,7 @@ class StoreTest(unittest.TestCase):
         folder = store.generation_dir(self.root, "lab", line["id"], 2)
         self.assertEqual(folder, self.root / "var/dozo/rsi/lab" / line["id"] / "generations/2")
         sha = store.write_generation_file(self.root, "lab", line["id"], 2, "input.json", {"seed": 1})
-        self.assertEqual(sha, records.digest({"seed": 1}))
+        self.assertEqual(sha, digest_json({"seed": 1}))
         self.assertEqual(records.read_verified(folder / "input.json", sha), {"seed": 1})
         store.write_generation_file(self.root, "lab", line["id"], 2, "carried/library.json", {"cases": []})
         self.assertTrue((folder / "carried/library.json").is_file())

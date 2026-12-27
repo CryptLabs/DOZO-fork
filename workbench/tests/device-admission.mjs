@@ -54,7 +54,7 @@ try {
   };
   await admin.route("**/workbench/site.js", async route => {
     const original = await route.fetch();
-    await route.fulfill({response:original, body:await original.text() + "\nObject.assign(window.dozoSite.ui,{telemetry_poll_ms:160, monitor_poll_ms:160, catalog_poll_ms:650});"});
+    await route.fulfill({response:original, body:await original.text() + "\nObject.assign(window.dozoSite.ui,{telemetry_poll_ms:160, monitor_poll_ms:160, catalog_poll_ms:650, library_poll_ms:4000});"});
   });
   const counts = {monitor:0, telemetry:0, camera:0, research:0};
   page.on("request", request => {
@@ -123,7 +123,11 @@ try {
   await deviceStatus("Camera & arms Not monitored");
   await page.waitForTimeout(450);
   const quiet = {...counts};
-  await page.waitForTimeout(1200);
+  // The collapsed summary reads Compute every half-library interval, at most once per two seconds.
+  await Promise.all([
+    page.waitForRequest(request => new URL(request.url()).pathname === "/api/compute/state", {timeout:5000}),
+    page.waitForTimeout(1200),
+  ]);
   assert.deepEqual([counts.monitor, counts.telemetry, counts.camera], [quiet.monitor, quiet.telemetry, quiet.camera]);
   assert.ok(counts.research > quiet.research, "The Simulation Computer still reports");
   // Monitoring the Onboard Computer again resumes the monitor and restores the camera and Arm channel A.

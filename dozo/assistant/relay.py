@@ -36,6 +36,7 @@ import socket
 import ssl
 import threading
 from urllib.parse import quote, unquote, urlsplit
+from urllib.request import getproxies_environment, proxy_bypass_environment
 
 PATHS = {"anthropic-messages": "/v1/messages", "openai-responses": "/v1/responses",
          "openai-completions": "/v1/chat/completions"}
@@ -148,10 +149,26 @@ def _check(route, method_path, body):
     return parts.path.removeprefix("/v1")
 
 
-def _connect(url):
+def _connect(url, *, hosted):
     """Open an HTTP(S) connection to ``url``'s host without sending anything; redirects are never followed."""
     parts = urlsplit(url)
     if parts.scheme == "https":
+        proxies = getproxies_environment() if hosted else {}
+        proxy = proxies.get("https")
+        if proxy and not proxy_bypass_environment(parts.netloc, proxies):
+            # Only the CONNECT handshake reaches this HTTP proxy. TLS authenticates the original
+            # provider before the workspace key or the prompt is sent.
+            try:
+                target = urlsplit(proxy if "://" in proxy else "http://" + proxy)
+                if (target.scheme != "http" or not target.hostname or target.username is not None
+                        or target.path not in ("", "/") or target.query or target.fragment):
+                    raise ValueError
+                connection = http.client.HTTPSConnection(target.hostname, target.port or 80,
+                                                         timeout=UPSTREAM_TIMEOUT_S, context=ssl.create_default_context())
+                connection.set_tunnel(parts.hostname, parts.port or 443)
+                return connection
+            except ValueError:
+                raise _Refused(502, "Configure an HTTP CONNECT proxy for hosted models.") from None
         return http.client.HTTPSConnection(parts.hostname, parts.port, timeout=UPSTREAM_TIMEOUT_S,
                                            context=ssl.create_default_context())
     if parts.scheme == "http":
@@ -167,12 +184,14 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         """Keep request lines, which name models, out of the gateway log."""
 
-    def _error(self, status, message):
+    def _error(self, status, message, retry_after=None):
         """Answer with the OpenAI-style error object every pinned SDK reads a message from."""
         data = json.dumps({"type": "error", "error": {"type": "relay_error", "message": message}}).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        if retry_after and re.fullmatch(r"[0-9]{1,10}|[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9:]{8} GMT", retry_after):
+            self.send_header("Retry-After", retry_after)
         self.end_headers()
         self.wfile.write(data)
 
@@ -207,7 +226,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _forward(self, route, path, raw):
         """Send the worker's body upstream and stream the answer back unchanged."""
-        connection = _connect(route.upstream)
+        connection = _connect(route.upstream, hosted=route.provider != "local")
         sock = None
         try:
             target = urlsplit(route.upstream).path.rstrip("/") + path
@@ -224,8 +243,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._error(502, f"{route.label} could not be reached." if not route.cancelled.is_set()
                                    else "The run was stopped.")
             if response.status != 200:
-                response.read(65536)
-                return self._error(response.status, f"{route.label} returned HTTP {response.status}.")
+                return self._error(response.status, f"{route.label} returned HTTP {response.status}.",
+                                   response.getheader("Retry-After"))
             self.send_response(200)
             self.send_header("Content-Type", response.getheader("Content-Type") or "text/event-stream")
             self.send_header("Cache-Control", "no-store")

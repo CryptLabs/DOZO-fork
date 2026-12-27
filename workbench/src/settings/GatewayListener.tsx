@@ -3,6 +3,7 @@
 // POST /api/admin/listener/apply. Each write carries the read revision in X-Dozo-Config, so a write over a newer
 // change is rejected with 409. SettingsPage owns the draft through useGatewayListener and saves it with the rest
 // of the dialog; this module draws the fieldset.
+import { needsReload, writeJson } from "../write";
 import { useEffect, useState } from "react";
 import { readJson, unavailableRead } from "../access/api";
 import { Banner } from "../ui";
@@ -60,17 +61,14 @@ export function useGatewayListener(enabled: boolean) {
   const dirty = enabled && listener !== null && draft.trim() !== listener.listen_host;
   async function update(apply: boolean) {
     if (!listener || loadError || loading) throw Error("Gateway listener is unavailable.");
-    const response = await fetch(apply ? endpoint + "/apply" : endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Workcell-Action": "settings", "X-Dozo-Config": listener.revision },
-      body: JSON.stringify(apply ? {} : { listen_host: draft.trim() }),
+    const value = await writeJson<Listener>(apply ? endpoint + "/apply" : endpoint, {
+      action:"settings", headers:{"X-Dozo-Config":listener.revision},
+      body:apply ? {} : {listen_host:draft.trim()},
+    }).catch(error => {
+      if (needsReload(error)) setConflict(true);
+      if (unavailableRead(error)) { setListener(null); edit(""); setLoadError("Gateway listener unavailable."); }
+      throw error;
     });
-    const value = await response.json();
-    if (!response.ok) {
-      if (response.status === 409) setConflict(true);
-      if (unavailableRead(response.status)) { setListener(null); edit(""); setLoadError("Gateway listener unavailable."); }
-      throw Error(value.error || "Could not update the gateway listen address.");
-    }
     setListener(value);
     edit(value.listen_host);
   }

@@ -1,10 +1,10 @@
 # Start here
 
-DOZO: An Open Platform for Physical AI Research. This browser workbench is its operator surface. Select your workspace after signing in. The workbench opens on **Home**. **User guide** opens the chapter for your current page. Use the topic list, full-text search or the language switch to continue.
+DOZO: An Open Platform for Physical AI Research. This browser workbench is its operator surface. Select your workspace after signing in. The workbench opens on **Home**. Open **User guide** from your avatar menu or the phone **Menu** for the chapter on your current page. Use the topic list, full-text search or the language switch to continue.
 
 ## Home
 
-DOZO does not prescribe one path. Start wherever your work starts and open any page from the sidebar. Under the Home title, **Build a scene**, **Prepare data**, **Train a policy** and **Evaluate** open those pages, and **Inspect workcell** appears with workcell access. They are Home's only shortcuts; **Getting started** at the bottom of the sidebar explains each area.
+Use the sidebar to go straight to your work. Under the Home title, **Build a scene**, **Prepare data**, **Train a policy** and **Evaluate** open those pages, and **Inspect workcell** appears with workcell access. For an introduction to each area, open **Getting started** from your account menu on desktop or **Menu** on a phone.
 
 Home is a dashboard of widgets grouped into sections. The widgets read the workspace you have selected. The arrangement belongs to your account. It is stored on the Simulation Computer, so it follows you to another browser or machine. Every signed-in account, viewer or editor, arranges its own Home, and nobody sees or changes another account's arrangement.
 
@@ -19,7 +19,7 @@ Until you save a layout, Home shows the default for your role. The administrator
 | **Activity** | Running work L, Recent runs M, Notifications M | Running work L, Notifications M, Recent runs M |
 | **Compute** | Not shown | GPU M, Machines M |
 | **Results** | Checkpoints M, Benchmark results M, Datasets M, GPU M | Checkpoints M, Benchmark results M, Datasets L |
-| **Get started** | Next step L | Next step L |
+| **Get started** | Next step M | Next step M |
 
 While you use the default, **Get started** moves first when the workspace has no run, scene recording, dataset version or checkpoint yet, and moves last once it has one. While those reads are loading or cannot be read, the sections keep their place, so the page does not jump. A layout you saved is always shown as saved. If your layout cannot be read, Home shows the default under **Your Home layout could not be read. Showing the default.** An installation without accounts shows the administrator default and offers no **Customize**.
 
@@ -56,7 +56,7 @@ Each widget comes in three sizes, and its content changes with the size. **S** t
 
 **Next step** uses the records in this workspace. A completed physics preview counts as a scene recording. If you only have previews, **Record demonstrations** reopens the most recently completed scene so you can record training episodes. Once a **Demonstrations** run finishes with a SHA-256 digest for its manifest, **Start a training run** opens the scene training form. If you already have a numerical dataset version, the training suggestion opens the newest version.
 
-After training, Home suggests **Training → Metrics** for state-dynamics models and **Benchmarks** for fine-tuned policies. The **Compare checkpoints** page needs two fine-tuned policies. Viewers see **Open** followed by the page name because an editor starts the step. While a count is loading or cannot be read, the widget explains why there is no suggestion.
+After training, Home suggests **Training metrics** for state-dynamics models and **Benchmarks** for fine-tuned policies. The **Compare checkpoints** page needs two fine-tuned policies. Viewers see **Open** followed by the page name because an editor starts the step. While a count is loading or cannot be read, the widget explains why there is no suggestion.
 
 - **Compare training curves.** Select a numerical job in **Manage runs** and click **Compare in Metrics**. Home also offers this link under **Benchmark results** if you have only state-dynamics models. The **Compare** selector appears when another run uses the same recipe and dataset version. To create one, choose **New numerical job** in **Manage runs** and reuse both settings.
 - **Test a prediction.** In [Checkpoints](/workbench/#checkpoints), click **Test predictions** under a completed dynamics model that supports inference. Choose a recorded source and transition index, then click **Predict next state**. Compare **Predicted** with **Measured next** in the units shown. You can also open the same dialog with **Manage → Run inference**.
@@ -86,13 +86,25 @@ If your layout was saved from another window or browser after this page read it,
 
 ### The sidebar
 
-The sidebar groups pages by area. Open any page directly under **Simulation**, **Data**, **Training**, **Evaluation**, **Workcell**, **Loops** or **Platform**. **Platform → Jobs** lists the simulation runs, scene recordings, training runs and evaluations of the workspace in one table. On a phone, open **Menu** for the same list. You can also use **Search** to go straight to a page.
+Use **Home** and **Jobs** at the top of the sidebar. **Jobs** brings simulation runs, scene recordings, training runs and evaluations together for the current workspace. Expand **Simulation**, **Data & training**, **Evaluation**, **Research**, **Workcell** or **Platform** for individual pages. On a phone, tap **Menu** for the full list.
 
-Under **Simulation**, choose **Simulation** to launch a task, [Scene editor](/workbench/?studio=scene#simulation) to build a scene or **Run history** to review results. Switch pages in **Data**, **Training** and **Evaluation** the same way. Within a page, use its tabs for specific views, such as **Leaderboards** in **Model arena**.
+Under **Simulation**, choose **Simulation** to launch a task, [Scene editor](/workbench/?studio=scene#simulation) to build a scene or **Run history** to review results. Switch pages in **Data & training** and **Evaluation** the same way. Within a page, use its tabs for specific views, such as **Leaderboards** in **Model arena**.
 
 Larger windows give extra room to the page. On small desktop windows, text, controls and the sidebar scale down one step.
 
-**Loops** lists World transfer, Studies and RSI when they are installed. **World transfer** is its own page with step progress over the current scene draft; **Back to scene editor** returns to the draft. The Workcell group appears only for accounts with workcell access. On an installation without an Onboard Computer it is named **Monitoring** and lists Monitoring and Hardware. Monitoring charts the Simulation Computer. Other accounts never see the camera and arm pages.
+**Research** lists Studies and RSI when installed. **Simulation → World transfer** shows progress for the current scene draft. Choose **Back to scene editor** to return to that draft. The Workcell group appears only for accounts with workcell access. On an installation without an Onboard Computer it is named **Monitoring** and lists Monitoring and Hardware. Monitoring charts the Simulation Computer. Other accounts never see the camera and arm pages.
+
+### Find a page or record
+
+Open **Search** in the top bar or press **Ctrl+K** (**⌘K** on a Mac). Type a name or ID. Matching pages and sections appear first, followed by up to five matches per record type. Use the arrow keys and **Enter** to open a result or **Esc** to close search. If a list could not be searched, reopen search to retry.
+
+Search covers the pages you can open. Try a machine, a Model arena model, an RSI line, an adapter version or a scene recording. You can also find scenes, simulation and training runs, datasets, checkpoints, studies and devices. Platform administrators can search accounts and workspaces. With the field empty, **Recent** shows up to five records you selected in this browser for the current account and workspace, subject to current access.
+
+### Check or stop a job
+
+Open [Jobs](/workbench/#jobs). Use **Find a run** to match a name, ID, owner or machine. Narrow the list by status, type or machine. **Simulation** includes scene recordings. **Evaluation** includes VLA benchmarks. Jobs shows up to 100 recent matches. Open a row for details or use the source page for older records.
+
+An editor can choose **Stop** beside an eligible active job. Check the name and ID, then confirm **Stop** or choose **Keep running**. **Stopping…** means the request is in progress. Check the final status before starting a replacement. If a stop request fails, the row shows the reason.
 
 ## How the lab fits together
 
@@ -110,7 +122,7 @@ The Simulation Computer serves the workbench and records research jobs. An Onboa
 
 ## Finish the basic setup
 
-Open **Getting started** at the bottom of the sidebar. **What each area is for** describes each sidebar group with links to its pages. **Common paths** links the pages for evaluating a checkpoint, comparing models, building a dataset, training a policy, running a study and using the assistant. Platform administrators, and the operator of an installation without accounts, also see **Finish the basic setup**, which checks the account and optional features. Administrators who have yet to enable two-step verification see **1 setup step left** on Home. A solo workspace can run CPU jobs without a local GPU, an assistant provider or another member.
+Open **Getting started** from the account menu, or from **Menu** on a phone. **What each area is for** describes each sidebar group with links to its pages. **Common paths** links the pages for evaluating a checkpoint, comparing models, building a dataset, training a policy, running a study and using the assistant. Platform administrators, and the operator of an installation without accounts, also see **Finish the basic setup**, which checks the account and optional features. Administrators who have yet to enable two-step verification see **1 setup step left** on Home. A solo workspace can run CPU jobs without a local GPU, an assistant provider or another member.
 
 | Step | Done when | Where |
 | --- | --- | --- |
@@ -136,6 +148,12 @@ Providers start off. An editor turns one on in [Research assistant → Settings]
 
 Turning a provider off needs no check. A provider that was on before an upgrade stays on.
 
+### Choose how much conversation the assistant uses
+
+Open the model menu next to the message field. Under **Context**, choose **Auto** to use the provider’s default window. When the model reports its limit, **Auto** shows that token count. A smaller window includes fewer earlier turns and keeps the saved conversation intact. A model with a lower limit uses that limit.
+
+Open **Context usage** to inspect the current estimate and choose **Model and context settings** to adjust it. In **Research assistant → Settings → Models**, set **Context window** separately for **Full-page conversations** and **The window on a page**. The setting belongs to your account. **Let the assistant read the current page** controls page access separately.
+
 ## Follow a scene through training and evaluation
 
 ```mermaid
@@ -148,9 +166,11 @@ flowchart LR
     Review --> Station[Optional supervised station trial]
 ```
 
+Use a browser window at least 720 pixels wide to edit scenes, import assets or make changes in World transfer. In a narrower window, you can still browse the online asset library. If you were editing **Package details**, widen the window again to continue with your draft.
+
 1. Open [Scene editor](/workbench/?studio=scene#simulation), place a robot and objects, and save the scene revision. Under **Scene simulation**, choose **Preview** and click **Run simulation** to check the layout. You can preview scenes and record demonstrations even if a built-in example in [Simulation](/workbench/#simulation) says **This method needs a vision model**. **Run simulation** stays disabled, with the reason beside it, while the Simulation Computer has no usable CUDA GPU. See [Build and run a scene](../scene-studio.en.md).
 2. Choose **Demonstrations**, select the robot and task, then click **Run simulation**. Check the replay and confirm the recording has frames in both the training and validation splits.
-3. Open [Training → Manage runs](/workbench/?view=runs&launch=scene#training) or use **Train from demonstrations** in the scene editor. Choose the recording, a compatible recipe and the GPU allocation. Submit the job and keep its ID, metrics and output checkpoint.
+3. Open [Data & training → Manage runs](/workbench/?view=runs&launch=scene#training) or use **Train from demonstrations** in the scene editor. Choose the recording, a compatible recipe and the GPU allocation. Submit the job and keep its ID, metrics and output checkpoint.
 4. In [Benchmarks](/workbench/#benchmarks) or the scene editor, select the checkpoint and compatible evaluation protocol. Compare measured outcomes across the same scene revision and protocol. A rendered video alone cannot establish a successful grasp.
 5. Reopen [Run history](/workbench/#runs) and the originating training run. Keep the configuration, attempts, measured outcomes and links to artifacts together. [Experiment records](../experiment-records.en.md) explains how to interpret missing or partial evidence.
 

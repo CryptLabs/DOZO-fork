@@ -8,6 +8,15 @@ from dozo.scenes.policy_ipc import await_file, notifications, notify
 
 
 class PolicyNotificationTests(unittest.TestCase):
+    def test_inference_cli_accepts_a_decimal_timeout(self):
+        from unittest.mock import patch
+        from dozo.scenes import policy_inference
+
+        for value in ("600.0", "3.25"):
+            with patch.object(policy_inference, "serve") as serve:
+                policy_inference.main(["run", "model", "digest", "instruction", "20", value, "320", "240"])
+                serve.assert_called_once_with(Path("run"), Path("model"), "digest", "instruction", 20, float(value), 320, 240)
+
     def test_early_and_late_delivery_and_error(self):
         with TemporaryDirectory() as tmp:
             mailbox = Path(tmp)

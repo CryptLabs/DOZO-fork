@@ -291,14 +291,16 @@ def prepare_upgrade(destination, version, revision):
 
 
 def main():
-    """CLI: verify the lock, compare with the latest release, or check out the pin.
+    """CLI: verify the lock, compare with the latest release, or check out a revision.
 
-    ``--checkout PATH`` writes a new git checkout of the locked revision.
-    With no flag, ``verify`` runs against the pins in this directory.
-    Exit status is 0 on success.
+    With no flag, ``verify`` runs against the pins in this directory. ``--checkout PATH`` also writes a
+    new git checkout of the locked revision. ``--checkout-latest PATH`` writes one of the latest release,
+    and ``--prepare-upgrade PATH`` writes the manifest and lock of that release. ``--watch`` compares the
+    pins with it.
 
     Returns:
-        None. Uses ``sys.exit`` on argument or verification failure.
+        int: The exit status. 0 on success, 3 when ``--watch`` finds a change to review. A failed
+        verification raises.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()

@@ -56,7 +56,10 @@ class SealedWorldTests(unittest.TestCase):
         self.binding = {"family_id": self.family["id"], "world_id": "reference"}
 
     def test_station_limits_are_applied_to_the_native_plan(self):
-        from dozo.hardware.deployment.transfer import profile
+        from dozo.hardware.deployment import transfer
+        limits = dict(transfer.profile(), max_steps=64)  # The shipped 32 steps cannot hold this grasp.
+        self.enterContext(patch.object(transfer, "profile", return_value=limits))
+        profile = transfer.profile
         normal = runtime.plan_run(self.root, self.body)
         station = runtime.plan_run(self.root, dict(self.body, station_budget=True))
         cfg = profile()

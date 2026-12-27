@@ -6,9 +6,9 @@ import { useWorkcellAccess } from "../auth";
 import { routeHref } from "../routes";
 import { site, siteLabels, workcellConfigured } from "../site";
 import { Banner, Icon, PanelPending, useToast } from "../ui";
-import { DeviceHistory } from "../ui/DeviceHistory";
-import { Stamp } from "../ui/ConnectedNav";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
+import { DeviceHistory } from "../shell/DeviceHistory";
+import { Stamp } from "../shell/ConnectedNav";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
 import type { DeviceId } from "../hostTelemetry";
 import { useDeviceSelectionDraft } from "./DeviceParticipationSettings";
 import { DeviceBadge, useLabStatus, type StatusRow } from "./labStatus";
@@ -21,16 +21,22 @@ const gib = (bytes: number | null) => bytes == null ? "—" : (bytes / 1024 ** 3
 
 /** One status row: name and detail, the state badge, when it was last seen, then optional actions and extra lines. */
 function Row({ row, actions, extra }: { row: StatusRow; actions?: ReactNode; extra?: ReactNode }) {
-  return <li className="lab-row">
-    <div className="lab-name"><strong>{row.name}</strong>{row.detail && <span className="label">{row.detail}</span>}</div>
-    <DeviceBadge state={row.state} />
-    <div className="lab-times label">
+  return <tr className="lab-row">
+    <th scope="row"><div className="lab-name"><strong>{row.name}</strong>{row.detail && <span className="label">{row.detail}</span>}</div></th>
+    <td><DeviceBadge state={row.state} /></td>
+    <td><div className="lab-times label">
       <Stamp label={row.kind === "machine" ? "Last report" : "Last seen"} at={row.lastSeen} />
       {row.since != null && <Stamp label="State since" at={row.since} />}
-    </div>
-    {actions && <div className="lab-actions">{actions}</div>}
-    {extra}
-  </li>;
+    </div></td>
+    <td>{actions && <div className="lab-actions">{actions}</div>}{extra}</td>
+  </tr>;
+}
+
+function StatusTable({ machines = false, children }: { machines?: boolean; children: ReactNode }) {
+  return <table className="lab-rows" aria-label={machines ? "Machine readings" : "Device readings"}>
+    <thead><tr><th>Name</th><th>Status</th><th>Last reading</th><th>{machines ? "GPUs" : "History and monitoring"}</th></tr></thead>
+    <tbody>{children}</tbody>
+  </table>;
 }
 
 /**
@@ -68,7 +74,7 @@ export function HardwareStatus() {
     const note = row.configurationRequired ? "Configure this stream in the site profile first" : row.key !== "workcell" && on && !values.workcell ? "Paused with " + siteLabels.workcell : on ? "Monitored" : "Not monitored";
     return <label className="lab-switch label">
       {note}
-      <button type="button" role="switch" className="settings-switch" aria-label={"Monitor " + row.name} aria-checked={on}
+      <button type="button" role="switch" className="switch" aria-label={"Monitor " + row.name} aria-checked={on}
         disabled={row.configurationRequired || !admin || busy || !admission.current || conflict} onClick={() => participation.edit(row.key!)}><span /></button>
     </label>;
   };
@@ -82,7 +88,7 @@ export function HardwareStatus() {
         <a className="btn sm" href={routeHref("compute")}><Icon name="chip" size={15} />Open Compute</a>
       </div>
       {!status.machines.length ? <PanelPending label="Reading machine reports…" error={status.error} />
-        : <ul className="lab-rows">{status.machines.map(row => {
+        : <StatusTable machines>{status.machines.map(row => {
           const gpus = row.machine?.sample?.gpus ?? [];
           const names = row.machine?.hardware.gpus ?? [];
           return <Row key={row.id} row={row} extra={<ul className="lab-gpus label">
@@ -93,7 +99,7 @@ export function HardwareStatus() {
               <span className="mono">{gib(gpu.memory_used)} / {gib(gpu.memory_total)} GiB</span>
             </li>)}
           </ul>} />;
-        })}</ul>}
+        })}</StatusTable>}
     </section>
     <section className="card card-pad">
       <div className="card-head hw-head-flat">
@@ -110,11 +116,11 @@ export function HardwareStatus() {
           {(admission.error || conflict) && <Banner tone="warn" action={<button className="btn sm" disabled={busy} onClick={participation.reset}>Reload device settings</button>}>
             {conflict ? "Another session changed device participation. Reload the saved settings to replace this draft." : admission.error}</Banner>}
           {!status.devices.length ? <PanelPending label="Reading device telemetry…" error={status.error} />
-            : <ul className="lab-rows">{status.devices.map(row => <Row key={row.id} row={row} actions={<>
+            : <StatusTable>{status.devices.map(row => <Row key={row.id} row={row} actions={<>
               {row.history && <button type="button" className="btn sm" onClick={() => setHistory({ id: row.history!, label: row.name })}>
                 <Icon name="clock" size={14} />History</button>}
               {switchFor(row)}
-            </>} />)}</ul>}
+            </>} />)}</StatusTable>}
           {participation.dirty && <Banner tone="info" action={<>
             <button type="button" className="btn sm" disabled={busy} onClick={participation.reset}>Discard</button>
             <button type="button" className="btn sm primary" disabled={busy || conflict || !admission.current} onClick={save}>Save</button>

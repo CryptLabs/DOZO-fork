@@ -1,4 +1,5 @@
 // Exercise the installed panel entry points with observable network and image changes.
+import { depthKeys } from "./keyboard.mjs";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { signInFixture } from "./gateway-login.mjs";
@@ -111,7 +112,7 @@ try {
   assert.equal(archiveReads, 0);
 
   await page.goto(research + "/workbench/?panel=instruments");
-  await page.getByRole("tab",{name:"Arms"}).waitFor();
+  await page.getByRole("button",{name:"Arms"}).waitFor();
   assert.equal(archiveReads, 0);
   const joint = page.getByRole("row").filter({hasText:"Arm channel A"}).locator("td").first();
   await page.waitForFunction(() => document.querySelector('.joint-table tr:last-child td')?.textContent === "1.0°");
@@ -167,7 +168,7 @@ try {
     return route.fulfill({json:{runs:taskMode === "empty" ? [] : [record]}});
   });
   const task = page.waitForRequest(r => new URL(r.url()).pathname === "/api/tasks");
-  await page.getByRole("tab",{name:"Task",exact:true}).click();
+  await page.getByRole("button",{name:"Task",exact:true}).click();
   await task;
   const taskRow = page.getByText(/1\.0 s ·/);
   await taskRow.waitFor();
@@ -188,10 +189,10 @@ try {
   await page.getByText("This record is unavailable.").waitFor();
   assert.equal(await taskRow.count(), 0);
   const archive = page.waitForRequest(r => new URL(r.url()).pathname === "/api/telemetry" && !new URL(r.url()).search);
-  await page.getByRole("tab",{name:"Trends"}).click();
+  await page.getByRole("button",{name:"Trends"}).click();
   await archive;
   const tasksAtClose = taskReads;
-  await page.getByRole("tab",{name:"Arms"}).click();
+  await page.getByRole("button",{name:"Arms"}).click();
   const historyAtClose = archiveReads;
   const interval = await page.evaluate(() => Math.max(window.dozoSite.ui.tasks_poll_ms, window.dozoSite.ui.telemetry_poll_ms));
   await page.waitForTimeout(interval + 300);
@@ -213,6 +214,7 @@ try {
   await page.waitForFunction(() => document.querySelector(".camera-stats div:nth-child(3) dd")?.textContent === "2.0fps");
   await page.getByRole("button",{name:"Inspect a frame"}).click();
   await page.getByLabel("Frozen metric depth").waitFor();
+  await depthKeys(page);
   monitorDenied = true;
   await page.getByText("Workcell access required",{exact:true}).waitFor();
   assert.equal(await page.getByLabel("Frozen metric depth").count(), 0);

@@ -3,7 +3,8 @@
 // permanently delete its weights; every change is a PUT to /api/training/checkpoints/{id} that carries the loaded
 // weights' digest and card revision, so a change made elsewhere in the meantime is rejected rather than overwritten.
 // Viewers see the same dialog read-only. A completed dynamics model can also run inference or start a fine-tune.
-import { useDraftNavigationGuard } from "../../ui/useDraftNavigationGuard";
+import { useDraftNavigationGuard } from "../../useDraftNavigationGuard";
+import { writeJson } from "../../write";
 import { useState } from "react";
 import { useToast, Banner, Dialog, Icon, Time } from "../../ui";
 import { NumericalInference } from "../NumericalInference";
@@ -112,24 +113,13 @@ export function CheckpointDetails({
   async function save(changes: Partial<Card> | "purge") {
     setBusy(true);
     try {
-      const resp = await fetch(path + "/" + item.id, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Workcell-Action": "train",
-          "X-Dozo-Config": catalog.revision,
+      await writeJson(path + "/" + item.id, {
+        method:"PUT", action:"train", headers:{"X-Dozo-Config":catalog.revision},
+        body:{
+          digest:base.digest, revision:base.card.revision,
+          ...(changes === "purge" ? {action:"purge", confirmation, bytes:base.bytes} : {changes}),
         },
-        body: JSON.stringify({
-          digest: base.digest,
-          revision: base.card.revision,
-          ...(changes === "purge"
-            ? { action: "purge", confirmation, bytes: base.bytes }
-            : { changes }),
-        }),
       });
-      const result = await resp.json();
-      if (!resp.ok)
-        throw new Error(result.error || "Checkpoint update failed.");
       onReload();
       finish();
     } catch (e) {

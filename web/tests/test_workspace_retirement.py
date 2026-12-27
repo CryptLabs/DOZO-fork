@@ -16,7 +16,7 @@ from dozo.core import research_components
 from dozo.core.records import write_json
 from dozo.core.workspace_settings import WorkspaceSettings
 from dozo.model_arena import jobs
-from dozo.robot_learning.evaluation import study_registry, study_runs
+from dozo.robot_learning.evaluation import study_records, study_registry, study_runs
 from dozo.robot_learning.rsi import profile, store
 from dozo.scenes.worlds import WorldStore
 from resource_catalog import ResourceCatalog
@@ -67,14 +67,17 @@ class WorkspaceRetirementTests(unittest.TestCase):
         from simulation_catalog import get_catalog
         self.enterContext(configured_catalog())
         self.enterContext(patch.object(fixture.Research, "gpu_status", return_value={"ready": True}))
-        child = self.enterContext(patch("preview_server.subprocess.Popen", side_effect=OSError("Cannot spawn")))
+        child = self.enterContext(patch("launch_api.subprocess.Popen", side_effect=PermissionError(13, "Cannot spawn", "/srv/private/launcher")))
         (self.root / "logs").mkdir(exist_ok=True)
 
         def launch(workspace):
             headers = {"X-Workcell-Action": "launch", "X-Dozo-Workspace": workspace,
                        "X-Dozo-Sim-Config": get_catalog()["revision"]}
-            return self.call(self.research, "/api/launch", "POST", token=self.admin,
-                             headers=headers, data={"preset": "mujoco"})[0]
+            status, _, payload = self.call(self.research, "/api/launch", "POST", token=self.admin,
+                                           headers=headers, data={"preset": "mujoco"})
+            if status == 503:
+                self.assertEqual(json.loads(payload), {"error": "The simulation could not start. See the service log."})
+            return status
 
         observed = []
 
@@ -84,7 +87,7 @@ class WorkspaceRetirementTests(unittest.TestCase):
             observed.append(self.catalog.entry("run", run["id"])["publication"])
             raise OSError("Cannot write report")
 
-        with patch("preview_server.publish_submission", interrupt), patch.object(self.research, "handle_error"):
+        with patch("launch_api.publish_submission", interrupt), patch.object(self.research, "handle_error"):
             self.assertEqual(launch("alpha"), 500)
         self.assertEqual(observed, ["preparing"])
         child.assert_not_called()
@@ -99,6 +102,8 @@ class WorkspaceRetirementTests(unittest.TestCase):
         self.assertFalse(saved["archived"])
         report = json.loads((self.root / "logs" / (saved["id"] + ".json")).read_bytes())
         self.assertEqual((report["id"], report["state"]), (saved["id"], "failed"))
+        self.assertEqual(report["error"], "The simulation could not start. See the service log.")
+        self.assertNotIn("/srv/private", json.dumps(report))
         self.blocked("beta")
         child.side_effect = None
         self.assertEqual(launch("beta"), 202)
@@ -121,7 +126,7 @@ class WorkspaceRetirementTests(unittest.TestCase):
         self.assertEqual(sweep["counts"], {"waiting": 2})
         self.blocked()
         self.assertTrue(self.accounts.valid_owner("alpha", "member"))
-        self.assertEqual(study_runs.sweep_detail(self.root, "alpha", sweep["id"]), sweep)
+        self.assertEqual(study_records.sweep_detail(self.root, "alpha", sweep["id"]), sweep)
         self.assertFalse(self.catalog.has_resources("beta"))
         study_registry.save_study(self.root, "beta", "admin", dict(coin.STUDY, id="saved"), None)
         study_registry.archive_study(self.root, "beta", "saved", True, 1)
@@ -131,14 +136,14 @@ class WorkspaceRetirementTests(unittest.TestCase):
         with patch.object(study_runs, "_start", side_effect=study_runs.ConfigChanged("busy")):
             status, job = self.submit("runs", RUN)
         self.assertEqual((status, job["state"]), (202, "waiting"))
-        with patch.object(study_runs, "status", side_effect=AssertionError("unexpected supervisor poll")):
+        with patch.object(study_records, "status", side_effect=AssertionError("unexpected supervisor poll")):
             self.blocked()
             self.manage("delete_workspace", id="beta")
         study_runs.cancel(self.root, "alpha", job["id"])
         self.blocked()
 
     def test_linked_study_volume_protects_owner_without_following_individual_links(self):
-        runs = study_runs.directory(self.root)
+        runs = study_records.directory(self.root)
         runs.mkdir(parents=True, exist_ok=True)
         volume = runs.rename(self.root / "study-volume")
         runs.symlink_to(volume, target_is_directory=True)
@@ -149,7 +154,7 @@ class WorkspaceRetirementTests(unittest.TestCase):
         job = runs / ("study-run-" + "2" * 32)
         job.mkdir()
         (job / "job.json").write_text('{"workspace":"alpha"}')
-        self.assertFalse(study_runs.has_records(self.root, "beta"))
+        self.assertFalse(study_records.has_records(self.root, "beta"))
         self.blocked()
         volume.rename(self.root / "offline-volume")
         with self.assertRaisesRegex(ValueError, "Could not verify ownership"):
@@ -175,11 +180,11 @@ class WorkspaceRetirementTests(unittest.TestCase):
             self.assertEqual(request.result()[0], 202)
 
     def test_retirement_wins_after_session_check_before_admission(self):
-        from study_api import read_body
+        from study_api import request_body
         def retire(*args):
             self.manage("delete_workspace", id="alpha")
-            return read_body(*args)
-        with patch("study_api.read_body", retire):
+            return request_body(*args)
+        with patch("study_api.request_body", retire):
             self.assertEqual(self.submit("sweeps", SWEEP)[0], 403)
         self.assertFalse(self.catalog.has_resources("alpha"))
         self.assertFalse(self.accounts.valid_owner("alpha", "admin"))

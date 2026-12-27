@@ -3,7 +3,7 @@
 }
 
 /* Keep the original layout on phones and touch screens, including after a desktop resize. */
-@media (min-width: 761px) and (any-pointer: fine) {
+@media (width >= 720px) and (any-pointer: fine) {
   dialog[open][data-window-size] {
     width: clamp(400px, var(--window-width), 920px);
     max-width: calc(100vw - 32px);
@@ -26,11 +26,11 @@
 
   .window-resize {
     position: absolute;
-    z-index: 5;
+    z-index: var(--z-raised);
     right: 0;
     bottom: 0;
-    width: 22px;
-    height: 22px;
+    width: var(--target-min);
+    height: var(--target-min);
     padding: 0;
     display: grid;
     place-items: center;

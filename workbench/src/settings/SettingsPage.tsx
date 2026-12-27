@@ -8,10 +8,11 @@
 //   PUT /api/research/config under the read revision (X-Dozo-Config).
 // - Gateway & nodes and Sign-in policy (platform administrators): GatewayListener, NodeReclamation and
 //   FactoryLoginPolicy, each with its own endpoint and revision.
-import { NodeReclamation } from "./NodeReclamation";
+import { needsReload, writeJson } from "../write";
+import { NodeReclamation, useNodePolicy } from "./NodeReclamation";
 import { useWorkspaceDefaults, WorkspaceDefaults } from "./WorkspaceDefaults";
 import { statusHref } from "../hardware/libraryApi";
-import { readJson, unavailableRead } from "../access/api";
+import { errorText, readJson, unavailableRead } from "../access/api";
 import { useMonitorReading, useMonitorReadStatus } from "../spatial/workcellReadings";
 import { baseCount, calibratedBases } from "../spatial/sceneObservation";
 import { useAuth, useWorkcellAccess } from "../auth";
@@ -22,7 +23,7 @@ import { Banner, Dialog, Icon, Segmented, StatusBadge, useToast, type IconName }
 import { getPreferences, savePreferences, usePreferences, type Preferences } from "../ui/preferences";
 import type { EntrySection } from "./SettingsHost";
 import { ConfirmAction } from "../ui/ConfirmAction";
-import { useDraftNavigationGuard } from "../ui/useDraftNavigationGuard";
+import { useDraftNavigationGuard } from "../useDraftNavigationGuard";
 import { LoadingState } from "../ui/LoadingState";
 import { changes, SharedDefaults, type Edits, type SharedSnapshot } from "./SharedDefaults";
 import { GatewayListener, useGatewayListener } from "./GatewayListener";
@@ -52,11 +53,11 @@ const components: [Component, string, string, string][] = [
 const equal = (a: Preferences, b: Preferences) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * The Settings dialog: a tab list grouped as Personal, Lab and Site administration, and one footer with Save changes.
+ * The Settings dialog: a tab list grouped as Personal, Lab and Site administration, and one footer with Save all changes.
  * - `initialSection`: the tab to open on. `close`: SettingsHost's close, which restores focus and the page scroll.
  *
- * Save commits each dirty part in turn: workspace defaults first (they are checked against the current site revision),
- * then the sign-in policy, the listen address, the site defaults and last the browser preferences. When a part fails,
+ * Save commits each dirty part in turn: workspace defaults and the node idle policy first (they are checked against the
+ * current site revision), then the sign-in policy, the listen address, the site defaults and last the browser preferences. When a part fails,
  * the error names the parts already saved. Save stays disabled, with a title that says why, while a part is loading,
  * failed to load, conflicts with a newer revision or has an invalid value. Close, Escape, browser Back and in-app
  * navigation all ask before discarding unsaved changes, and do nothing while a save is running.
@@ -83,12 +84,20 @@ export default function SettingsPage({ close, initialSection }: { initialSection
   const busy = saving || applying;
   const [reload, retry] = useState(0), [conflict, setConflict] = useState(false);
   const [loading, setLoading] = useState(false);
+  const nodes = useNodePolicy(auth.admin && section === "network", snapshot?.config.revision, () => setConflict(true));
   // Browser preferences: `originalPrefs` is what the draft started from and `current` what is saved now. Another tab
   // that saves while this draft is edited is a conflict, resolved by Use current preferences.
   const localDirty = !equal(prefs, originalPrefs);
   const localConflict = localDirty && !equal(current, originalPrefs);
-  const sharedDirty = Object.keys(draft).length > 0, dirty = workspace.dirty || sharedDirty || localDirty || listener.dirty || policy.dirty;
-  const cannotSave = !dirty || busy || (workspace.dirty && (workspace.disabled || workspace.conflict))
+  const sharedDirty = Object.keys(draft).length > 0;
+  const modified: Partial<Record<Section, boolean>> = {
+    viewer: localDirty, research: workspace.dirty, site: sharedDirty,
+    network: nodes.dirty || listener.dirty, signin: policy.dirty,
+  };
+  const sections = groups.flatMap(([, items]) => items.filter(([id]) => modified[id]).map(([, name]) => name));
+  const dirty = sections.length > 0;
+  const status = dirty ? "Unsaved changes in " + (sections.length === 1 ? sections[0] : sections.length + " sections") : "All changes saved";
+  const cannotSave = !dirty || busy || (workspace.dirty && (workspace.disabled || workspace.conflict)) || (nodes.dirty && (nodes.cannotSave || loading))
     || policy.conflict || localConflict || conflict || (sharedDirty && (loading || !!loadError)) || (policy.dirty && (!!policy.error || policy.loading))
     || (listener.dirty && (listener.loading || !!listener.loadError || listener.conflict || !listener.draft.trim()));
 
@@ -133,35 +142,33 @@ export default function SettingsPage({ close, initialSection }: { initialSection
     });
     fail("");
   }
-  // `workspaceOnly` is the Research defaults tab's own Save, which commits only the workspace overrides.
-  async function save(workspaceOnly = false) {
-    if (busy || (!workspaceOnly && cannotSave)) return;
+  // `only` is a tab's own Save, which commits that part alone: the workspace overrides or the node idle policy.
+  async function save(only?: "workspace" | "nodes") {
+    if (busy || (!only && cannotSave)) return;
     fail(""); setSaving(true);
     const committed: string[] = [];
     try {
-      const body = !workspaceOnly && snapshot && sharedDirty ? changes(snapshot.config, draft) : null;
-      // Workspace overrides depend on the current site revision. Commit them before changing it.
-      if (workspace.dirty) {
+      const body = !only && snapshot && sharedDirty ? changes(snapshot.config, draft) : null;
+      // Workspace overrides and the node policy depend on the current site revision. Commit them before changing it.
+      if (workspace.dirty && only !== "nodes") {
         await workspace.save();
         committed.push("Workspace defaults saved.");
       }
-      if (workspaceOnly) return;
+      if (nodes.dirty && only !== "workspace") { await nodes.save(); committed.push("Node policy saved."); }
+      if (only) return;
       if (policy.dirty) { await policy.save(); committed.push("Sign-in policy saved."); }
       if (listener.dirty) {
         await listener.save();
         committed.push("Gateway listen address saved.");
       }
       if (snapshot && body) {
-        const res = await fetch("/api/research/config", {
-          method: "PUT", headers: { "Content-Type": "application/json", "X-Workcell-Action": "settings", "X-Dozo-Config": snapshot.config.revision },
-          body: JSON.stringify(body),
+        const config = await writeJson<SharedSnapshot["config"]>("/api/research/config", {
+          method:"PUT", action:"settings", headers:{"X-Dozo-Config":snapshot.config.revision}, body,
+        }).catch(error => {
+          if (unavailableRead(error)) { setSnapshot(null); setDraft({}); loadFailed("Site defaults unavailable."); }
+          if (needsReload(error)) setConflict(true);
+          throw error;
         });
-        const config = await res.json();
-        if (!res.ok) {
-          if (unavailableRead(res.status)) { setSnapshot(null); setDraft({}); loadFailed("Site defaults unavailable."); }
-          if (res.status === 409) setConflict(true);
-          throw Error(config.error || "Save failed (" + res.status + ")");
-        }
         setSnapshot({ ...snapshot, config }); setDraft({}); committed.push("Site defaults saved.");
         // Research settings readers elsewhere in the workbench reread on this event.
         window.dispatchEvent(new CustomEvent("dozo:research-settings-saved", { detail: config.revision }));
@@ -172,7 +179,7 @@ export default function SettingsPage({ close, initialSection }: { initialSection
       }
       toast({ tone: "success", title: "Settings saved" });
     } catch (err) {
-      fail([...committed, String(err instanceof Error ? err.message : err)].join(" "));
+      fail([...committed, errorText(err)].join(" "));
     } finally { setSaving(false); }
   }
 
@@ -184,27 +191,29 @@ export default function SettingsPage({ close, initialSection }: { initialSection
       await listener.apply();
       toast({ tone: "success", title: "Gateway listen address applied" });
     } catch (err) {
-      fail(String(err instanceof Error ? err.message : err));
+      fail(errorText(err));
     } finally { setApplying(false); }
   }
 
   return <>
     <Dialog open wide resizable title="Settings" icon="sliders" onClose={leave} footer={<>
-      <span className="label" role="status">{dirty ? "Unsaved changes" : "All changes saved"}</span>
+      <span className="label" role="status">{status}</span>
       <span className="spacer" />
       <button className="btn" onClick={leave} disabled={busy}>Close</button>
       {/* Components is read-only; Save shows there only for edits left on another tab. */}
       {(section !== "components" || dirty) && <button className="btn primary" onClick={() => void save()} disabled={cannotSave}
         title={cannotSave && !busy ? (dirty ? "Settings are still loading or need attention before saving." : "No unsaved changes.") : undefined}>
-        {saving ? "Saving…" : "Save changes"}
+        {saving ? "Saving…" : "Save all changes"}
       </button>}
     </>}>
       <div className="settings-frame">
         <nav className="settings-tabs" aria-label="Settings sections">
           {groups.filter(([, items]) => items.length).map(([group, items]) => <div className="settings-group" role="group" aria-label={group} key={group}>
             <span className="settings-group-label" aria-hidden="true">{group}</span>
-            {items.map(([id, label, icon]) => <button key={id} type="button" className="nav-link" aria-pressed={section === id} onClick={() => tab(id)}>
+            {items.map(([id, label, icon]) => <button key={id} type="button" className="nav-link" aria-label={label}
+              aria-describedby={modified[id] ? "settings-unsaved-" + id : undefined} aria-pressed={section === id} onClick={() => tab(id)}>
               <Icon name={icon} size={15} />{label}
+              {modified[id] && <span id={"settings-unsaved-" + id} className="settings-edited" role="img" aria-label="Unsaved changes" />}
             </button>)}
           </div>)}
         </nav>
@@ -224,14 +233,16 @@ export default function SettingsPage({ close, initialSection }: { initialSection
                 onChange={(clock) => setPrefs({ ...prefs, clock })} options={[["utc", "UTC"], ["local", "Local"]]} /></Row>
               <Row title="Notifications">
                 <span className="label">What reaches you and this browser, set on the Notifications page</span>
-                <a className="btn sm" href={routeHref("notifications")}>Notification preferences</a>
+                <a className="btn sm" href={routeHref("notifications").replace("#", "?view=preferences#")}>Notification preferences</a>
               </Row>
               {auth.status === "signed-in" && <Row title="Password and authenticator">
                 <span className="label">Managed on Account & access</span>
                 <a className="btn sm" href={routeHref("access")}>Account & access</a>
               </Row>}
             </fieldset>}
-            {section === "research" && <WorkspaceDefaults state={workspace} busy={busy} onSave={() => void save(true)} clearError={() => fail("")} />}
+            {section === "research" && <p className="label settings-scope">Applies to everyone in this workspace.</p>}
+            {section === "signin" && <p className="label settings-scope">Applies to everyone signing in to this site.</p>}
+            {section === "research" && <WorkspaceDefaults state={workspace} busy={busy} onSave={() => void save("workspace")} clearError={() => fail("")} />}
             {section === "site" && <>
               <p className="label settings-scope">Shared by both workbenches. New experiments record the saved revision.</p>
               {loadError && <Banner tone="warn" action={<button className="btn sm" onClick={() => retry((v) => v + 1)}>Retry</button>}>{snapshot ? "Showing the last verified defaults. " : ""}{loadError}</Banner>}
@@ -243,8 +254,8 @@ export default function SettingsPage({ close, initialSection }: { initialSection
             {section === "devices" && <Devices operator={snapshot?.operator}>{null}</Devices>}
             {section === "components" && <Components admin={administrator} />}
             {section === "network" && auth.admin && <>
-              <p className="label settings-scope">How the research gateway listens and when idle research nodes are released.</p>
-              <NodeReclamation configRevision={snapshot?.config.revision} />
+              <p className="label settings-scope">Applies to the gateway and research nodes across this site.</p>
+              <NodeReclamation state={nodes} busy={busy} blocked={loading || conflict} onSave={() => void save("nodes")} clearError={() => fail("")} />
               <GatewayListener state={listener} busy={busy} dirty={dirty} applying={applying} onApply={applyListener}
                 onEdit={value => { fail(""); listener.edit(value); }} onReload={() => { fail(""); listener.reload(); }} />
             </>}
@@ -254,7 +265,7 @@ export default function SettingsPage({ close, initialSection }: { initialSection
       </div>
     </Dialog>
     {confirm && <ConfirmAction title="Discard unsaved changes?" onCancel={() => setConfirm(false)} onConfirm={close}>
-      Your saved settings stay in effect until you choose Save changes.
+      {status}. Your saved settings stay in effect until you choose Save all changes.
     </ConfirmAction>}
   </>;
 }
@@ -266,11 +277,11 @@ function Components({ admin }: { admin: boolean }) {
   if (!installed) return <p className="label settings-scope">This release does not report its research components.</p>;
   return <>
     <p className="label settings-scope">Research runtimes installed on the {siteLabels.research}. A release chooses them when it is deployed.
-      {admin ? <> To enable one, run its command in the DOZO checkout on the {siteLabels.research}. The release keeps the installed components and adds that one.</>
+      {admin ? <> To enable one, run its command in the DOZO checkout you deploy from. The release keeps the installed components and adds that one.</>
         : "An administrator installs the others."}</p>
     {components.map(([key, name, detail, pages]) => <div className="settings-component" key={key}>
       <Row title={name}>
-        <span className="label">{detail} Pages: {pages}.</span>
+        <span className="label settings-description">{detail} Pages: {pages}.</span>
         <StatusBadge status={installed[key] ? "online" : "readonly"} label={installed[key] ? "Installed" : "Not installed"} />
       </Row>
       {!installed[key] && admin && <Command name={name} text={"python3 scripts/deploy_project.py simulation --deploy --research-components " + components
@@ -306,7 +317,7 @@ function Devices({ operator, children }: { operator?: boolean; children: ReactNo
   const registered = calibratedBases(monitor?.scene);
   const {error, pending} = useMonitorReadStatus();
   return <>
-    <p className="label settings-scope">Deployment information. Machine and device status, connection history and device participation are on Hardware → Status.</p>
+    <p className="label settings-scope">Site-wide deployment information. Machine and device status, connection history and device participation are on Hardware → Status.</p>
     {mayObserve && error && <Banner tone="warn">Workcell monitor unavailable. Calibration details may be out of date.</Banner>}
     <Row title="Hardware status"><span className="label">Every machine, GPU and device from one status source</span>
       <a className="btn sm" href={statusHref()}>Open Hardware status</a></Row>

@@ -1,16 +1,53 @@
 """Precommit paired native evaluations and count every scheduled cell."""
+import ast
 from itertools import product
 import random
 import re
 
-from dozo.core.paths import CONFIG_DIR
+from dozo.core.paths import CONFIG_DIR, PACKAGE_ROOT
 from dozo.data.integrity import digest_json, file_hash
 from pathlib import Path
+from .tasks import GraspYellowCube
 from .worlds import WorldConflict, selected_scene
 
 
-def evaluator_revision():
-    return digest_json([file_hash(Path(__file__).with_name(name)) for name in ("tasks.py", "grasp_evidence.py", "policy_rollout.py", "policy_artifacts.py")])
+EVALUATOR_SCHEMA = "dozo.scene.evaluator.v3"
+
+
+def _source_digest(path):
+    """Ignore formatting, comments and leading docstrings on the pinned Python version."""
+    tree = ast.parse(path.read_bytes())
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if ast.get_docstring(node, clean=False) is not None:
+                del node.body[0]
+    return digest_json(ast.dump(tree))
+
+
+def backend(engine):
+    """Return the scene program of an engine and its robot and contact modules, in a checkout or on the research host."""
+    folder = PACKAGE_ROOT / "simulation" / engine
+    if not folder.is_dir():
+        folder = PACKAGE_ROOT.parent / {"mujoco": "mujoco", "isaac": "deploy/isaac"}[engine]
+    modules = {"mujoco": ("model.py",), "isaac": ("roarm_scene.py", "scene_materials.py")}[engine]
+    return [folder / name for name in ("authored_scene.py", *modules)]
+
+
+def evaluator_revision(schema=EVALUATOR_SCHEMA):
+    """Hash the code that produces and judges the evidence of a cell.
+
+    A matrix stored without ``evaluator_schema`` covers only the first four files and is always
+    checked against them.
+    """
+    here = Path(__file__).parent
+    files = [here / name for name in ("tasks.py", "grasp_evidence.py", "policy_rollout.py", "policy_artifacts.py")]
+    if schema in ("dozo.scene.evaluator.v2", EVALUATOR_SCHEMA):
+        files += [here.parent / "simulation/grasp_settings.py", here / "capture.py", here / "world_camera.py",
+                  *backend("mujoco"), *backend("isaac")]
+    elif schema is not None:
+        raise ValueError("Unknown evaluator version in this matrix.")
+    hash_source = _source_digest if schema == EVALUATOR_SCHEMA else file_hash
+    return digest_json([hash_source(path) for path in files])
 
 
 def commit(family, worlds, models, engines, seeds, station_budget, required_success_fraction=1.0):
@@ -36,6 +73,7 @@ def commit(family, worlds, models, engines, seeds, station_budget, required_succ
     for w, m, e, seed in product(worlds, models, engines, seeds):
         cells.append(dict(world_id=w, scene_id=layout[w], engine=e, reset_seed=seed, **m))
     receipt = dict(world_id="reference", scene_id=family["scene_id"], task_id=family["task_id"], evaluator=evaluator_revision(),
+                   evaluator_schema=EVALUATOR_SCHEMA,
                    budget_sha256=digest_json(budget), station_budget=station_budget, cells=cells, required_success_fraction=required_success_fraction)
     receipt["matrix_id"] = digest_json(receipt)
     return receipt
@@ -55,6 +93,31 @@ def reject_archived_attempts(root, family, matrix):
             raise WorldConflict("An archived native run already used this world and checkpoint.")
 
 
+def start_arm(cell, plan):
+    """Both backends use this same reset vector; never equate a seed with an independent layout."""
+    home = list(plan["grasp"]["scene"]["home_arm_rad"])
+    home[0] += random.Random(cell["reset_seed"]).uniform(*plan["settings"]["base_start_offset_rad"])
+    return home
+
+
+def require_station_horizon(root, family, matrix, plan_run):
+    """Refuse a station matrix before it is frozen when a cell cannot hold the grasp in its step budget."""
+    from .station_budget import require_horizon
+    if not matrix["station_budget"] or family["task_id"] != GraspYellowCube.id:
+        return
+    plans = {}
+    for cell in matrix["cells"]:
+        key = cell["scene_id"], cell["engine"]
+        if key not in plans:
+            plans[key] = plan_run(root, dict(scene_id=cell["scene_id"], engine=cell["engine"], mode="policy", station_budget=True,
+                                             robot_id=family["robot_id"], target_id=family["target_id"], task_id=family["task_id"],
+                                             checkpoint_id=cell["checkpoint_id"], checkpoint_digest=cell["checkpoint_digest"]),
+                                  require_horizon=False)
+        plan = plans[key]
+        scene = dict(plan["grasp"]["scene"], home_arm_rad=start_arm(cell, plan))
+        require_horizon(dict(plan, grasp=dict(plan["grasp"], scene=scene)))
+
+
 def blocked_pairs(family):
     return {(c["world_id"], c["checkpoint_digest"]) for event in family["events"] if event["event"] == "matrix"
             for c in event["receipt"]["cells"]}
@@ -70,17 +133,14 @@ def bind_cell(family, plan, choice):
     settings = plan["settings"]
     budget = {"station": settings.get("station_budget"),
               "configs": {k:file_hash(CONFIG_DIR / "simulation" / k) for k in ("grasp.json","scene-runtime.json")}}
-    if (matrix["evaluator"] != evaluator_revision() or matrix["budget_sha256"] != digest_json(budget)
+    if (matrix["evaluator"] != evaluator_revision(matrix.get("evaluator_schema")) or matrix["budget_sha256"] != digest_json(budget)
             or cell["world_id"] != plan["world_binding"]["world_id"] or cell["scene_id"] != plan["scene"]["id"]
             or cell["engine"] != plan["engine"] or cell["checkpoint_id"] != plan["checkpoint"]["id"]
             or cell["checkpoint_digest"] != plan["checkpoint"]["digest"]):
         raise ValueError("Requested world, weights, engine, evaluator or budget differs from the frozen matrix cell.")
     if any(e["event"] == "evaluation_reserved" and e["receipt"].get("matrix_cell") == choice for e in family["events"]):
         raise WorldConflict("This matrix cell already has a reserved run.")
-    # Both backends use this same reset vector; never equate a seed with an independent layout.
-    offset = random.Random(cell["reset_seed"]).uniform(*settings["base_start_offset_rad"])
-    plan["grasp"]["scene"]["home_arm_rad"] = list(plan["grasp"]["scene"]["home_arm_rad"])
-    plan["grasp"]["scene"]["home_arm_rad"][0] += offset
+    plan["grasp"]["scene"]["home_arm_rad"] = start_arm(cell, plan)
     plan["matrix_cell"] = choice
 
 

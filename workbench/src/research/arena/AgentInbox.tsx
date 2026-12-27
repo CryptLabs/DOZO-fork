@@ -6,7 +6,9 @@
 // paged with ?before=<cursor>, and for editors GET /api/arena/imports/credentials. Writes: POST
 // /api/arena/imports/credentials/issue, credentials/revoke and submissions/review. The server scopes all
 // of them to the active workspace and requires editor access for credentials and reviews.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { issueCredential } from "../../runSubmission";
+import { useToast } from "../../ui/toastState";
 import { temporaryReadFailure } from "../../catalogReads";
 import { Banner, Time } from "../../ui";
 import { arenaGet, arenaWrite } from "./arenaApi";
@@ -21,12 +23,14 @@ type Credential = { id: string; name: string; owner: string; expires: number; re
 /**
  * One external submission as stored by the server: who sent it with which credential (`created_at` in
  * Unix seconds), its review `state` (for example "pending_review"), the reviewer's note, the imported board
- * it landed on, the submitted artifact's identity and the measurement it claims.
+ * it landed on, the submitted artifact's identity and the measurement it claims. `same_weights` lists the
+ * accepted results of the same checkpoint fingerprint under another label (absent from an older server).
  */
 type Receipt = {
   id: string; credential_id: string; state: string; created_by: string; created_at: number; reviewer: string | null; note: string | null; board_id: string | null;
-  submission: { kind: string; model_id: string; checkpoint_revision: string; artifact_sha256: string; evaluator_revision?: string; protocol_id?: string; protocol_sha256?: string };
+  submission: { kind: string; model_id: string; checkpoint_revision: string; checkpoint_sha256?: string; artifact_sha256: string; evaluator_revision?: string; protocol_id?: string; protocol_sha256?: string };
   measurement: { model: string; value: number; unit: string; protocol: string; locator?: string; source_url?: string; successes?: number; episodes?: number };
+  same_weights?: { id: string; model: string; checkpoint_revision: string; label: string; value: number; unit: string }[];
 };
 
 /** One page of receipts; `next_cursor` is passed back as ?before= to read older ones, null on the last page. */
@@ -51,6 +55,8 @@ export default function AgentInbox({ canEdit, refresh }: { canEdit: boolean; ref
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [secret, setSecret] = useState("");
+  const disclosure = useRef<HTMLDetailsElement>(null);
+  const toast = useToast();
   const [name, setName] = useState("");
   // Review notes per receipt ID; a decision needs a non-empty note.
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -84,8 +90,23 @@ export default function AgentInbox({ canEdit, refresh }: { canEdit: boolean; ref
   }
   /** Issue a credential under the typed name; the response carries the secret, shown once. */
   const issue = () => mutate(async () => {
-    const response = await arenaWrite<{ token: string }>("/api/arena/imports/credentials/issue", { name: name.trim() });
-    setSecret(response.token); setName("");
+    const label = name.trim(), panel = disclosure.current;
+    setSecret("");
+    try {
+      const result = await issueCredential(label, request_id =>
+        arenaWrite<{id:string; token?:string; revoked?:boolean}>("/api/arena/imports/credentials/issue", {name:label, request_id}));
+      if (panel?.open && panel.isConnected && result.token) setSecret(result.token);
+      else if (panel?.isConnected) toast({tone:"warn", title:result.revoked ? "Credential already revoked" : "Credential already issued",
+        body:result.revoked ? "Issue a new credential to continue." :
+          "The secret can only be shown once. Revoke " + label + " (" + result.id.slice(0,8) + ") before issuing a replacement."});
+      setName("");
+    } catch (cause) {
+      // The server may have committed before the reply was lost. Refresh the list
+      // and keep both the label and the intent key for the next attempt.
+      setVersion(n => n + 1);
+      toast({tone:"danger", title:"Credential issuance was not confirmed", body:
+        (cause instanceof Error ? cause.message + " " : "") + "Check the list or retry with the same name."});
+    }
   });
   return <details className="card ai-card" onToggle={e => { setOpen(e.currentTarget.open); if (!e.currentTarget.open) setSecret(""); }}>
     <summary>External agent submissions</summary>
@@ -98,9 +119,12 @@ export default function AgentInbox({ canEdit, refresh }: { canEdit: boolean; ref
         <p>{r.submission.kind === "published_claim" ? "Publisher claim" : "External evaluation"} · {r.submission.checkpoint_revision}</p>
         <p>{r.measurement.protocol} {r.measurement.locator}</p>
         {r.measurement.episodes != null && <p>{r.measurement.successes} successes / {plural(r.measurement.episodes, "trial")}</p>}
+        {r.submission.checkpoint_sha256 && <p className="label">Checkpoint SHA-256 <code style={{ overflowWrap: "anywhere" }}>{r.submission.checkpoint_sha256}</code></p>}
+        {!!r.same_weights?.length && <Banner tone="warn">These weights already have {plural(r.same_weights.length, "accepted result")} under another label: {
+          r.same_weights.map(s => `${s.model} · ${s.checkpoint_revision}, ${s.value} ${s.unit} (${s.label})`).join("; ")}.</Banner>}
         <p>{r.created_by} · <Time at={r.created_at} /> · credential {r.credential_id.slice(0, 8)}</p>
         {r.submission.protocol_id && <p className="label">{r.submission.protocol_id} · protocol {r.submission.protocol_sha256}<br />Evaluator {r.submission.evaluator_revision}</p>}
-        <p className="label">SHA-256 <code style={{ overflowWrap: "anywhere" }}>{r.submission.artifact_sha256}</code></p>
+        <p className="label">Evidence SHA-256 <code style={{ overflowWrap: "anywhere" }}>{r.submission.artifact_sha256}</code></p>
         <div className="ai-line"><a href={"/api/arena/imports/submissions/" + r.id + "/evidence"} download>Download evidence</a>
           {r.measurement.source_url && <a href={r.measurement.source_url} target="_blank" rel="noreferrer">Publisher ↗</a>}
           {r.board_id && <a href={arenaHref("imports", {board: r.board_id})}>Open leaderboard</a>}</div>
@@ -128,12 +152,12 @@ export default function AgentInbox({ canEdit, refresh }: { canEdit: boolean; ref
       {!receipts && !error && <p className="label" role="status">Loading submissions…</p>}
       {receipts?.length === 0 && <p className="label">No external submissions.</p>}
       {/* Editors only. Closing this disclosure hides the one-time secret; Revoke appears only for a credential that is neither revoked nor expired. */}
-      {canEdit && <details onToggle={e => { if (!e.currentTarget.open) setSecret(""); }}><summary>Submission credentials</summary>
+      {canEdit && <details ref={disclosure} onToggle={e => { if (!e.currentTarget.open) setSecret(""); }}><summary>Submission credentials</summary>
         <p className="label">Create a credential for one evaluator. It grants submission access in this workspace.</p>
-        <label className="ai-field">Credential name<input className="input" value={name} maxLength={80} onChange={e => setName(e.target.value)} /></label>
+        <label className="ai-field">Credential name<input className="input" disabled={busy} value={name} maxLength={80} onChange={e => setName(e.target.value)} /></label>
         <button className="btn sm" type="button" disabled={busy || !name.trim()} onClick={() => void issue()}>Issue credential</button>
         {secret && <label className="ai-field">Copy once and store securely<input className="input" value={secret} readOnly onFocus={e => e.target.select()} /></label>}
-        <ul className="ai-recent">{tokens.map(t => <li key={t.id}>{t.name} · {t.owner}
+        <ul className="ai-recent">{tokens.map(t => <li key={t.id}>{t.name} · {t.owner} · {t.id.slice(0,8)}
           <small>{t.revoked ? "Revoked" : <>Expires <Time at={t.expires} /></>}</small>
           {!t.revoked && t.expires * 1000 > Date.now() && <button className="btn sm" type="button" disabled={busy}
             onClick={() => void mutate(async () => { await arenaWrite("/api/arena/imports/credentials/revoke", {id:t.id}); setSecret(""); })}>Revoke</button>}</li>)}</ul>

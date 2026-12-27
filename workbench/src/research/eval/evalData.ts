@@ -1,8 +1,7 @@
 // Shared reads, formatting and links for the Evaluation pages: Benchmarks, Checkpoints and Compare checkpoints.
 // Training, Model arena and the Home widgets reuse pieces (series colors, headline metric, report reader).
 // Server data: the VLA run registry (GET /api/training/vla, or its lighter ?view=registry form with only runs,
-// suites and metrics), each run's full report (GET /api/training/vla/runs/{id}), the numerical training queue
-// (GET /api/training/jobs) and dataset versions (GET /api/data/versions). Every read is scoped to the active
+// suites and metrics), each run's full report (GET /api/training/vla/runs/{id}), and dataset versions (GET /api/data/versions). Every read is scoped to the active
 // workspace by the server. Read-only: every write (benchmark, fine-tune) goes through the shared launch form,
 // opened from Manage runs or the Run benchmark dialog.
 import { recentCompletedReport, suitesForRun } from "../vlaApi";
@@ -11,7 +10,7 @@ import { site } from "../../site";
 import { usePoll } from "../../data";
 import { temporaryReadFailure, watchCatalog, retryDelay } from "../../catalogReads";
 import { readSnapshot } from "../../responseCache";
-import { displayMetric, jobsPath, resource, type Dataset, type Job, type Recipe, versionsPath } from "../api";
+import { displayMetric, resource, type Dataset, versionsPath } from "../api";
 import { vlaPath, vlaRunsPath, type Benchmark, type BenchmarkTask, type VlaDetail, type VlaIndex, type VlaRun } from "../vlaApi";
 
 /** The aggregate metrics a benchmark report records per task and per run; each value may be null or absent. */
@@ -79,14 +78,17 @@ export function formatMetric(v: number | null | undefined, spec: MetricSpec, dig
 /**
  * The difference of `v` against a reference, as text with a direction glyph so color is never the only cue.
  * Fractions are written in percentage points (one decimal), milliseconds and steps as whole numbers, anything
- * else with three decimals.
- * @returns null when either value is missing or they are equal; otherwise the glyph and size, and `better`,
+ * else like the values themselves (`displayMetric`).
+ * @returns null when either value is missing or the change is zero at that precision; otherwise the glyph and size, and `better`,
  *   which is true when the change moves in the metric's preferred direction (`spec.higher`).
  */
 export function formatDelta(v: number | null | undefined, ref: number | null | undefined, spec: MetricSpec) {
   if (!isNum(v) || !isNum(ref) || v === ref) return null;
   const d = v - ref;
-  const size = spec.fraction ? (Math.abs(d) * 100).toFixed(1) : spec.unit === "ms" || spec.key === "mean_episode_steps" ? Math.round(Math.abs(d)).toString() : Math.abs(d).toFixed(3);
+  const points = spec.fraction, whole = spec.unit === "ms" || spec.key === "mean_episode_steps";
+  const size = points ? (Math.abs(d) * 100).toFixed(1) : whole ? Math.round(Math.abs(d)).toString() : displayMetric(Math.abs(d));
+  // Two values that read the same differ by less than their precision, or by floating-point noise.
+  if (points || whole ? Number(size) === 0 : displayMetric(v) === displayMetric(ref)) return null;
   return { text: (d > 0 ? "▲" : "▼") + size, better: d > 0 === spec.higher };
 }
 
@@ -101,10 +103,6 @@ export function scaleLevel(fraction: number) {
 
 /** A VLA checkpoint's display name: its run label and the last six characters of its run ID. */
 export const checkpointName = (run: VlaRun) => run.label + " · " + run.id.slice(-6);
-/** A numerical training run's display name: its recipe label (or recipe ID when the recipe is unknown) and short ID. */
-export function jobName(job: Job, recipes: Recipe[]) {
-  return (recipes.find((r) => r.id === job.recipe)?.label || job.recipe) + " · " + job.id.slice(-6);
-}
 
 /**
  * Saved VLA checkpoints from the run registry, newest first.
@@ -124,13 +122,13 @@ export function vlaCheckpoints(index: Pick<VlaIndex, "runs" | "suites"> | null, 
     .sort((a, b) => b.created_at - a.created_at);
 }
 /**
- * Data colors in selection order: Primary, Compare, then three more. These are the first five `--series-*` theme
+ * Data colors in selection order: Primary, Compare, then four more. These are the six `--series-*` theme
  * tokens, whose order keeps adjacent series apart for common color-vision deficiencies and holds no status color.
  */
-export const seriesTokens = ["--series-1", "--series-2", "--series-3", "--series-4", "--series-5"] as const;
+export const seriesTokens = ["--series-1", "--series-2", "--series-3", "--series-4", "--series-5", "--series-6"] as const;
 /**
- * The CSS color of the n-th compared item (0-based), the same in Training, Compare checkpoints and Model arena.
- * The palette repeats after five items.
+ * The CSS color of the n-th item (0-based) in a series.
+ * The palette repeats after six items.
  */
 export const selectionColor = (n: number) => "var(" + seriesTokens[n % seriesTokens.length] + ")";
 /**
@@ -142,6 +140,14 @@ export const selectionColor = (n: number) => "var(" + seriesTokens[n % seriesTok
 export function seriesColor(id: string, all: { id: string; created_at: number }[]) {
   const order = [...all].sort((a, b) => a.created_at - b.created_at).findIndex((r) => r.id === id);
   return order < 0 ? "var(--series-base)" : selectionColor(order);
+}
+
+/** Keep each checkpoint's creation-order color. Resolve collisions without displacing a later unique color. */
+export function compareColors(selected: string[], all: {id:string; created_at:number}[]) {
+  const preferred = selected.map(id => seriesColor(id, all));
+  const unused = seriesTokens.map((_, i) => selectionColor(i)).filter(color => !preferred.includes(color));
+  return preferred.map((color, i) => preferred.indexOf(color) === i && color !== "var(--series-base)"
+    ? color : unused.shift() ?? color);
 }
 
 /**
@@ -168,10 +174,6 @@ export function useVlaIndex() {
  */
 export function useCheckpointRegistry(revision = 0) {
   return usePoll<Pick<VlaIndex, "runs" | "suites">>(vlaPath + "?view=registry", site.ui.library_poll_ms, revision);
-}
-/** The numerical training queue (GET /api/training/jobs): its runs, recipes and whether the reader may edit. */
-export function useJobs() {
-  return usePoll<{ operator: boolean; recipes: Recipe[]; jobs: Job[] }>(jobsPath, site.ui.library_poll_ms);
 }
 /** Saved dataset versions (GET /api/data/versions), used to name the data a checkpoint trained on. */
 export function useVersions() {

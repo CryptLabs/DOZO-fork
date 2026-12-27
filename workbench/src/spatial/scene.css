@@ -18,7 +18,7 @@
 .scene-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
 }
 .scene-tools.floating {
@@ -31,7 +31,7 @@
 /* Viewpoint buttons keep the shared button height and disabled style; only their padding and text are tighter. */
 .view-switch > button {
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* The Layers button anchors its menu; the open state matches the menu surface. */
 .layers-anchor {
@@ -44,7 +44,7 @@
 /* The layers menu: a popover under the Layers button that scrolls when taller than the space below the top bar. */
 .scene-options {
   position: absolute;
-  z-index: 40;
+  z-index: var(--z-floating);
   top: calc(100% + 8px);
   left: 0;
   width: 280px;
@@ -55,14 +55,14 @@
   border: 1px solid var(--stroke);
   border-radius: var(--radius-container);
   box-shadow: var(--shadow-pop);
-  font-size: 13px;
+  font-size: var(--fs-13);
   color: var(--text);
 }
 /* Menu title with the "Open spatial window" link pushed to the right. */
 .scene-options-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 6px 8px 6px 10px;
 }
 .scene-options-head strong {
@@ -72,8 +72,8 @@
 .world-popout {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 12px;
+  gap: var(--space-1);
+  font-size: var(--fs-12);
   color: var(--muted);
   text-decoration: none;
 }
@@ -84,7 +84,7 @@
 .layer-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   height: 34px;
   padding: 0 10px;
   border-radius: var(--radius-inner);
@@ -107,7 +107,7 @@
 .scene-facts div {
   display: flex;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 5px 10px;
 }
 .scene-facts dt {
@@ -115,18 +115,18 @@
 }
 .scene-facts dd {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* The Refit button and its status note, wrapping under each other in a narrow menu. */
 .scene-refit {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
+  gap: var(--space-1) var(--space-2);
   padding: 8px 10px 6px;
 }
 .scene-refit small {
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 
 /* Readouts and walking hints along the bottom of the world. The strip ignores the pointer so a drag over it still
@@ -139,7 +139,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: var(--space-2) var(--space-4);
   pointer-events: none;
 }
 .scene-stage.scene-with-footer .scene-readouts {
@@ -150,21 +150,21 @@
   flex: 1 1 auto;
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
 }
 /* One-line status pill, truncated with an ellipsis; tabular numerals keep point counts from jittering. */
 .scene-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   max-width: 100%;
   padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--rule);
   background: color-mix(in srgb, var(--surface) 95%, transparent);
   color: var(--text);
-  font: 12px/16px var(--sans);
+  font: var(--fs-12)/16px var(--sans);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
@@ -182,17 +182,17 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 14px;
-  font-size: 12px;
+  gap: var(--space-2) var(--space-3);
+  font-size: var(--fs-12);
   line-height: 16px;
   color: var(--muted);
 }
 .walk-hint > span {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   background: color-mix(in srgb, var(--bg) 70%, transparent);
 }
 .walk-hint .kbd {
@@ -206,11 +206,11 @@
 }
 .step-pair {
   display: inline-flex;
-  gap: 4px;
+  gap: var(--space-1);
 }
 /* Phones: the readouts clear the bottom tab bar (72 px plus the safe area) and the instrument strip, the grid scale
    and drag hint drop out, tool buttons become icons and the layers menu spans the screen under the top bar. */
-@media (max-width: 719px) {
+@media (width < 720px) {
   .scene-readouts {
     left: 16px;
     right: 16px;
@@ -227,6 +227,7 @@
     display: none;
   }
   .scene-tools .scene-layers {
+    flex: none;
     width: var(--control-md);
     padding: 0;
   }
@@ -245,7 +246,7 @@
     display: none;
   }
   .layer-row { min-height: 40px; }
-  .step-pair .btn {
+  .step-pair > button {
     width: 40px;
     height: 40px;
   }
@@ -260,7 +261,7 @@
 }
 .view-switch > button { flex: none; white-space: nowrap; }
 /* A narrower desktop header keeps the tool buttons as icons so the viewpoints fit. */
-@media (max-width: 1360px) {
+@media (width < 1280px) {
   .spatial-head .scene-tools .btn-text { display: none; }
   .spatial-head .scene-tools .scene-layers { width: var(--control-md); padding: 0; }
 }
@@ -275,7 +276,7 @@
   display: flex;
   align-items: flex-start;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   container-type: size;
   pointer-events: none;
 }
@@ -289,9 +290,9 @@
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   border: 1px solid var(--stroke);
   border-inline-start: 3px solid currentColor;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   padding: 3px 6px;
-  font: 12px/1.35 var(--sans);
+  font: var(--fs-12)/1.35 var(--sans);
   font-variant-numeric: tabular-nums;
 }
 .scene-marker[data-state="Online"] { color: var(--success); }

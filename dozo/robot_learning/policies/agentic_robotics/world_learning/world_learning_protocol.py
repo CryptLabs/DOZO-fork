@@ -4,6 +4,16 @@ import hashlib
 import json
 from pathlib import Path
 
+# The first version draws the arm start of repetition 0 from the stream of the cube position and
+# frames the scene again for every layout. Stored studies and their matched studies keep it. The
+# second version gives the arm start its own stream and pins one camera pose in the commitment.
+PROTOCOLS = {"dozo.world-learning.protocol.v1": "dozo.world-learning.commitment.v1",
+             "dozo.world-learning.protocol.v2": "dozo.world-learning.commitment.v2"}
+
+
+def first_version(profile):
+    return profile.get("schema", "dozo.world-learning.protocol.v1") == "dozo.world-learning.protocol.v1"
+
 
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
@@ -42,11 +52,23 @@ def prior_procedure(folder):
     return {"source_sha256":digest(card),**projection}
 
 
-def commit(profile, source_plan, folder):
+def commit(profile, source_plan, folder, camera=None):
+    """Register the split, settings and reference before training.
+
+    ``camera`` is the pose and projection from ``world_learning_campaign.fixed_camera``. The second
+    protocol version needs it. The first version does not record it.
+    """
+    schema = profile.get("schema", "dozo.world-learning.protocol.v1")
+    if schema not in PROTOCOLS:
+        raise ValueError("Unknown world learning protocol version.")
+    if camera is None and not first_version(profile):
+        raise ValueError("This protocol version registers one fixed camera.")
     split = layouts(profile)
-    record = {"schema": "dozo.world-learning.commitment.v1", "profile": profile, "splits": split,
+    record = {"schema": PROTOCOLS[schema], "profile": profile, "splits": split,
               "reference_plan_sha256": digest(source_plan),
               "rule": "Fit on base/control/development corrections. Freeze checkpoints before opening either held-out partition. Use the same layout and initial joints for each paired policy."}
+    if not first_version(profile):
+        record["camera"] = camera
     transfer = folder / "transfer-input.json"
     if transfer.is_file():
         record["transfer_input_sha256"] = digest(json.loads(transfer.read_bytes()))

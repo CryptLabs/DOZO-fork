@@ -1,6 +1,6 @@
 # Benchmark a robot checkpoint
 
-Open **Training → Manage runs**, select a completed OpenVLA fine-tune and use **Run benchmark** to choose a suite. The selected adapter and its original base model identify the policy. A benchmark gets its own run ID and files, so another evaluation of the same checkpoint preserves the first result.
+Open **Data & training → Manage runs**, select a completed OpenVLA fine-tune and use **Run benchmark** to choose a suite. The selected adapter and its original base model identify the policy. A benchmark gets its own run ID and files, so another evaluation of the same checkpoint preserves the first result.
 
 During a native LIBERO run, the **Task benchmarks** panel shows **Live simulator camera**, the current task, initial state and step. The image is a lossless RGB observation used by the benchmark, sampled at `progress_interval_steps` (five commands in the smoke profile). At completion the camera panel switches to **Episode replay**. Use **Recorded episode** to select a trial and the player to seek. Offline action evaluations use recorded demonstration frames.
 
@@ -68,7 +68,7 @@ The local leaderboard checks each completed run against its sealed protocol, sou
 
 ## π0.5 held-out continuous actions
 
-Select **Model arena → Lab · ours**, click **Run benchmark**, then select the π0.5 checkpoint and **π0.5 · LIBERO held-out continuous actions**. The same dialog is available under **Training → Manage runs**. A workspace editor can submit on one GPU. OpenPI lists more than 8 GB for inference. DOZO enforces that publisher floor. This suite was tested on one 24 GiB RTX 3090, with JAX reserving 80% of the card by default. On the Simulation Computer the evaluation uses the environment, source and tokenizer pinned by the parent checkpoint.
+Select **Model arena → Lab · ours**, click **Run benchmark**, then select the π0.5 checkpoint and **π0.5 · LIBERO held-out continuous actions**. The same dialog is available under **Data & training → Manage runs**. A workspace editor can submit on one GPU. OpenPI lists more than 8 GB for inference. DOZO enforces that publisher floor. This suite was tested on one 24 GiB RTX 3090, with JAX reserving 80% of the card by default. On the Simulation Computer the evaluation uses the environment, source and tokenizer pinned by the parent checkpoint.
 
 The current protocol admits π0.5 checkpoints fine-tuned on DOZO's registered episode-0 subset. It scores frames 0, 141 and 283 of a different 284-frame official demonstration, episode 1. The model sees two RGB images, an 8-component state and the instruction. Inference produces a ten-command window with shape `[10,7]`. The evaluator compares the first command to that frame's target. Translation and rotation RMSE are measured in native LIBERO controller coordinates, and smaller values indicate smaller errors. Gripper sign agreement is a fraction. One held-out episode measures local imitation error. Closed-loop task success and pretraining exposure require separate evidence.
 

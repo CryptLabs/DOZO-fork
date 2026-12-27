@@ -22,7 +22,7 @@ class WorkspaceTemplates(unittest.TestCase):
         req.headers["X-Dozo-Config"] = SceneStore(self.root).revision()
         req.gpu_status = lambda **_: self.fail("CPU admission requested a GPU")
         if authorize(req, path, user, user["workspace"]):
-            serve_scenes(req, path, writing=body is not None)
+            serve_scenes(req, path)
         return req
 
     def test_copy_optional_example_before_a_model_is_installed(self):

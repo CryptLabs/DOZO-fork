@@ -1,5 +1,6 @@
 """RoboDojo transport, camera decoding and native episode lifecycle for all tracks."""
 
+from copy import deepcopy
 from io import BytesIO
 import json
 from time import monotonic
@@ -29,7 +30,9 @@ PUBLIC_FIELDS = (
 def public_state(raw):
     # Simulator truth, completion audits and object layout are evaluator inputs.
     # Expose the same measured state to every research track.
-    return {key: raw[key] for key in PUBLIC_FIELDS if key in raw}
+    # A transport can update nested pose and calibration buffers in place.
+    # Filter first so this snapshot excludes the live image buffers.
+    return deepcopy({key: raw[key] for key in PUBLIC_FIELDS if key in raw})
 
 
 def validate_rgb(name, rgb, calibration):
@@ -90,7 +93,13 @@ class RoboDojoSession:
             data = BytesIO()
             Image.fromarray(rgb).save(data, format="PNG")
             frames.append(Frame(name, data.getvalue(), "image/png", rgb.shape))
-        return Observation(public_state(raw), tuple(frames), reason)
+        state = public_state(raw)
+        deadline = raw.get("episode_deadline_monotonic")
+        if deadline is not None:
+            # A tool that leaves the scene in place returns the same exposure again.
+            # The episode clock has run on since that exposure was taken.
+            state["remaining_wall_time_s"] = max(0.0, deadline - monotonic())
+        return Observation(state, tuple(frames), reason)
 
     def move(self, arguments):
         """Submit native two-arm waypoints once; return the ACK without its RGB arrays."""

@@ -60,6 +60,7 @@ class RunLibraryTests(unittest.TestCase):
             supplied = {"Origin": "http://" + host, "X-Workcell-Action": action} if action else {}
             if action == "launch":
                 from simulation_catalog import get_catalog
+                supplied["Content-Type"] = "application/json"
                 supplied["X-Dozo-Sim-Config"] = get_catalog()["revision"]
             supplied.update(headers or {})
             client.request("POST" if action else "GET", url, body, supplied)
@@ -172,6 +173,15 @@ class RunLibraryTests(unittest.TestCase):
         (self.folder / "result.json").unlink()
         self.assertEqual(self.request(self.base + "/trajectory")[0], 404)
 
+    def test_a_missed_target_reports_its_reason_and_offers_no_dataset(self):
+        (self.folder / "replay.mp4").unlink()
+        result = {"status": "grasp_failed", "failure_reason": "target_missed", "model": "fixture"}
+        (self.folder / "result.json").write_text(json.dumps(result))
+        details = self.request(self.base + "/status")[1]
+        self.assertEqual((details["state"], details["outcome"], details["failure_reason"]),
+                         ("finished", "grasp_failed", "target_missed"))
+        self.assertEqual((details["replay"], details["dataset_channel"]), (False, None))
+
     def test_trash_and_restore_preserve_contents_replay_and_survive_restart(self):
         log = self.logs / (self.run_id + ".log")
         log.write_text("worker output")
@@ -230,7 +240,7 @@ class RunLibraryTests(unittest.TestCase):
         self.assertEqual(self.request("/api/runs/" + self.failed_id + "/trash", "trash")[0], 200)
 
     def test_acceptance_preserves_task_for_interrupted_run_after_next_launch(self):
-        with patch.object(Handler, "gpu_status", return_value={"ready": True}), patch("preview_server.subprocess.Popen"):
+        with patch.object(Handler, "gpu_status", return_value={"ready": True}), patch("launch_api.subprocess.Popen"):
             status, run = self.request("/api/launch", "launch", body=b'{"preset":"isaac-grasp","task":"yellow_cube_grasp"}')
             self.assertEqual(status, 202)
             self.assertEqual(json.loads((self.logs / (run["id"] + ".json")).read_text()), run)
@@ -248,7 +258,7 @@ class RunLibraryTests(unittest.TestCase):
         self.assertEqual((item["task"], item["state"]), ("yellow_cube_grasp", "interrupted"))
 
     def test_launch_rejects_incompatible_choices_and_persists_selection(self):
-        with patch.object(Handler, "gpu_status", return_value={"ready": True}), patch("preview_server.subprocess.Popen") as start:
+        with patch.object(Handler, "gpu_status", return_value={"ready": True}), patch("launch_api.subprocess.Popen") as start:
             for body in ({"preset": "preview", "model": ALTERNATE_MODEL},
                          {"preset": "workcell", "method": "open-jaw"},
                          {"preset": "mujoco", "model": "unknown"}):

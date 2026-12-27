@@ -1,6 +1,6 @@
 """Workspace-owned Real-to-World families and append-only simulation and transfer evidence."""
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -8,9 +8,10 @@ import re
 import sqlite3
 import time
 
+from dozo.core.sqlite_read import open_existing
 from dozo.core.paths import CONFIG_DIR
 from dozo.data.integrity import IntegrityError
-from .assets import digest
+from dozo.core.records import digest_json as digest
 from .library import FileConflict
 from .store import SceneStore, text_value
 from .tasks import TASKS
@@ -52,7 +53,7 @@ def _load_profile(path):
                  and 0 <= shape["clearance_m"])):
         raise ValueError("Invalid Real-to-World profile.")
     for variant in profile.get("variation_profiles", {}).values():
-        def bounded_pair(key, low, high):
+        def bounded_pair(key, low, high, variant=variant):
             values = variant.get(key)
             return (isinstance(values, list) and len(values) == 2
                     and all(type(x) in (int, float) and low <= x <= high for x in values)
@@ -77,6 +78,18 @@ def _dump(obj):
 
 def _database_path(root):
     return Path(root) / "var/dozo/scenes/worlds/families.sqlite3"
+
+
+def has_workspace_records(root, workspace):
+    with open_existing(_database_path(root)) as db:
+        if db is None:
+            return False
+        if db.execute("SELECT 1 FROM families WHERE workspace=? LIMIT 1", (workspace,)).fetchone():
+            return True
+        # Catalogs created before physics calibration have only families.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='physics_fits'").fetchone():
+            return False
+        return db.execute("SELECT 1 FROM physics_fits WHERE workspace=? LIMIT 1", (workspace,)).fetchone() is not None
 
 
 def matrix_checkpoints(root):
@@ -108,6 +121,9 @@ def selected_scene(family, world_id):
 
 
 class WorldStore:
+    # Entered around every write. The HTTP layer replaces it to check the author's access again at the commit.
+    ownership = staticmethod(nullcontext)
+
     def __init__(self, root, workspace, config_path=CONFIG):
         self.workspace = text_value(workspace, 128, "workspace")
         self.root = Path(root)
@@ -146,7 +162,7 @@ class WorldStore:
         content = {"observations": observations, "fit": fit}
         identity = digest(content)
         summary = {key: fit[key] for key in ("schema", "input_sha256", "source", "origin", "accepted")}
-        with self._db() as db:
+        with self.ownership(), self._db() as db:
             db.execute("INSERT OR IGNORE INTO physics_fits VALUES(?,?,?,?,?)",
                        (self.workspace, identity, time.time(), _dump(content), _dump(summary)))
         return dict(fit, calibration_id=identity)
@@ -226,7 +242,7 @@ class WorldStore:
         summary = {k: core[k] for k in ("name", "scene_id", "task_id", "target_id", "robot_id", "support_id")}
         summary.update(id=family_id, world_count=len(worlds), accepted_count=sum(w["accepted"] for w in worlds),
                        capture_origin=capture["origin"], grounding_status=core["grounding"]["status"])
-        with self._db() as db:
+        with self.ownership(), self._db() as db:
             if measured_parent is not None:
                 db.execute("BEGIN IMMEDIATE")
                 source = self._record(db, measured_parent["family_id"])
@@ -266,7 +282,10 @@ class WorldStore:
         events = []
         for entry in db.execute("SELECT * FROM world_events WHERE workspace=? AND id=? ORDER BY version", key):
             receipt = json.loads(entry["receipt"])
-            if digest(receipt) != entry["sha"] or entry["version"] != len(events)+2:
+            # ``bind`` stores the text that the digest covers. Hashing it is much cheaper than writing the
+            # receipt again, and a frame upload reads the traces of all earlier trials.
+            intact = hashlib.sha256(entry["receipt"].encode()).hexdigest() == entry["sha"] or digest(receipt) == entry["sha"]
+            if not intact or entry["version"] != len(events)+2:
                 raise ValueError("World evidence failed its integrity check.")
             events.append(dict(event=entry["event"], receipt=receipt, created_at=entry["created_at"],
                                revision=entry["version"]))
@@ -363,7 +382,7 @@ class WorldStore:
             slot += ":" + text_value(receipt.get("checkpoint_digest"), 64, "checkpoint digest")
             if "matrix_cell" in receipt:
                 slot += ":" + digest(receipt["matrix_cell"])
-        with self._db() as db:
+        with self.ownership(), self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             family = self._record(db, family_id)
             for previous in family["events"]:

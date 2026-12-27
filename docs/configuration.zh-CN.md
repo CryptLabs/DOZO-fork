@@ -2,21 +2,23 @@
 
 创建私有站点配置 `configs/project/site.local.json`。使用 `python3 scripts/setup_site.py --help` 查看可用字段。主机地址、浏览器来源、受信操作员、设备名称和 USB 标识由安装者提供。默认设置使用本机地址，物理通道需显式配置并接入。按需添加工作站，完成独立硬件标定后才能解释物理坐标。[安装指南](deployment-guide.zh-CN.md)
 
+随版本提供的配置应在源码目录中修改后部署。若主机上的此类配置被直接改动，发布会停止并列出需要合入的文件。[主机上的修改](project-operations.zh-CN.md#构建测试和发布)
+
 | 配置归属 | 内容 |
 | --- | --- |
 | 站点 | 编辑[站点 YAML](../configs/project/site.example.yaml) 或使用安装参数，两种方式都生成同一份主机、HTTPS 来源和硬件绑定配置。[应用修改](site-setup.zh-CN.md) 配置中未通过 `labels.research` 或 `labels.workcell` 命名时，两台主机分别显示为 **Simulation Computer** 和 **Onboard Computer**。只有 `network.workcell.enabled` 为 true，且相机设置了 `camera.serial`、机械臂列在 `arms.ports` 中（例如 `"arm_A": "/dev/serial/by-id/usb-…"`）时，设备才算已配置。工作台隐藏未配置的设备，网关拒绝接入它们。这些设备已保存的接入选择会保留，配置完成后恢复。 |
 | Agentic Robotics | [基础策略](../configs/robot_learning/policies/agentic_robotics/agentic_policy_base/policy.json) 管理决策模型与参数。 |
 | VLA | [算法配置](../configs/robot_learning/policies/vla) 定义检查点与微调参数。 |
 | 世界动作模型与作业 | [训练设置](../configs/research/workbench.json) 定义训练配方、队列和预算。 |
-| 仿真 | [仿真目录](../configs/simulation/workbench.json) 定义实际可运行的引擎、任务、方法和可选模型。`execution.gpu_index` 是仿真工作使用的物理显卡编号（与 `nvidia-smi` 的编号一致），用于场景运行、需要 GPU 的研究运行和世界学习活动（整数，最小 0，默认 `0`；例如在 0 号卡承担其他工作的主机上设为 `1`）。若该卡上已有其他计算进程，运行会被拒绝。修改只影响之后启动的运行。 |
-| 科研助手 | [助手配置](../configs/assistant/assistant.json)接受整数 `schema_version` 1。`workspace_defaults.providers` 中的所有提供商出厂均为 `enabled: false`。编辑者在验证后开启：托管提供商的密钥能列出模型、Local 服务有应答，或套餐已向编辑者账户开放并在 Simulation Computer 上登录。已将提供商保存为开启的工作区保持开启。`worker.minimum_node_version` 指定最低稳定版 Node（主版本.次版本.补丁，默认 `22.19.0`，例如 `22.23.1`）。站点可以提高随包 Pi SDK 要求的最低版本。解释器版本不足时助手无法运行。`worker.local_endpoints` 列出工作区可使用的 http(s) 模型服务地址（默认三个本机回环服务，例如 `http://127.0.0.1:11434/v1`）。`worker.plans.claude-code` 和 `worker.plans.codex` 各有 `command`（可执行文件名，设置了 `DOZO_RA_TOOL_PATH` 时在其中查找，否则在 `PATH` 中查找，也可写绝对路径；默认 `claude` 和 `codex`）和 `accounts`（允许使用该套餐的 DOZO 账户名，默认为空，例如 `["ana"]`）。站点管理员可在 **Research assistant → Settings → Subscription plans** 中向更多账户开放套餐。网关将该选择写入运维覆盖文件 `configs/assistant/plans.local.json`（从 `claude-code` 或 `codex` 映射到账户名列表，例如 `{"codex": ["ana"]}`），发布新版本和备份时都会保留。每次修改须提交管理员打开页面时的修订号，修订号过期则拒绝保存。任一列表列出的账户都可使用该套餐，两个列表都为空即关闭该套餐。已有的配置列表继续有效。每个提供商的 `known` 列表只记录官方公布的模型信息：`id`、可选的 `aliases`、`name`、以词元计的 `window` 或 `null`、取自 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra` 和 `ultracode` 的 `efforts`，以及 `effort_default` 或 `null`。配置中含未知级别、别名与其他模型重名，或在 Claude Code 和 Codex 之外出现 Ultracode 或 Ultra 时，网关拒绝加载。新工作区使用配置中的默认值。以早期 `thinking` 偏好保存的账户设置，在模型列出该级别的位置读作对应 effort。`off` 读作 `none`；模型未列出 `none` 时读作其最低级别。模型未列出相应级别或注册表未描述该模型的位置，沿用提供商的默认值。在密钥记录服务器之前保存的本地密钥，在编辑者之后更换工作区本地服务器时，仍归属当时的本地服务器。每次保存须提交所改作用域的完整设置和修订号。 |
+| 仿真 | [仿真目录](../configs/simulation/workbench.json) 定义实际可运行的引擎、任务、方法和可选模型。`execution.gpu_index` 是仿真工作使用的物理显卡编号（与 `nvidia-smi` 的编号一致），用于场景运行、需要 GPU 的研究运行和世界学习活动（整数，最小 0，默认 `0`；例如在 0 号卡承担其他工作的主机上设为 `1`）。若该卡上已有其他计算进程，运行会被拒绝。`execution.isaac_timeout_s` 是内置 Isaac 运行的时限（秒，整数，最小 1，默认 `420`，例如在较慢的显卡上设为 `900`）。顶层字段 `mujoco_timeout_s` 限制内置 MuJoCo 运行的时长（秒，正整数，默认 `420`，例如渲染较慢时可设为 `900`）。已有安装和已固定的计划中缺少此字段时自动取 `420` 秒。也可单独使用早期的 `execution.mujoco_timeout_s` 写法。如果回滚时要保留这份目录，请先把该字段移到顶层。旧版网关会忽略顶层时限。新版启动计划仍把时限固定在 `execution` 里。工作单元仍使用各阶段各自的时限。超过时限的运行会被停止并记为失败。`execution.seed` 是启动时没有指定种子的运行所用的种子（整数，最小 0，默认 `0`）。`model_sets.configured` 列出除策略配置中的模型外，各方法还可以选择的模型 ID（默认为空，例如 `["your-model-id"]`）。修改这些设置只影响之后启动的运行。 |
+| 科研助手 | [助手配置](../configs/assistant/assistant.json)接受整数 `schema_version` 1。`workspace_defaults.providers` 中的所有提供商出厂均为 `enabled: false`。编辑者在验证后开启：托管提供商的密钥能列出模型、Local 服务有应答，或套餐已向编辑者账户开放并在 Simulation Computer 上登录。已将提供商保存为开启的工作区保持开启。`worker.minimum_node_version` 指定最低稳定版 Node（主版本.次版本.补丁，默认 `22.19.0`，例如 `22.23.1`）。站点可以提高随包 Pi SDK 要求的最低版本。解释器版本不足时助手无法运行。`worker.local_endpoints` 列出工作区可使用的 http(s) 模型服务地址（默认三个本机回环服务，例如 `http://127.0.0.1:11434/v1`）。`worker.plans.claude-code` 和 `worker.plans.codex` 各有 `command`（可执行文件名，设置了 `DOZO_RA_TOOL_PATH` 时在其中查找，否则在 `PATH` 中查找，也可写绝对路径；默认 `claude` 和 `codex`）和 `accounts`（允许使用该套餐的 DOZO 账户名，默认为空，例如 `["ana"]`）。站点管理员可在 **Research assistant → Assistant settings → Subscription plans** 中向更多账户开放套餐。网关将该选择写入运维覆盖文件 `configs/assistant/plans.local.json`（从 `claude-code` 或 `codex` 映射到账户名列表，例如 `{"codex": ["ana"]}`），发布新版本和备份时都会保留。每次修改须提交管理员打开页面时的修订号，修订号过期则拒绝保存。任一列表列出的账户都可使用该套餐，两个列表都为空即关闭该套餐。已有的配置列表继续有效。每个提供商的 `known` 列表只记录官方公布的模型信息：`id`、可选的 `aliases`、`name`、以词元计的 `window` 或 `null`、取自 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra` 和 `ultracode` 的 `efforts`，以及 `effort_default` 或 `null`。配置中含未知级别、别名与其他模型重名，或在 Claude Code 和 Codex 之外出现 Ultracode 或 Ultra 时，网关拒绝加载。新工作区使用配置中的默认值。以早期 `thinking` 偏好保存的账户设置，在模型列出该级别的位置读作对应 effort。`off` 读作 `none`；模型未列出 `none` 时读作其最低级别。模型未列出相应级别或注册表未描述该模型的位置，沿用提供商的默认值。在密钥记录服务器之前保存的本地密钥，在编辑者之后更换工作区本地服务器时，仍归属当时的本地服务器。每次保存须提交所改作用域的完整设置和修订号。 |
 
-数值训练服务上报可用执行名额。空闲名额共享管理进程的 PID。本机入队事务提交后会唤醒管理进程。即使没有收到通知，管理进程也会按配置的空闲间隔检查 SQLite。出现可认领作业时启动执行进程。完成 CPU 作业后，执行进程最多等待一个心跳周期以复用相邻任务，队列保持空闲就退出。
+数值训练服务上报可用执行名额。空闲名额共享管理进程的 PID。本机入队事务提交后会唤醒管理进程。即使没有收到通知，管理进程也会按配置的空闲间隔检查 SQLite。出现可认领作业时启动执行进程。完成 CPU 作业后，执行进程会按保温时长（默认 4 秒，在 **Settings → Gateway & nodes** 设置）等待相邻任务，队列保持空闲就退出。
 
 
 ## 页面布局和实验参数
 
-顶部 **Workcell** 汇集 Spatial 和 Depth camera，**Experiments** 按操作顺序汇集 Simulation、Data 和 Training。先选择需要处理的对象，再在详情中查看编号、文件及来源。窗口位置、是否显示、上次选择属于当前浏览器的偏好。提交时确定的仿真配置、数据版本和训练参数保存在服务端；移动窗口或还原布局不会改变原有实验记录。
+侧栏在 **Home** 和 **Jobs** 下方按 **Simulation**、**Data & training**、**Evaluation**、**Research**、**Workcell** 和 **Platform** 分组。先选择需要处理的对象，再在详情中查看编号、文件及来源。窗口位置、是否显示、上次选择属于当前浏览器的偏好。提交时确定的仿真配置、数据版本和训练参数保存在服务端；移动窗口或还原布局不会改变原有实验记录。
 
 [English guide](configuration.en.md) · [整体架构](architecture.zh-CN.md)
 
@@ -40,9 +42,33 @@
 
 `configs/project/site.json` 的 `ui.notice_duration_ms` 默认为 6000，右上角通知可见 6 秒，允许 1000–3600000 毫秒。`ui.notice_stack_limit` 默认为 3，最多同时保留最近三条，可设 1–10。鼠标悬停或键盘聚焦会暂停倒计时。本浏览器的检查点、基准和设备提示在 **Notifications** 页面的 **This browser** 中选择；运行结束、机器和评审请求按每个账号的[通知偏好](#notification-settings)提醒。`ui.monitor_stale_s` 默认为 4 秒，用于判断遥测是否过期。[项目运维手册](project-operations.zh-CN.md)
 
-顶层 `container_cleanup` 管理执行器异常时的 Isaac 容器清理。`command_timeout_s: 20` 表示每次清理命令最长等待 20 秒，`retry_delay_s: 2` 表示 Docker 暂时不可用时，间隔 2 秒重试。管理进程保留 GPU 租约，直到确认该次运行的容器已经停止。
+顶层 `container_cleanup` 管理执行器异常时的 Isaac 容器清理。`command_timeout_s: 20` 表示每次清理命令最长等待 20 秒，`retry_delay_s: 2` 表示 Docker 暂时不可用时，间隔 2 秒重试。管理进程保留 GPU 租约，直到确认该次运行的容器已经停止。内置的 Isaac 抓取或工位运行失败或超时时，也使用这些设置：DOZO 先移除容器 `dozo-<run-id>`，再封存运行记录并释放 GPU。如果运行在 Docker 创建容器之前失败，即使 Docker 不可用，也会立即结束。
 
 在 `configs/project/site.json` 的 `spatial_reference` 中，`base_spacing_m: 0.3` 表示可选参考布局的两底座间距为 30 厘米。`base_center_y_m: 0.0` 将中点放在桌面坐标系原点。两项参数均以米为单位。间距须为正数，中点偏移可取任意有限数值。例如，`base_center_y_m: -0.1` 将中点沿 Y 轴负方向平移 10 厘米。这些是估计图层的显示参数，已标定的叠加模型使用实测刚体变换。
+
+在 `configs/simulation/reconstruction.json` 中，`min_heldout_iou`（默认 `0.65`）是重建表面与每张留出视图中物体的最低重合度。`min_heldout_proxy_iou`（默认 `0.70`）是引擎计算接触所用长方体的同类限值。两者都是 0 到 1 之间的比值。在带深度的仿真采集中，20 mm 方块与标定板对齐时，长方体达到 0.94 到 0.98，转动 10 度时约为 0.78，转动 20 度时最高为 0.67。转动 20 度时，机械臂能抓起长方体，却抓不起真实方块。物体需要更紧的拟合时，可提高限值，例如 `0.80`。随附示例达到 0.76，限值高于该值时，策略研究会拒绝它。已保存的重建沿用制作时的限值。早于此设置的重建用于新的策略研究时，按当前值判断。[拍摄方法](photo-reconstruction.zh-CN.md)
+
+该文件的其他限值约束单次重建。网关在每次请求时读取它们，缺少某项或某项超出范围时会拒绝整个文件。例如，工作台上没有超过一米的物体时，可以把 `max_extent_m` 设为 `1.0`。已保存的重建沿用制作时的限值。
+
+| 限值 | 默认值 | 范围 | 约束内容 |
+| --- | --- | --- | --- |
+| `max_request_bytes` | 16777216 | 1048576 到 268435456 | 单次上传的字节数 |
+| `max_total_pixels` | 10000000 | 65536 到 100000000 | 全部照片的像素总数 |
+| `max_view_pixels` | 2097152 | 4096 到 33554432 | 单张照片的像素数 |
+| `max_views` | 24 | 3 到 200 | 照片张数，包括留出的照片 |
+| `max_objects` | 8 | 1 到 64 | 一个场景的物体数 |
+| `max_voxels` | 350000 | 1000 到 8000000 | 单个物体搜索空间的单元数 |
+| `max_extent_m` | 5.0 | 0.01 到 50 | 米。搜索空间的最长边，以及它在每个轴上到原点的距离 |
+| `min_voxel_m` | 0.0005 | 0.0001 到 0.1 | 米。请求可以使用的最小单元边长 |
+| `min_camera_separation_m` | 0.005 | 0 到 1 | 米。两个相机位置比这更近时视为同一视角，会被拒绝 |
+| `min_axis_sine` | 0.12 | 0 到 1 | 从物体看去，两张拟合照片之间最大夹角的正弦。0.12 约为 7 度 |
+| `depth_tolerance_m` | 0.002 | 0 到 0.1 | 米。单元可以位于实测表面之前的距离，另加一个单元边长 |
+| `max_holdout_depth_mae_m` | 0.008 | 0 到 0.1 | 米。留出视图的平均深度误差超过此值时，重建不通过 |
+| `depth_proxy_tail_fraction` | 0.01 | 0 到 0.25 | 长方体在每个轴两端舍去的深度点比例 |
+| `min_component_fraction` | 0.02 | 0 到 1 | 小于最大部分这一比例的分离部分会被去掉 |
+| `max_board_reprojection_px` | 2.0 | 0.1 到 20 | 像素。照片中标定板的最大重投影误差 |
+| `max_surface_faces` | 160000 | 1000 到 2000000 | 导出网格的面数 |
+| `camera_prepare_deadline_s` | 60 | 1 到 3600 | 秒。在上传的照片中寻找标定板的时限 |
 
 ## 查看历史主机指标
 
@@ -50,7 +76,7 @@
 
 侧边栏 **Hardware status** 摘要、**Hardware → Status** 与现场 **Status** 面板均展示最后一次有效反馈时间。主机状态取自各自的算力上报，设备状态取自 Onboard Computer 遥测，因此各页面对同一主机显示相同状态。遥测读取失败后按逐渐加长的间隔重试，上限为 `ui.insights_poll_ms`，期间图表显示 **Telemetry unavailable · retrying**。**State since** 表示连续观测到当前状态的起点。采集停顿后显示 **Stale** 和上一次记录时间；恢复采集时重新计算连续状态。显示短横线代表尚未记录该设备的时间。点击设备的 **History** 可翻页查看每次状态变化。**Collection resumed** 表示中断后首次重新取得观测，其下方的 **Disconnected** 行标出没有观测的时间段。状态日志和主机样本采用相同的保留期。
 
-每台机器将数据库保存在本机运行目录下的 `var/telemetry/observations.sqlite3`。Jetson 升级时，将随软件提供的 `environment/dozo-task-feed.service` 安装到 `/etc/systemd/system/`，执行 `sudo systemctl daemon-reload` 并重启 `dozo-task-feed`，使服务能在受保护的文件系统中写入归档目录。Jetson 任务服务与研究主机实验网页服务各自启动后台采集，关闭所有浏览器后仍会运行。归档从首次安装此功能开始。SQLite 在同一事务中保存一次测量及其设备状态。即使早期原始样本已按保留期清理，每台设备最后一次已知的反馈时间仍会保留。
+每台机器将数据库保存在本机运行目录下的 `var/telemetry/observations.sqlite3`。Jetson 升级时，将随软件提供的 `environment/dozo-camera.service` 和 `environment/dozo-task-feed.service` 安装到 `/etc/systemd/system/`，执行 `sudo systemctl daemon-reload` 并重启 `dozo-camera` 和 `dozo-task-feed`。两个服务共用 `/run/dozo-workbench` 目录，两个单元都安装后，停止其中一个服务时该目录仍会保留。在受保护的文件系统中，任务服务只能写入归档目录。任务记录的索引 `task-index.sqlite` 也保存在该目录，缺失时会根据任务记录自动重建。Jetson 任务服务与研究主机实验网页服务各自启动后台采集，关闭所有浏览器后仍会运行。归档从首次安装此功能开始。SQLite 在同一事务中保存一次测量及其设备状态。即使早期原始样本已按保留期清理，每台设备最后一次已知的反馈时间仍会保留。
 
 登录研究主机后，通过 `GET /api/telemetry` 读取 Jetson 遥测，通过 `GET /api/sim/telemetry` 读取研究主机遥测。例如，`?seconds=3600&before=1795600000` 查询该 Unix 时间戳之前的一小时。若返回 `has_more: true`，保留 `before` 和 `seconds`，再加上 `after=<last-sample-time-on-previous-page>` 读取下一页。`?status_only=1` 仅读取当前设备状态。使用 `?device=arm_B&limit=8`（Jetson）或 `?device=research&limit=8`（研究主机）可查询近期状态变化；加上 `before=<earliest-event-time-on-page>` 继续往前翻页。未采集时段没有样本，无法读取的数值保留为 JSON `null`。
 
@@ -72,7 +98,7 @@
 
 管理员可以在工作区之间转移上传文件，目标工作区需要有足够配额。转移后文件 ID 保持不变，下载权限立即更新。原生实验保留在分配的工作区，以维护输入数据和检查点之间的关联。工作区内的活跃及归档资源均已清空后才可停用，停用后其 ID 仍保留。
 
-停用前，系统还会检查工作区的研究登记表、运行记录、批量实验（sweep）和 RSI 研究线。排队中的运行、已归档的研究及关闭 RSI 组件后保留的研究线仍归该工作区所有。保存的仿真模板、世界研究、世界族、标定拟合记录，以及 Arena 榜单、论文、提交和证据也会阻止停用。若 Arena 正在读取来源，请等待任务结束。若工作区先于新记录保存完成停用，网关会拒绝该次提交。停用失败时，成员权限和运行中的任务保持不变。
+停用前，系统还会检查工作区的研究登记表、运行记录、批量实验（sweep）和 RSI 研究线。排队中的运行、已归档的研究及关闭 RSI 组件后保留的研究线仍归该工作区所有。保存的仿真模板、世界研究、世界族、标定拟合记录，以及 Arena 榜单、论文、提交和证据也会阻止停用。已登记的基础模型数据集、适配器版本、wheel 集合和 Hugging Face 导入同样会阻止停用，请先删除适配器版本、wheel 集合和导入。若 Arena 正在读取来源，请等待任务结束。若工作区先于新记录保存完成停用，网关会拒绝该次提交。停用失败时，成员权限和运行中的任务保持不变。
 
 ### 登录与网页服务策略
 
@@ -85,10 +111,22 @@
 | `pbkdf2_iterations` | 每个密码用独立盐值执行 600000 轮 PBKDF2-HMAC-SHA256。旧账号成功登录后更新较弱的密码摘要。 |
 | `session_lifetime_s`、`remember_lifetime_s`、`session_idle_s` | 依次为 43200、2592000 和 3600 秒。勾选保持登录后，连续空闲一小时也会过期。 |
 | `max_sessions_per_account` | 每个账号同时保留 8 个会话，达到上限后，新登录会替换较旧会话。 |
-| `login_window_s`、`login_account_attempts`、`login_client_attempts` | 900 秒内，每个账号最多失败 8 次，每个连接来源最多 30 次。密码正确后请求验证码的步骤仅计入来源限额。 |
+| `login_window_s`、`login_account_attempts`、`login_client_attempts` | 900 秒内，每个账号最多失败 8 次，每个连接来源最多 30 次。密码正确后请求验证码的步骤仅计入来源限额。同一账号的尝试不论来源合并计数。达到限额后，正确的密码也会被拒绝，直到最早一次计数的尝试移出时间窗口。已登录的会话不受影响。同一代理或隧道后的用户来自同一地址，共用来源限额。 |
 | `audit_retention_days` | 账号及登录事件保留 90 天。 |
 | `mfa_enrollment_s`、`recovery_code_count` | 600 秒内完成验证器绑定，每次绑定生成 8 个一次性恢复码。 |
-| `http_max_connections`、`http_read_timeout_s` | 每个监听端口允许并发 96 个请求，套接字空闲 30 秒超时。达到并发上限时，研究网关在选择协议前关闭新连接。客户端应间隔一段时间后重试，并逐步延长间隔。 |
+| `http_max_connections`、`http_read_timeout_s` | 每个监听端口默认允许 256 个并发连接（可设 8–512），套接字空闲 30 秒后关闭（可设 5–300 秒）。研究网关可以复用 HTTP/1.1 连接，条件是 GET 或 HEAD 请求没有请求体且响应边界明确。每个空闲连接仍占用一个名额。达到并发上限时，网关在选择协议前关闭新连接。客户端应间隔一段时间后重试，并逐步延长间隔。新默认值在下次发布后生效，无需迁移，站点已有的自定义值保留。 |
+| `http_header_timeout_s`、`http_max_pending_per_client` | 每个请求的请求行和请求头须在 10 秒内全部到达（可设 2–120 秒）。复用连接时从下一次请求的首个字节开始重新计时。未携带有效会话或机器密钥的请求（例如登录），其请求体另有同样长的时限。同一来源地址默认最多有 32 个待处理连接（可设 6–512），包括请求头未完整、上述匿名请求体尚未收完、等待下一次请求的连接。网关为每个地址保留的空闲连接最多占此上限的一半（默认 16 个）。待处理连接数达到上限后，网关拒绝该地址的新连接。同一代理或隧道后的用户共用限额。例如，五个浏览器共用一个地址时，可设为 64。该值应小于 `http_max_connections`，为其他客户端留出名额。 |
+
+### 网关证书
+
+`configs/project/ingress.json` 保存网关的证书设置。四个期限均为整数天，须满足 0 < `renew_before_days` < `server_validity_days` < `issuer_validity_days` < `root_validity_days` <= 7300。请在源码目录中修改后部署。修改后的期限只用于此后签发的证书。[HTTPS 网关](gateway-https.zh-CN.md)
+
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `server_validity_days` | 180 | `release_ca` 模式下网关证书的有效期。只有部署会续期，因此大约每年部署一次的主机应设置更长的期限，例如 `390`。 |
+| `renew_before_days` | 21 | 新版本总会获得新证书。重复部署已安装的版本时，只有当前证书在此期限内到期，或已登记的浏览器来源中的主机名有变化时，才会签发新证书。网关如果在此期限内启动，会在日志中写入警告，`provided_tls` 模式也是如此。 |
+| `issuer_validity_days` | 396 | 每个版本用于签发网关证书的 CA 证书的有效期。如果根证书的剩余有效期短于此值，部署会停止。 |
+| `root_validity_days` | 3650 | 客户端信任的实验室根 CA 的有效期。它只在首次部署时创建一次，之后修改此项不会改变它。 |
 
 ## 组件接入与状态判断
 
@@ -118,7 +156,7 @@
 | `catalog_sections` | 把已链接库 README 中的每个目录分组映射为类别和类型，格式为 `[category, type]`，type 可为 `null`。类别须是硬件库类别之一，类型须在该类别的 `kinds` 中或为 `null`。默认覆盖 MuJoCo Menagerie 的全部分组，例如 `"Arms": ["Robot arm", "Arm"]`、`"End-effectors": ["Gripper", null]`。未映射分组下的型号类别和类型为空，由编辑者选择。 |
 | `makers` | 把模型文件夹前缀映射为厂商名称，单行文本，最多 80 个字符。前缀须与整个文件夹名或下划线之前的部分一致，最长匹配优先，例如 `"universal_robots": "Universal Robots"` 对应 `universal_robots_ur5e`。没有匹配时厂商为空。 |
 
-模型包保存在 `var/dozo/hardware/packages/<sha256>`，按提交缓存的来源文件列表保存在 `var/dozo/hardware/sources`，库条目与硬件登记表一起保存在账户数据库中。解析后的目录按提交缓存在 `var/dozo/hardware/catalogs`，目录图片（每张最多 2 MiB）按固定摘要缓存在 `var/dozo/hardware/images`。修改 `catalog_sections` 或 `makers` 后，下一次读取目录即生效，已保存的库条目保持原值。[硬件库使用说明](handbook/workcell.zh-CN.md#维护硬件库)
+模型包保存在 `var/dozo/hardware/packages/<sha256>`，按提交缓存的来源文件列表保存在 `var/dozo/hardware/sources`，库条目与硬件登记表一起保存在账户数据库中。解析后的目录按提交缓存在 `var/dozo/hardware/catalogs`，目录图片（每张最多 2 MiB）按固定摘要缓存在 `var/dozo/hardware/images`。修改 `catalog_sections` 或 `makers` 后需重启网关，新映射随即用于所有目录，已保存的库条目保持原值。[硬件库使用说明](handbook/workcell.zh-CN.md#维护硬件库)
 
 <a id="compute-settings"></a>
 
@@ -158,23 +196,47 @@
 
 <a id="arena-import-settings"></a>
 
+## 研究助手限值
+
+网关启动时读取 `configs/assistant/assistant.json`。`worker` 下的数值缺失或超出范围时，网关会拒绝该文件。例如，`worker.approval_timeout_s: 600` 让一次批准请求最多等待十分钟。`workspace_defaults` 和 `personal_defaults` 下的值用于还没有保存过设置的工作区和账号，已保存的设置保持不变。
+
+| 设置 | 默认值 | 范围 | 含义 |
+| --- | --- | --- | --- |
+| `worker.approval_timeout_s` | 1800 | 1 到 86400 | 秒。工具调用等待成员答复的时间，超过后按拒绝处理 |
+| `worker.turn_timeout_s` | 3600 | 1 到 86400 | 秒。单轮对话的时限，包括等待批准的时间 |
+| `worker.text_artifact_bytes` | 24576 | 1024 到 1048576 | 助手可以读写的工作区文本文件的字节数 |
+| `worker.catalog_refresh_s` | 86400 | 60 到 2592000 | 秒。再次读取提供商模型列表前的间隔 |
+| `worker.catalog_retry_s` | 300 | 1 到 86400 | 秒。读取失败后的重试间隔。每失败一次加倍，最长为 `worker.catalog_refresh_s` |
+| `worker.catalog_scan_s` | 60 | 1 到 3600 | 秒。两次检查哪些模型列表到期之间的间隔 |
+| `workspace_defaults.limits.max_steps` | 40 | 1 到 200 | 单个任务的步数 |
+| `workspace_defaults.limits.spend_per_day_usd` | 20 | 0 到 1000 | 美元。每位成员在该工作区每个 UTC 日的花费上限，0 表示不限 |
+| `workspace_defaults.limits.tasks_at_once` | 2 | 1 到 8 | 每位成员同时进行的对话轮数 |
+| `personal_defaults.max_output_tokens` | 8192 | 256 到 64000 | 单次回答的 token 数 |
+| `personal_defaults.retention_days` | 180 | 30、180 或 0 | 天。对话在最后一次更改后保留的时间，已置顶的对话不受影响，0 表示全部保留 |
+
 ## Arena 榜单导入参数
 
-研究网关启动时读取 `configs/model_arena/imports.json`。下表中的数值为正整数，限制适用于新的请求。调小配额后，已保存的榜单和历史快照仍会保留。
+研究网关启动时读取 `configs/model_arena/imports.json`。下表中的数值均为正整数，限制适用于新的请求。调小配额后，已保存的榜单和历史快照仍会保留。
 
 | 参数 | 默认值与示例 |
 | --- | --- |
-| `max_request_bytes`、`remote_bytes`、`upload_bytes` | 导入表单最多 524,288 字节，远程下载最多 1,048,576 字节，上传的 UTF-8 文件最多 65,536 字节。表单总大小包含字段名和模型映射。 |
+| `max_request_bytes`、`remote_bytes`、`upload_bytes`、`upload_pdf_bytes` | 导入表单最多 524,288 字节，远程下载最多 1,048,576 字节，上传的 UTF-8 文件最多 65,536 字节，上传的 PDF 最多 8,388,608 字节。表单总大小包含字段名和模型映射。 |
 | `request_timeout_seconds`、`redirects`、`concurrent_fetches` | 网络请求预算 12 秒，最多允许 3 次重定向，每个网关进程最多并行下载 4 个来源。四个名额均占用时，等待其中一个完成即可重试。 |
 | `max_rows`、`max_columns` | 每份来源最多 1,000 行模型和 80 个原始字段，每份榜单选一个模型列和一个成绩列。 |
 | `preview_seconds`、`previews_per_workspace` | 预览有效期 900 秒，每个工作区最多保留 12 个预览，过期后可重新读取来源。 |
 | `paper_bytes`、`paper_timeout_seconds`、`paper_pages` | arXiv HTML 页面或 PDF 最大 67,108,864 字节，须在 60 秒内下载完成；PDF 最多 80 页。例如，OpenVLA-OFT 论文 PDF 约 27 MB，HTML 版本约 320 KB。读取 PDF 需要在研究主机上安装 PyMuPDF。 |
-| `boards_per_workspace`、`snapshot_bytes_per_workspace` | 每个工作区最多 36 份榜单和 536,870,912 字节的历史快照，足以保存若干篇论文 PDF。同一榜单刷新时会复用相同的源文件。调高配额不影响已有榜单。 |
+| `paper_parse_seconds`、`paper_worker_bytes`、`paper_output_bytes`、`concurrent_paper_reads`、`paper_preview_pixels` | 导入榜单和研究助手读论文时，每个 PDF 都由单独的进程解析。该进程最多运行 60 秒，使用 1,610,612,736 字节地址空间（仅在 Linux 上限制），提取内容最多 8,388,608 字节。网关同时运行 2 个这样的进程，其余的读取最多等待 `request_timeout_seconds`，之后提示重试。导入审核页上的表格图片最多 2,000,000 像素。 |
+| `papers_per_workspace`、`job_history_per_workspace` | 每个工作区最多存档 128 篇论文，总大小不超过 `snapshot_bytes_per_workspace`。导入记录保留最近 12 条。已有 12 个导入在等待或读取时，不再接受新的导入。 |
+| `boards_per_workspace`、`snapshot_bytes_per_workspace` | 每个工作区最多 36 份榜单和 536,870,912 字节的历史快照，足以保存若干篇论文 PDF。同一榜单刷新时会复用相同的源文件。调高配额不影响已有榜单。空间不足时会保留每个榜单的当前来源和最近一次归档副本，两者不同时也都保留。其余快照从最旧的开始清理。若空间仍不足，分数仍会刷新，页面会显示归档警告。 |
+| `agent_token_hours`、`agent_tokens_per_workspace` | 外部评测方的凭据有效期为 168 小时，每个工作区最多有 24 个有效凭据。 |
+| `agent_submissions_per_workspace`、`agent_inbox_page_size` | 每个工作区最多保存 2,000 份提交，包括被拒绝的。审核页每次载入 40 份。 |
+| `agent_artifact_bytes`、`agent_artifacts_per_workspace`、`agent_artifact_expiry_hours` | 每份证据文件最多 8,388,608 字节。外部评测方待审核和已接受的提交，每个工作区最多使用 256 份证据文件。提交被拒绝后不再占用名额，其证据仍会保留。没有任何提交引用的上传文件在 168 小时后过期，工作区收到下一次上传时删除。 |
+| `external_suites` | 接受外部评测结果的评测集，填写 `configs/evaluation` 中 `kind` 为 `simulation` 的文件名，不含扩展名。默认 `["libero-spatial-smoke"]`。 |
 | `example` | 控制预填示例。配置 `source_url` 公共网址、`label` 榜名、协议说明、`model_column` 模型列、`score_column` 成绩列、指标名称、单位和 `higher_is_better` 排序方向。LIBERO 示例采用 `Model` 和 `Average` 两列、单位 `fraction`、排序方向 `true`。 |
 
 网关把个人选列保存于 `var/dozo/arena/preferences.sqlite3`，导入榜单及源文件历史保存在 `var/dozo/arena/leaderboards.sqlite3`。[矩阵和导入操作手册](workbench.zh-CN.md#模型榜model-arena)
 
-`configs/model_arena/matrix.json` 中的 `local_snapshot_seconds`（默认 30）和 `source_refresh_seconds`（默认 86400）为正整数，单位为秒，分别控制本地评测索引和登记来源的刷新间隔。例如 3600 表示每小时检查一次来源。`tracked_models` 把指定登记 ID 加入默认模型列表，初始包含 `openvla`。重启网关后时间设置生效，既有结果及账户偏好保留。
+`configs/model_arena/matrix.json` 中的 `local_snapshot_seconds`（默认 30）和 `source_refresh_seconds`（默认 86400）为正整数，单位为秒，分别控制本地评测索引和登记来源的刷新间隔。例如 3600 表示每小时检查一次来源。`tracked_models` 把指定登记 ID 加入默认模型列表，初始包含 `openvla`。`default_benchmarks` 列出工作区没有自行选择时矩阵所显示的基准（默认 `["robodojo-sim", "robodojo-real", "libero", "robocasa"]`），每个 ID 都必须是已登记的基准。重启网关后时间设置生效，既有结果及账户偏好保留。
 
 ### 工作区仿真任务模板
 
@@ -186,4 +248,4 @@
 
 数值训练表单以当前工作区的有效值初始化。提交后记录站点版本、工作区版本、单次覆盖值以及实际训练参数。API 客户端可向 `POST /api/training/jobs` 提交历史 `workspace_revision`、原数据版本、配方和覆盖值。使用相同请求 ID 重试会返回原作业，新执行使用新的请求 ID。
 
-管理员在 Settings → Gateway & nodes 设置研究节点回收策略，同一节点上的工作区共享它。每次 CPU 作业完成后，工作进程读取保温时长，默认 4 秒，设为 0 可立即退出。Studio 子进程启动时读取断开后的空闲时长，默认 60 秒，最短 1 秒。浏览器首次载入至少有 60 秒建立连接。观看期间保留渲染器，回收后监听器可再启动子进程。两项上限均为 86400 秒。节点仅将这两个时间存入 `var/node-reclamation.json`。
+管理员在 Settings → Gateway & nodes 设置研究节点回收策略，同一节点上的工作区共享它。每次 CPU 作业完成后，工作进程读取保温时长，默认 4 秒，设为 0 可立即退出。Studio 子进程启动时读取断开后的空闲时长，默认 60 秒，最短 1 秒。浏览器首次载入至少有 60 秒建立连接。观看期间保留渲染器，回收后监听器可再启动子进程。两项上限均为 86400 秒。节点仅将这两个时间存入 `var/node-reclamation.json`。未保存的时间属于 Settings 窗口的草稿：**Save all changes** 会一并保存，关闭窗口前会询问。如果站点默认值已在别处修改，保存会被拒绝。点 **Reload shared defaults** 后再次保存，已填写的时间会保留。

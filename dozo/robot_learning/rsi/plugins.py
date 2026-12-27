@@ -70,8 +70,8 @@ class Environment(Protocol):
         """Optional. A new case (the input is not changed) with ``deployment`` stored as
         ``case["deployment"]`` and its readings added as readouts ``{"stage": "deployment", "value", "chosen",
         "rival"}`` of the decision that committed those forecasts. The loop calls it after ``deploy`` and
-        before charging the ledger, so forecast credit sees
-        deployment misses. Without it the loop only stores ``case["deployment"]``."""
+        before charging the ledger, so forecast credit sees deployment misses. Without it the loop only stores
+        ``case["deployment"]``."""
 
 
 class Predictor(Protocol):

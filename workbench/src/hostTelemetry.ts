@@ -1,7 +1,8 @@
 import { useDeviceParticipation } from "./hardware/DeviceParticipation";
 import { useEffect, useMemo, useState } from "react";
 import { site } from "./site";
-import { armPowerState } from "./spatial/monitorPresence";
+import { deviceState } from "./deviceState";
+export { deviceState, NO_DATA, deviceTone } from "./deviceState";
 import type { Metric } from "./data";
 
 export type HostRole = "workcell" | "research";
@@ -30,7 +31,10 @@ type Snapshot<T> = DeviceHistory & {
 
 /** Start with archived samples, then fetch only new timestamps. Losing a
  * connection leaves the last accepted observations available for inspection. */
-export function useHostTelemetry<T extends { time: number }>(role: HostRole, statusOnly = false, before?: number, requested = true) {
+export function useHostTelemetry<T extends { time: number }>(role: HostRole, statusOnly = false, before?: number, requested = true, interval = site.ui.telemetry_poll_ms) {
+  // Only the collapsed status summary tolerates the expected gap between polls.
+  // This allowance never qualifies measurements as live for control or charts.
+  const slack = statusOnly ? Math.max(0, interval - site.ui.telemetry_poll_ms) / 1000 : 0;
   const {included, revision} = useDeviceParticipation();
   const liveRevision = role === "workcell" && before == null ? revision : null;
   const enabled = requested && (role !== "workcell" || before != null || included("workcell"));
@@ -40,8 +44,10 @@ export function useHostTelemetry<T extends { time: number }>(role: HostRole, sta
   const [selection, select] = useState(archive);
   const [data, setData] = useState<Snapshot<T> | null>(null);
   const [error, setError] = useState("");
+  const [accessDenied, setAccessDenied] = useState(false);
   if (selection !== archive) {
     select(archive);
+    setAccessDenied(false);
     setData(null);
     setError("");
   }
@@ -70,6 +76,7 @@ export function useHostTelemetry<T extends { time: number }>(role: HostRole, sta
         const response = await fetch(path + query, {cache:"no-store", signal:controller.signal, priority:statusOnly ? "low" : "auto"});
         if (!response.ok) {
           if (active && [401, 403, 404, 410].includes(response.status)) {
+            if (response.status === 401 || response.status === 403) setAccessDenied(true);
             archive.cursor = 0;
             setData(null);
           }
@@ -97,6 +104,7 @@ export function useHostTelemetry<T extends { time: number }>(role: HostRole, sta
         if (newest != null) archive.cursor = Math.max(archive.cursor, newest);
         more = snapshot.has_more && archive.cursor > previousCursor;
         const cutoff = (before ?? snapshot.now) - site.telemetry.chart_window_s;
+        setAccessDenied(false);
         success = true;
         setData(previous => {
           // A delayed publisher can replay a device reading while its new
@@ -137,7 +145,7 @@ export function useHostTelemetry<T extends { time: number }>(role: HostRole, sta
           // An unavailable recorder is asked again less often, up to the shared retry ceiling.
           // A failed read is retried at twice the previous interval, up to the insights interval.
           timer = setTimeout(poll, more || resume ? 0 : failures
-            ? Math.min(site.ui.insights_poll_ms, site.ui.telemetry_poll_ms * 2 ** Math.min(failures - 1, 5)) : site.ui.telemetry_poll_ms);
+            ? Math.min(Math.max(interval, site.ui.insights_poll_ms), interval * 2 ** Math.min(failures - 1, 5)) : interval);
           resume = false;
         }
       }
@@ -161,7 +169,7 @@ export function useHostTelemetry<T extends { time: number }>(role: HostRole, sta
       controller?.abort();
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [archive, role, statusOnly, before, enabled, liveRevision]);
+  }, [archive, role, statusOnly, before, enabled, liveRevision, interval]);
   // Freshness can expire without a new archive row or even a successful poll.
   // Wake just for a real deadline instead of republishing the snapshot on every failed read.
   useEffect(() => {
@@ -169,7 +177,7 @@ export function useHostTelemetry<T extends { time: number }>(role: HostRole, sta
     const observed = Object.values(data.devices).flatMap(device => device.observed_at == null ? [] : [device.observed_at]);
     const lastSample = data.samples.at(-1)?.time;
     if (lastSample != null) observed.push(lastSample);
-    const deadlines = observed.map(stamp => stamp + data.stale_s).filter(end => end >= data.now);
+    const deadlines = observed.map(stamp => stamp + data.stale_s + slack).filter(end => end >= data.now);
     if (!deadlines.length) return;
     const due = data.receivedMs + (Math.min(...deadlines) - data.now) * 1000;
     const timer = window.setTimeout(() => {
@@ -179,36 +187,11 @@ export function useHostTelemetry<T extends { time: number }>(role: HostRole, sta
       });
     }, Math.max(0, Math.ceil(due - performance.now()) + 1));
     return () => window.clearTimeout(timer);
-  }, [data, before, enabled]);
+  }, [data, before, enabled, slack]);
   const latest = data?.samples.at(-1);
   const age = data && latest ? data.now + (performance.now() - data.receivedMs) / 1000 - latest.time : Infinity;
   const fresh = enabled && !!data && !error && age >= 0 && age < data.stale_s && deviceState(data, role) === "Online";
-  return {data, error, fresh};
-}
-
-export const NO_DATA = "Connected · no data";
-
-/** The one rule every surface uses to name a device's state from its latest archive observation. */
-export function deviceState(snapshot: DeviceHistory | null, id: string) {
-  const stamp = snapshot?.devices[id];
-  if (!snapshot || !stamp) return "Unknown";
-  if (stamp.state === "disabled") return "Not monitored";
-  if (stamp.observed_at == null) return "Unknown";
-  const age = snapshot.now - stamp.observed_at + (performance.now() - snapshot.receivedMs) / 1000;
-  if (stamp.state === "stale" || !(age >= 0 && age <= snapshot.stale_s)) return "Stale";
-  if ((id === "arm_A" || id === "arm_B") && stamp.state === "online") return armPowerState(stamp.voltage_v);
-  // The camera service answers, but this observation measured no capture: the Onboard Computer records empty
-  // rates when the monitor's metrics are missing or stale, and a zero rate when no frame arrived.
-  if (id === "camera" && stamp.state === "online" && stamp.capture_hz !== undefined && !((stamp.capture_hz ?? 0) > 0)) return NO_DATA;
-  return stamp.state === "online" ? "Online" : stamp.state === "offline" ? "No signal" : "Unknown";
-}
-
-/** One color per state name, wherever it is shown. */
-export function deviceTone(state: string): "success" | "warn" | "danger" | "neutral" {
-  if (state === "Online") return "success";
-  if (["No signal", "Not answering", "Voltage out of range", "Unavailable"].includes(state)) return "danger";
-  if (["Not monitored", "Unknown", "Waiting for status", "Not linked", "Checking settings…", "Awaiting first report"].includes(state)) return "neutral";
-  return "warn";
+  return {data, error, fresh, slack, accessDenied};
 }
 
 export type DeviceId = HostRole | "camera" | "arm_A" | "arm_B";

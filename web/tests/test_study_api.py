@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import time
@@ -21,7 +22,9 @@ import fixture_study_coin_flip as coin
 from test_workspace_scope import Request, actor
 from dozo.core import research_components
 from dozo.data.integrity import verified_copy
-from dozo.robot_learning.evaluation import study_registry, study_runs
+from dozo.robot_learning.evaluation import study_records, study_registry, study_runs
+from scripts.deploy_project import inventory, publish_files
+from scripts.stage_modules import stage
 from study_api import BASE, REVISION_HEADER, serve_studies
 from workspace_scope import authorize
 
@@ -37,7 +40,7 @@ class StudyApiTests(unittest.TestCase):
         source.write_text(json.dumps(coin.registry()))
         for started in (
             patch.object(study_registry, "SOURCE", source),
-            patch.dict(os.environ, {"PYTHONPATH": str(TESTS), study_runs.INTERPRETER_ENV: sys.executable}),
+            patch.dict(os.environ, {"PYTHONPATH": str(TESTS), study_records.INTERPRETER_ENV: sys.executable}),
         ):
             started.start()
             self.addCleanup(started.stop)
@@ -54,7 +57,7 @@ class StudyApiTests(unittest.TestCase):
         request.operator_request = lambda action: trusted and action == "study"
         path = urlsplit(url).path
         if authorize(request, path, principal, principal["workspace"]):
-            serve_studies(request, path, writing=body is not None)
+            serve_studies(request, path)
         return request
 
     def launch(self, principal=None, phase="pilot", parents=None, **params):
@@ -68,6 +71,11 @@ class StudyApiTests(unittest.TestCase):
         while time.monotonic() < deadline:
             row = self.request(principal or self.alice, BASE + "/runs/" + identity).body
             if row["state"] in ("completed", "failed", "cancelled"):
+                # The supervisor still writes the notification. Let it leave the disposable root first.
+                lock = study_records.run_folder(self.root, identity) / "worker.lock"
+                if lock.is_file():
+                    with lock.open("rb") as held:
+                        fcntl.flock(held, fcntl.LOCK_SH)
                 return row
             time.sleep(0.05)
         self.fail("The study run did not finish.")
@@ -81,6 +89,31 @@ class StudyApiTests(unittest.TestCase):
         self.assertEqual(self.request(actor("x", "", "editor"), BASE + "/catalog").status, 403)
         self.assertEqual(self.request(self.alice, BASE + "/unknown").status, 404)
 
+    def test_list_rows_are_slim(self):
+        job = self.finished(self.launch().body["id"])
+        [row] = self.request(self.viewer, BASE + "/runs").body["runs"]
+        self.assertEqual(row["id"], job["id"])
+        for field in ("study_entry", "limits", "artifact_sha256"):
+            self.assertNotIn(field, row)
+            self.assertIn(field, job)
+
+    def test_machine_lookup_failure_reports_a_partial_catalog(self):
+        with patch("compute_api.placement_snapshot", side_effect=OSError("private path")), self.assertLogs("study_api", "ERROR"):
+            result = self.request(self.viewer, BASE + "/catalog")
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.body["machines"], [])
+        self.assertIn("Compute", result.body["compute_error"])
+        self.assertNotIn("private path", json.dumps(result.body))
+        self.assertTrue(result.body["studies"])
+
+    def test_a_storage_fault_is_logged_and_keeps_host_paths_out_of_the_reply(self):
+        for code in (5, 13):
+            fault = OSError(code, "Fault", str(self.root / "job.json"))
+            with self.subTest(code=code), patch.object(study_records, "runs", side_effect=fault), self.assertLogs(level="ERROR") as log:
+                reply = self.request(self.alice, BASE + "/runs")
+                self.assertEqual((reply.status, reply.body), (503, {"error": "Study runs are unavailable. See the service log."}))
+                self.assertIn(str(self.root), "".join(log.output))
+
     def test_writes_need_an_editor_a_trusted_request_and_the_current_revision(self):
         self.assertEqual(self.launch(self.viewer).status, 403)
         self.assertEqual(self.request(self.alice, BASE + "/runs", {"study_id": "coin-flip", "phase": "pilot"}, trusted=False).status, 403)
@@ -90,7 +123,7 @@ class StudyApiTests(unittest.TestCase):
         self.assertEqual(self.launch(phase="missing").status, 400)
         self.assertEqual(self.request(self.alice, BASE + "/runs", {"study_id": "missing", "phase": "pilot"}).status, 404)
         self.assertEqual(self.request(self.alice, BASE + "/elsewhere", {}).status, 404)
-        self.assertEqual(study_runs.runs(self.root, "alpha"), [])
+        self.assertEqual(study_records.runs(self.root, "alpha"), [])
 
     def test_download_rechecks_the_viewer_after_verification(self):
         key = self.launch().body["id"]
@@ -105,7 +138,7 @@ class StudyApiTests(unittest.TestCase):
 
         for name in ("files/flips.json", "archive.zip"):
             for current in (None, self.alice, actor("v", "beta"), {**self.viewer, "workspaces": []}):
-                with self.subTest(name=name, current=current), patch("access_gateway.principal", return_value=self.viewer) as session, \
+                with self.subTest(name=name, current=current), patch("session.principal", return_value=self.viewer) as session, \
                         patch("study_api.verified_copy", verify_then_switch):
                     response = self.request(self.viewer, base + name)
                     self.assertEqual((response.status, response.wfile.getvalue()), (403, b""))
@@ -122,6 +155,9 @@ class StudyApiTests(unittest.TestCase):
         self.assertEqual(done["progress"], {"stage": "Flipping", "done": 12, "total": 12})
         base = BASE + "/runs/" + key
         self.assertEqual([r["id"] for r in self.request(self.viewer, BASE + "/runs").body["runs"]], [key])
+        # The polled list leaves the file digests to the detail.
+        self.assertNotIn("artifact_sha256", self.request(self.viewer, BASE + "/runs").body["runs"][0])
+        self.assertIn("report.json", done["artifact_sha256"])
         self.assertEqual(len(self.request(self.viewer, BASE + "/runs?study=coin-flip").body["runs"]), 1)
         self.assertEqual(self.request(self.viewer, BASE + "/runs?study=other").body["runs"], [])
         self.assertEqual(self.request(self.viewer, base).body["report"], done["report"])
@@ -131,7 +167,7 @@ class StudyApiTests(unittest.TestCase):
         self.assertEqual(self.request(self.bob, base + "/cancel", {}).status, 404)
         self.assertEqual(self.request(self.viewer, base + "/cancel", {}).status, 403)
         self.assertEqual(self.launch(self.bob, "confirm", {"pilot": key}).status, 400)
-        self.assertEqual(study_runs.runs(self.root, "beta"), [])
+        self.assertEqual(study_records.runs(self.root, "beta"), [])
         download = self.request(self.viewer, base + "/files/flips.json")
         self.assertEqual(download.status, 200)
         self.assertEqual(hashlib.sha256(download.wfile.getvalue()).hexdigest(), done["artifact_sha256"]["flips.json"])
@@ -142,9 +178,34 @@ class StudyApiTests(unittest.TestCase):
         child = self.launch(phase="confirm", parents={"pilot": key})
         self.assertEqual(child.status, 202, child.body)
         self.assertEqual(self.finished(child.body["id"])["parents"]["pilot"]["run_id"], key)
-        (study_runs.run_folder(self.root, key) / "flips.json").write_text("changed")
+        (study_records.run_folder(self.root, key) / "flips.json").write_text("changed")
         self.assertEqual(self.request(self.alice, base + "/files/flips.json").status, 409)
         self.assertEqual(self.launch(phase="confirm", parents={"pilot": key}).status, 409)
+
+    def test_a_file_a_run_wrote_never_opens_as_a_page(self):
+        key = self.launch(flips=2).body["id"]
+        self.finished(key)
+        folder = study_records.run_folder(self.root, key)
+        job = json.loads((folder / "job.json").read_bytes())
+        inline = {"plot.png": "image/png", "plot.webp": "image/webp", "clip.mp4": "video/mp4",
+                  "note.txt": "text/plain", "rows.json": "application/json"}
+        saved = ("page.html", "page.htm", "page.xhtml", "figure.svg", "model.xml", "model.dae", "style.xsl", "code.js",
+                 "report.pdf", "rows.csv", "weights.npz")
+        for name in (*inline, *saved):
+            (folder / name).write_bytes(b"<script/>")
+            job["artifact_sha256"][name] = hashlib.sha256(b"<script/>").hexdigest()
+        (folder / "job.json").write_text(json.dumps(job))
+        for name in (*inline, *saved):
+            with self.subTest(name=name):
+                reply = self.request(self.viewer, f"{BASE}/runs/{key}/files/{name}")
+                self.assertEqual((reply.status, reply.wfile.getvalue()), (200, b"<script/>"))
+                self.assertEqual((reply.response_headers["Content-Type"], reply.response_headers.get("Content-Disposition")),
+                                 (inline[name], None) if name in inline else ("application/octet-stream", "attachment"))
+        # A type the route states itself stays. Only its disposition follows the rule.
+        archive = self.request(self.viewer, f"{BASE}/runs/{key}/archive.zip").response_headers
+        self.assertEqual((archive["Content-Type"], archive["Content-Disposition"]), ("application/zip", "attachment"))
+        log = self.request(self.viewer, f"{BASE}/runs/{key}/files/log.txt").response_headers
+        self.assertEqual((log["Content-Type"], log.get("Content-Disposition")), ("text/plain; charset=utf-8", None))
 
     def test_one_active_run_per_study_and_cancel(self):
         slow = self.launch(behavior="slow")
@@ -188,13 +249,13 @@ class StudyApiTests(unittest.TestCase):
                                 "action": "archive", "id": sid, "archived": True, "base_revision": 1})
                         self.assertEqual(changed.status, 200, changed.body)
 
-                    with patch.object(study_runs, "code_revision", side_effect=edit), patch.object(study_runs, "_start") as start:
+                    with patch.object(study_records, "code_revision", side_effect=edit), patch.object(study_runs, "_start") as start:
                         refused = self.request(self.alice, BASE + "/" + route, body)
                     self.assertEqual(refused.status, 409, refused.body)
                     self.assertIn("catalog", refused.body["error"])
                     start.assert_not_called()
-                    self.assertEqual(study_runs.runs(self.root, "alpha"), [])
-                    self.assertEqual(study_runs.sweeps(self.root, "alpha"), [])
+                    self.assertEqual(study_records.runs(self.root, "alpha"), [])
+                    self.assertEqual(study_records.sweeps(self.root, "alpha"), [])
 
     def test_workspace_registry_revisions_conflicts_and_pinning(self):
         release_revision = self.request(self.alice, BASE + "/catalog").body["revision"]
@@ -223,10 +284,50 @@ class StudyApiTests(unittest.TestCase):
         self.assertEqual(self.request(self.alice, BASE + "/runs", {"study_id": "coin-lab", "phase": "pilot"}).status, 404)
         self.request(self.alice, BASE + "/runs/" + run.body["id"] + "/cancel", {})
         # The cancellation is asynchronous. Wait for the supervisor's final writes before deleting its root.
-        folder = study_runs.run_folder(self.root, run.body["id"])
+        folder = study_records.run_folder(self.root, run.body["id"])
         with (folder / "worker.lock").open() as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
         self.assertEqual(self.finished(run.body["id"])["state"], "cancelled")
+
+    def test_an_upgrade_that_drops_a_recipe_keeps_its_runs_and_refuses_new_ones(self):
+        module, folder = "dozo.robot_learning.retired_recipe.study", self.root / "runtime/dozo/robot_learning/retired_recipe"
+        stage(TESTS.parent, self.root)
+        folder.mkdir()
+        shutil.copy(coin.__file__, folder / "study.py")
+        installed = inventory(self.root)
+        self.enterContext(patch.object(study_runs, "PACKAGE_ROOT", self.root / "runtime"))
+        self.enterContext(patch.object(study_records, "PACKAGE_ROOT", self.root / "runtime"))
+        source = study_registry.SOURCE.read_bytes()
+        # The recipe names the study in its report, so the workspace registers that ID.
+        study_registry.SOURCE.write_text(json.dumps({**json.loads(source), "studies": []}))
+        self.assertEqual(self.save(self.study("coin-flip", module=module)).status, 200)
+        done = self.finished(self.launch().body["id"])
+        self.assertEqual(done["state"], "completed", done)
+        with patch.object(study_runs, "_standalone_active", return_value=1):
+            waiting = self.request(self.alice, BASE + "/runs", {"study_id": "coin-flip", "phase": "pilot", "queue": True}).body
+        self.assertEqual(waiting["state"], "waiting")
+
+        release = self.root / "incoming"
+        stage(TESTS.parent, release)
+        publish_files(self.root, release, inventory(release), {name: row for name, row in installed.items() if name != "studies.json"})
+        self.assertFalse(folder.exists())
+
+        self.assertEqual(study_runs.dispatch(self.root, reconcile=True), [])
+        ended = self.request(self.alice, BASE + "/runs/" + waiting["id"]).body
+        self.assertEqual((ended["state"], ended["reason"]), ("failed", "code_changed"))
+        self.assertIn(module, ended["message"])
+        self.assertEqual([s["id"] for s in self.request(self.alice, BASE + "/catalog").body["studies"]], ["coin-flip"])
+        self.assertEqual(len(self.request(self.viewer, BASE + "/runs").body["runs"]), 2)
+        kept = self.request(self.viewer, BASE + "/runs/" + done["id"]).body
+        self.assertEqual((kept["state"], kept["report"]), ("completed", done["report"]))
+        for name in ("files/report.json", "archive.zip"):
+            self.assertEqual(self.request(self.viewer, f"{BASE}/runs/{done['id']}/{name}").status, 200)
+        for route, body in (("runs", {}), ("runs", {"queue": True}), ("sweeps", {"vary": {"seed": [1, 2]}})):
+            refused = self.request(self.alice, f"{BASE}/{route}", {"study_id": "coin-flip", "phase": "pilot", **body})
+            self.assertEqual(refused.status, 400, refused.body)
+            self.assertIn(module, refused.body["error"])
+        self.assertEqual(len(study_records.runs(self.root, "alpha")), 2)
+        self.assertEqual(study_records.sweeps(self.root, "alpha"), [])
 
     def test_a_study_rsi_starts_is_listed_only_with_its_component_and_never_launched_over_http(self):
         release = json.loads((TESTS.parent / "configs/robot_learning/studies.json").read_text())
@@ -289,7 +390,7 @@ class StudyApiTests(unittest.TestCase):
         self.assertEqual(replay.body["id"], made.body["id"])
         self.assertEqual(replay.body["runs"], made.body["runs"])
         self.assertEqual(self.sweep(request_id=key, max_parallel=1).status, 409)
-        self.assertEqual(len(study_runs.runs(self.root, "alpha")), 3)
+        self.assertEqual(len(study_records.runs(self.root, "alpha")), 3)
         self.assertLessEqual(made.body["counts"].get("queued", 0) + made.body["counts"].get("running", 0), 2)
         self.assertEqual([r["params"]["seed"] for r in made.body["run_rows"]], [1, 2, 3])
         done = self.settle(made.body["id"])
@@ -314,8 +415,9 @@ class StudyApiTests(unittest.TestCase):
         done = self.finished(key)
         base = BASE + "/runs/" + key
         self.assertEqual(self.request(self.viewer, base + "/notes", {"note": "x", "tags": []}).status, 403)
-        self.assertEqual(self.request(self.alice, base + "/notes", {"note": "x", "tags": ["Bad Tag"]}).status, 400)
-        saved = self.request(self.alice, base + "/notes", {"note": "First pilot.", "tags": ["baseline"]})
+        self.assertEqual(self.request(self.alice, base + "/notes", {"note": "x", "tags": ["Bad Tag"], "base_revision": 0}).status, 400)
+        self.assertEqual(self.request(self.alice, base + "/notes", {"note": "no revision", "tags": []}).status, 400)
+        saved = self.request(self.alice, base + "/notes", {"note": "First pilot.", "tags": ["baseline"], "base_revision": 0})
         self.assertEqual((saved.status, saved.body["tags"]), (200, ["baseline"]))
         self.assertEqual(self.request(self.viewer, base).body["notes"]["note"], "First pilot.")
         self.assertEqual(self.request(self.viewer, BASE + "/runs").body["runs"][0]["tags"], ["baseline"])
@@ -335,13 +437,13 @@ class StudyApiTests(unittest.TestCase):
             self.assertEqual(names, sorted(done["artifact_sha256"]))
             self.assertEqual(hashlib.sha256(bundle.read(f"{key}/flips.json")).hexdigest(), done["artifact_sha256"]["flips.json"])
         self.assertEqual(self.request(self.bob, base + "/archive.zip").status, 404)
-        note = study_runs.run_folder(self.root, key) / "notes.json"
+        note = study_records.run_folder(self.root, key) / "notes.json"
         for damaged in (dict(second.body, revision="invalid"), dict(second.body, tags=[{}])):
             note.write_text(json.dumps(damaged))
             self.assertIn("error", self.request(self.viewer, base).body["notes"])
             self.assertEqual(self.request(self.alice, base + "/notes", draft).status, 409)
             self.assertEqual(json.loads(note.read_bytes()), damaged)
-        (study_runs.run_folder(self.root, key) / "flips.json").write_text("changed")
+        (study_records.run_folder(self.root, key) / "flips.json").write_text("changed")
         self.assertEqual(self.request(self.viewer, base + "/archive.zip").status, 409)
 
 

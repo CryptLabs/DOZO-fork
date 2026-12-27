@@ -1,7 +1,10 @@
 """Validate split, frame/action, token and adapter contracts on small inputs."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
@@ -42,6 +45,65 @@ class VlaSmokeContractTest(unittest.TestCase):
                 path.write_bytes(b"modified")
                 with self.assertRaisesRegex(ValueError, "existing file"):
                     fetch("unused", path, lambda p: p.read_bytes() == b"whole")
+
+    def test_damaged_partial_download_is_discarded_and_fetched_again(self):
+        from dozo.hub.verified_download import fetch
+        whole, requested = bytes(range(256)) * 40, []
+
+        class Ranges(BaseHTTPRequestHandler):
+            def do_GET(self):
+                start = int(self.headers.get("Range", "bytes=0-")[6:-1]) if self.server.ranges else 0
+                requested.append(start)
+                body = self.server.body[start:]
+                self.send_response(416 if not body else 206 if start else 200)
+                if start and body:
+                    self.send_header("Content-Range", f"bytes {start}-{len(self.server.body) - 1}/{len(self.server.body)}")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Ranges) as server:
+            server.body, server.ranges = whole, True
+            Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            url = f"http://127.0.0.1:{server.server_port}/weights"
+            half = len(whole) // 2
+            for index, (partial, starts) in enumerate((
+                    (whole[:half], [half]), (b"x" + whole[1:half], [half, 0]),
+                    (b"x" + whole[1:], [len(whole), 0]), (whole + b"x", [len(whole) + 1, 0]))):
+                with self.subTest(case=index):
+                    path = Path(tmp) / f"weights-{index}.bin"
+                    part = path.with_suffix(".bin.partial")
+                    part.write_bytes(partial)
+                    requested.clear()
+                    fetch(url, path, lambda p: p.read_bytes() == whole)
+                    self.assertEqual((path.read_bytes(), requested, part.exists()), (whole, starts, False))
+            # A server that ignores the range cannot resume, so the file is downloaded from the start.
+            server.ranges = False
+            path = Path(tmp) / "whole.bin"
+            path.with_suffix(".bin.partial").write_bytes(whole[:half])
+            fetch(url, path, lambda p: p.read_bytes() == whole)
+            self.assertEqual(path.read_bytes(), whole)
+            # Bytes that differ at the source are reported after one download, and the next call starts afresh.
+            server.body = b"other"
+            path = Path(tmp) / "changed.bin"
+            requested.clear()
+            with self.assertRaisesRegex(ValueError, "failed verification"):
+                fetch(url, path, lambda p: p.read_bytes() == whole)
+            self.assertEqual((requested, path.exists(), path.with_suffix(".bin.partial").exists()), ([0], False, False))
+
+    def test_a_failed_request_keeps_the_partial_download(self):
+        from dozo.hub.verified_download import fetch
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "weights.bin"
+            part = path.with_suffix(".bin.partial")
+            part.write_bytes(b"first half")
+            with self.assertRaises(subprocess.CalledProcessError):
+                fetch((Path(tmp) / "absent").as_uri(), path, lambda p: False)
+            self.assertEqual(part.read_bytes(), b"first half")
 
     def test_persisted_adapter_integrity(self):
         with TemporaryDirectory() as tmp:

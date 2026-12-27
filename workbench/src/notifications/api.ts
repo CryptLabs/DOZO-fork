@@ -1,5 +1,6 @@
 // The account's notifications. RunNotices polls the list and publishes the summary here; the sidebar
 // bell and the Notifications page read it. Preferences are per account and saved on the server.
+import { writeJson } from "../write";
 import { useCallback, useSyncExternalStore } from "react";
 import { readJson } from "../access/api";
 import { navigateInApp } from "../appNavigation";
@@ -31,7 +32,7 @@ export const notificationScope = (auth: { admin?: boolean; workspaces: { id: str
 export const route = "/api/notifications";
 /** Ask the poller to read now, for example after preferences change. */
 export const refreshEvent = "dozo:notifications-refresh";
-const action = { "Content-Type": "application/json", "X-Workcell-Action": "notifications" };
+const action = "notifications";
 
 export const listNotifications = (query: Record<string, string | number> = {}, signal?: AbortSignal) => {
   const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString();
@@ -39,14 +40,14 @@ export const listNotifications = (query: Record<string, string | number> = {}, s
 };
 type Marked = Pick<Listing, "unread" | "counts" | "latest"> & { marked: number };
 export const markRead = (body: { ids: number[]; read?: boolean } | { filter: Filter }) =>
-  readJson<Marked>(route + "/read", { method: "POST", headers: action, body: JSON.stringify(body) });
+  writeJson<Marked>(route + "/read", { action, body });
 export const dismiss = (ids: number[], dismissed: boolean) =>
-  readJson<Marked>(route + "/dismiss", { method: "POST", headers: action, body: JSON.stringify({ ids, dismissed }) });
+  writeJson<Marked>(route + "/dismiss", { action, body: { ids, dismissed } });
 /** The account's delivery preferences, read on their own so the Preferences panels do not wait for the list. */
 export const readPreferences = (signal?: AbortSignal) =>
   readJson<{ preferences: Preferences; revision: number }>(route + "/preferences", { signal });
 export const savePreferences = (preferences: Preferences, revision: number) =>
-  readJson<{ preferences: Preferences; revision: number }>(route + "/preferences", { method: "POST", headers: action, body: JSON.stringify({ preferences, revision }) });
+  writeJson<{ preferences: Preferences; revision: number }>(route + "/preferences", { action, body: { preferences, revision } });
 
 /** Inside the account's quiet hours (UTC) only failures and silent machines notify; the rest waits in the list. */
 export function quiet(preferences: Preferences, at = new Date()) {
@@ -68,7 +69,12 @@ export function useOpenNotification() {
   const { workspace, workspaces } = useAuth();
   const toast = useToast();
   return useCallback(async (n: Notification) => {
-    const target = n.workspace && n.workspace !== workspace ? workspaces.find((w) => w.id === n.workspace) : undefined;
+    const switching = n.workspace && n.workspace !== workspace;
+    const target = switching ? workspaces.find(w => w.id === n.workspace) : undefined;
+    if (switching && !target) {
+      toast({tone:"warn", title:"This workspace is no longer available."});
+      return false;
+    }
     // The switch remounts the workspace, so the note is carried to its new notice stack.
     const withdraw = target && carryNotice(target.id, { tone: "info", title: "Switched to " + target.name, body: "This notification belongs to that workspace." });
     try {

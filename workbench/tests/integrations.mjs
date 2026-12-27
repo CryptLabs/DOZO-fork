@@ -28,11 +28,17 @@ try {
   /** The open dialog titled exactly `name`. */
   const dialog = (name) => page.getByRole("dialog", { name, exact: true });
   // Each manifest template fills the manifest with its adapter; the radial template is optional.
+  const adapterSearch = page.getByLabel("Find an adapter");
+  await page.getByText("No adapters registered").waitFor();
+  assert.equal((await adapterSearch.boundingBox()).height, (await button("Register adapter").boundingBox()).height);
+  await adapterSearch.fill("missing-adapter");
+  await page.getByText("No results match these filters.").waitFor();
+  await button("Clear filters").click();
   await button("Register adapter").click();
   const template = page.getByRole("combobox", { name: "Manifest template" });
   if (await template.count()) {
     await template.click();
-    const manifest = page.getByRole("textbox", {name: "Adapter manifest (JSON)", exact:true});
+    const manifest = page.locator('textarea[name="manifest"]');
     const radial = page.getByRole("option", { name: "Radial Cartesian step", exact: true });
     if (await radial.count()) {
       await radial.click();
@@ -48,8 +54,37 @@ try {
     );
   }
   // The registered Cartesian gain answers standalone inference with the expected gains.
+  assert.equal(await page.locator('textarea[name="manifest"]').isVisible(), false);
+  for (const label of ["Adapter ID", "Display name", "Version"]) {
+    const field = dialog("Register adapter").getByLabel(label, {exact:true});
+    const initial = await field.inputValue();
+    await field.fill("");
+    await button("Register version").click();
+    await dialog("Register adapter").getByText("Fill in this field.", {exact:true}).waitFor();
+    assert.ok(await field.evaluate(el => document.activeElement === el));
+    await field.fill(initial);
+  }
+  await page.getByLabel("Display name", {exact:true}).fill("Cartesian gain");
   await button("Register version").click();
-  await page.getByRole("button", { name: /Cartesian gain.*1\.0\.0/ }).click();
+  const liveAdapter = page.getByRole("button", { name: /Cartesian gain.*1\.0\.0/ });
+  await liveAdapter.waitFor();
+  // A stale deep link must not block a manual selection or replace it with a new bookmark.
+  await page.goto(research + "/workbench/?adapter=deleted/1.0.0#integrations");
+  await liveAdapter.click();
+  await dialog("Cartesian gain").waitFor();
+  assert.ok(!new URL(page.url()).searchParams.has("adapter"));
+  await page.reload();
+  await liveAdapter.waitFor();
+  assert.equal(await dialog("Cartesian gain").count(), 0);
+  // Opening an adapter on this same page via search keeps the local filter.
+  await adapterSearch.fill("hidden-by-filter");
+  await button("Search pages and records").click();
+  const finder = dialog("Search pages and records");
+  await finder.getByRole("combobox").fill("Cartesian gain");
+  // The model arena lists the registered adapter as a model too.
+  await finder.getByRole("option", {name:/Cartesian gain.*Adapter/}).click();
+  await dialog("Cartesian gain").waitFor();
+  assert.equal(await adapterSearch.inputValue(), "hidden-by-filter");
   await page
     .getByLabel("Inference input (JSON)")
     .fill(JSON.stringify({ inputs: { state: [0.04, -0.02] } }));
@@ -65,6 +100,10 @@ try {
   // An archived version is listed only with Include archived and can be restored.
   await button("Archive version").click();
   await button("Confirm change").click();
+  await dialog("Cartesian gain").waitFor({state:"hidden"});
+  assert.equal(new URL(page.url()).searchParams.has("adapter"), false);
+  assert.equal(await adapterSearch.inputValue(), "hidden-by-filter");
+  await adapterSearch.fill("");
   await page.getByLabel("Include archived").check();
   await page.getByRole("button", { name: /Cartesian gain.*Archived/ }).click();
   await button("Restore version").click();
@@ -91,6 +130,7 @@ try {
     await dialog("Imported gain").locator("details pre").innerText(),
     /example\/gain/,
   );
+  assert.ok(!new URL(page.url()).searchParams.has("adapter"), "opening a row keeps the inspector transient");
   // After a reload the import is Ready, its pinned file downloads, and deleting it empties the list.
   await page.reload();
   await button("Hugging Face imports").click();

@@ -5,6 +5,7 @@ import types
 import unittest
 from dataclasses import replace
 
+from dozo.core.records import digest_json
 from dozo.robot_learning.rsi import credit, gates, loop, plugins, proposers, records
 from tests.test_rsi_profile import EXAMPLE_ENTRY
 
@@ -126,7 +127,7 @@ class ReplayTest(unittest.TestCase):
     def test_generation_zero_builds_initial(self):
         out = run(seed=7, incumbent=None)
         self.assertEqual(out.initial, plugin.improver.initial(SETTINGS.params))
-        self.assertEqual(out.decision["incumbent_sha256"], records.digest(out.initial))
+        self.assertEqual(out.decision["incumbent_sha256"], digest_json(out.initial))
 
     def test_given_incumbent_has_no_initial(self):
         self.assertIsNone(run(seed=7, incumbent=INITIAL).initial)
@@ -185,10 +186,10 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(decision["replay"], records.REPLAY)
         self.assertEqual(decision["outcome"], "promote")
         proposal = decision["proposal"]
-        self.assertEqual(proposal["candidate_sha256"], records.digest(out.candidate))
+        self.assertEqual(proposal["candidate_sha256"], digest_json(out.candidate))
         self.assertEqual((proposal["proposer"], proposal["credit"]), ("search", "outcome"))
         self.assertEqual(proposal["rule"], "+".join(name for name, _ in proposal["changed"]))
-        self.assertEqual(proposal["base_sha256"], records.digest(INITIAL))
+        self.assertEqual(proposal["base_sha256"], digest_json(INITIAL))
         self.assertEqual(decision["considered"][0]["changed"], proposal["changed"])
         self.assertEqual(len(decision["considered"]), SETTINGS.shortlist)
         low, high = proposal["interval"]
@@ -319,7 +320,7 @@ class PreviousTest(unittest.TestCase):
             credit.BUILT_IN["outcome"].charge(fresh, case)
         self.assertEqual(second.carried.ledger, fresh)
         self.assertEqual(second.decision["previous"], {"generation": 0, "outcome": "promote", "verdict": "auto"})
-        self.assertEqual(second.decision["incumbent_sha256"], records.digest(first.candidate))
+        self.assertEqual(second.decision["incumbent_sha256"], digest_json(first.candidate))
 
     def test_decline_adds_candidate_to_rejected(self):
         first = run(seed=7, approval="editor")            # constructed to promote
@@ -327,7 +328,7 @@ class PreviousTest(unittest.TestCase):
         second = run(seed=7, generation=1, incumbent=INITIAL, carried=first.carried,
                      previous=loop.Previous(first.decision, "decline"))
         self.assertIn(edit_key(first.decision), second.carried.rejected)
-        self.assertNotIn(records.digest(first.candidate), second.carried.rejected)
+        self.assertNotIn(digest_json(first.candidate), second.carried.rejected)
 
     def test_decline_adjusts_the_incumbent_in_the_next_generation(self):
         first = run(seed=7, approval="editor")
@@ -335,8 +336,8 @@ class PreviousTest(unittest.TestCase):
                      previous=loop.Previous(first.decision, "decline"))
         adjusted = IMPROVER.after_reject(INITIAL, first.candidate)
         self.assertIsNotNone(adjusted)
-        self.assertEqual(second.decision["incumbent_sha256"], records.digest(adjusted))
-        self.assertTrue(all(case["artifact"] == records.digest(adjusted) for case in second.cases))
+        self.assertEqual(second.decision["incumbent_sha256"], digest_json(adjusted))
+        self.assertTrue(all(case["artifact"] == digest_json(adjusted) for case in second.cases))
         if second.decision["outcome"] != "reject":
             self.assertEqual(second.adjusted, adjusted)
 
@@ -382,7 +383,7 @@ class PreviousTest(unittest.TestCase):
         self.assertEqual(out.decision["outcome"], "reject")
         self.assertIsNotNone(out.adjusted)
         self.assertEqual(out.adjusted, plugin.improver.after_reject(INITIAL, out.candidate))
-        self.assertEqual(out.decision["adjusted_sha256"], records.digest(out.adjusted))
+        self.assertEqual(out.decision["adjusted_sha256"], digest_json(out.adjusted))
 
     def test_empty_adjustment_is_kept_on_rejection_and_used_after_a_decline(self):
         custom = wrapped(Delegating)
@@ -390,8 +391,8 @@ class PreviousTest(unittest.TestCase):
         rejected = run(plugin=custom, settings=REJECTING)
         self.assertEqual(rejected.decision["outcome"], "reject")
         self.assertEqual(rejected.adjusted, {})
-        self.assertEqual(rejected.decision["adjusted_sha256"], records.digest({}))
-        self.assertEqual(rejected.carried.pending["kept_sha256"], records.digest({}))
+        self.assertEqual(rejected.decision["adjusted_sha256"], digest_json({}))
+        self.assertEqual(rejected.carried.pending["kept_sha256"], digest_json({}))
 
         first = run(plugin=custom, approval="editor")
         seen = []
@@ -402,8 +403,8 @@ class PreviousTest(unittest.TestCase):
                      previous=loop.Previous(first.decision, "decline"))
         self.assertEqual(seen, [{}] * SETTINGS.ledger_cases)
         self.assertEqual(second.adjusted, {})
-        self.assertEqual(second.decision["incumbent_sha256"], records.digest({}))
-        self.assertEqual(second.carried.pending["kept_sha256"], records.digest({}))
+        self.assertEqual(second.decision["incumbent_sha256"], digest_json({}))
+        self.assertEqual(second.carried.pending["kept_sha256"], digest_json({}))
 
     def test_rejected_edit_is_keyed_by_edit_in_the_next_generation(self):
         first = run_constructed_to_reject(seed=7)
@@ -440,7 +441,7 @@ class ManualTest(unittest.TestCase):
         self.assertEqual(out.carried.ledger, fresh)
         self.assertEqual(out.carried.library, (first.cases + out.cases)[-SETTINGS.library_cases:])
         self.assertEqual(out.carried.residuals[:len(first.carried.residuals)], first.carried.residuals)
-        self.assertEqual(out.decision["incumbent_sha256"], records.digest(self.OTHER))
+        self.assertEqual(out.decision["incumbent_sha256"], digest_json(self.OTHER))
         self.assertEqual(out.decision["previous"], {"generation": 0, "outcome": "promote", "verdict": "manual"})
         self.assertIsNone(out.adjusted)
 
@@ -470,7 +471,7 @@ class RollbackTest(unittest.TestCase):
         out = run_with_provisional_and_bad_outcomes(approval="editor")
         self.assertEqual((out.decision["outcome"], out.decision["proposal"], out.decision["gate"]),
                          ("rollback", None, None))
-        self.assertEqual(out.decision["rollback"]["parent_sha256"], records.digest(INITIAL))
+        self.assertEqual(out.decision["rollback"]["parent_sha256"], digest_json(INITIAL))
         self.assertLessEqual(out.decision["rollback"]["probability"], SEQUENTIAL["rollback"])
         self.assertIsNone(out.rolled_back_to)
         self.assertIsNone(out.carried.provisional)
@@ -482,7 +483,7 @@ class RollbackTest(unittest.TestCase):
                        previous=loop.Previous(out.decision, "approve"))
         self.assertIn(proposers.edit_key(EDIT), approved.carried.rejected)
         self.assertEqual(approved.carried.outcomes[:16], [1.0] * 16)
-        self.assertEqual(approved.decision["incumbent_sha256"], records.digest(INITIAL))
+        self.assertEqual(approved.decision["incumbent_sha256"], digest_json(INITIAL))
         with self.assertRaises(ValueError):
             run(seed=7, generation=2, incumbent=PROVISIONAL, carried=out.carried, settings=settings, plugin=FAILING,
                 previous=loop.Previous(out.decision, "approve"))
@@ -505,7 +506,7 @@ class RollbackTest(unittest.TestCase):
         self.assertIn(proposers.edit_key(EDIT), out.carried.rejected)
         self.assertEqual(out.carried.ledger, credit.BUILT_IN["outcome"].empty(RULES))
         if out.decision["proposal"] is not None:
-            self.assertEqual(out.decision["proposal"]["base_sha256"], records.digest(INITIAL))
+            self.assertEqual(out.decision["proposal"]["base_sha256"], digest_json(INITIAL))
             self.assertNotEqual(edit_key(out.decision), proposers.edit_key(EDIT))
 
     def test_terminal_generation_finishes_the_panel(self):
@@ -527,7 +528,7 @@ class RollbackTest(unittest.TestCase):
                                               first.carried.outcomes)
         self.assertEqual(second.decision["rollback"], {
             "checked": True, "fired": expected <= SEQUENTIAL["rollback"], "probability": expected,
-            "parent_sha256": records.digest(INITIAL)})
+            "parent_sha256": digest_json(INITIAL)})
         self.assertIsNone(second.carried.provisional)
 
     def test_good_outcomes_keep_the_provisional_promotion(self):

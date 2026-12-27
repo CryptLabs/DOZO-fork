@@ -41,7 +41,7 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   padding-right: 8px;
   border-bottom: 1px solid var(--rule);
 }
@@ -59,7 +59,7 @@
   flex: none;
   height: 38px;
   padding: 0 8px;
-  font-size: 13px;
+  font-size: var(--fs-13);
   border-radius: 0;
 }
 /* The placeholder left in Instruments while the selected tab is open in its own window, with a button to dock it. */
@@ -69,10 +69,10 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   text-align: center;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .instrument-detached p {
   margin: 0;
@@ -81,24 +81,24 @@
 /* Camera feed: the source and quality controls, the frame, and a link to the depth page. */
 .camera-panel {
   padding: 10px;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .camera-tools {
   flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .camera-tools .seg > button {
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-12);
 }
 /* The stream quality select: pushed to the right end of the tools, monospace because it lists sizes and rates. */
 .quality-select {
   margin-left: auto;
   height: 32px;
-  font: 12px var(--mono);
+  font: var(--fs-12) var(--mono);
   background: var(--bg);
 }
 /* The frame area. A diagonal hatch shows behind it until the first frame arrives, so an empty feed never reads as a
@@ -111,7 +111,7 @@
   place-items: center;
   overflow: hidden;
   border: 1px solid var(--rule);
-  border-radius: 8px;
+  border-radius: var(--radius-element);
   background: repeating-linear-gradient(
     135deg,
     var(--surface-raised) 0 10px,
@@ -131,15 +131,15 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-05);
   padding: 12px;
   text-align: center;
   color: var(--muted);
-  font: 12px/16px var(--sans);
+  font: var(--fs-12)/16px var(--sans);
 }
 .camera-placeholder small {
   color: var(--faint);
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 /* The badge at the frame's top right: the image update rate in --success, or "Last frame" and why in --warn
    (.stale) while the feed is down. The text carries the state. Tabular figures keep the rate from jittering. */
@@ -151,19 +151,20 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--bg) 80%, transparent);
   color: var(--success);
-  font: 11px/18px var(--mono);
+  font: var(--fs-11)/18px var(--mono);
   font-variant-numeric: tabular-nums;
 }
 .frame-rate.stale {
   color: var(--warn);
 }
 .sensor-line {
+  min-height: var(--target-min);
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   width: fit-content;
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
   text-decoration: none;
 }
@@ -194,7 +195,7 @@
 }
 .joint-table thead th {
   width: auto;
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 16px;
   color: var(--faint);
 }
@@ -206,16 +207,16 @@
 }
 .joint-table tbody th {
   text-align: left;
-  font-size: 13px;
+  font-size: var(--fs-13);
   line-height: 16px;
   overflow-wrap: anywhere;
 }
 .joint-table tbody th small {
   display: block;
-  font-size: 11px;
+  font-size: var(--fs-11);
 }
 .joint-table td {
-  font-size: 12px;
+  font-size: var(--fs-12);
   white-space: nowrap;
 }
 .joint-table tr[data-live="false"] td {
@@ -226,7 +227,7 @@
 .arm-cells {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1px;
+  gap: var(--space-05);
   margin-top: auto;
   background: var(--rule);
   border-top: 1px solid var(--rule);
@@ -236,25 +237,25 @@
   padding: 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
   min-width: 0;
 }
 .arm-cells > .wide {
   grid-column: 1 / -1;
 }
 .arm-cells .num {
-  font-size: 13px;
+  font-size: var(--fs-13);
   overflow-wrap: anywhere;
 }
 .arm-cells > .arm-tool {
   flex-direction: row;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
 }
 .arm-tool > div {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
   min-width: 0;
 }
 /* The tool's position in the arm's base XY plane: a 44px square with crosshairs at the base and the +X direction
@@ -268,7 +269,7 @@
   width: 44px;
   aspect-ratio: 1;
   border: 1px solid var(--rule);
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   background:
     linear-gradient(90deg, transparent calc(50% - 0.5px), var(--stroke) 50%, transparent calc(50% + 0.5px)),
     linear-gradient(transparent calc(50% - 0.5px), var(--stroke) 50%, transparent calc(50% + 0.5px)),
@@ -278,7 +279,7 @@
   position: absolute;
   left: 54%;
   top: 0;
-  font: 11px/12px var(--mono);
+  font: var(--fs-11)/12px var(--mono);
   color: var(--faint);
 }
 .tool-plane i {
@@ -302,7 +303,7 @@
 .task-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 12px 14px;
 }
 .task-select {
@@ -312,19 +313,19 @@
 .task-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .task-title strong {
   flex: 1 1 0;
   min-width: 0;
   font-weight: 600;
 }
-.task-title strong .label {
+.task-title strong .mono {
   padding-left: 8px;
   font-weight: 400;
 }
 .task-chain {
-  font-size: 12px;
+  font-size: var(--fs-12);
   color: var(--muted);
 }
 .task-chain b {
@@ -337,14 +338,14 @@
 .task-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--space-2);
 }
 .task-pair a {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-12);
   text-decoration: none;
 }
 .task-pair img {
@@ -363,10 +364,10 @@
 }
 .task-log li {
   display: flex;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 8px 14px;
   border-top: 1px solid var(--rule-soft);
-  font-size: 12px;
+  font-size: var(--fs-12);
   line-height: 16px;
   color: var(--muted);
 }
@@ -391,10 +392,10 @@
 .health-list div {
   display: flex;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--space-4);
   padding: 8px 14px;
   border-top: 1px solid var(--rule-soft);
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .health-list div:first-child {
   border-top: 0;
@@ -405,7 +406,7 @@
 .health-list dd {
   margin: 0;
   text-align: right;
-  font-size: 12px;
+  font-size: var(--fs-12);
   overflow-wrap: anywhere;
 }
 .temperatures {
@@ -427,9 +428,9 @@
   display: grid;
   grid-template-columns: 64px 1fr 72px;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 7px 14px;
-  font-size: 13px;
+  font-size: var(--fs-13);
 }
 .temp-row > span:first-child {
   color: var(--muted);
@@ -451,7 +452,7 @@
   height: 100%;
   border-radius: 999px;
   width: 100%;
-  background: linear-gradient(90deg, #418ee7 0%, #67bdce 40%, #eca94e 70%, #e76045 90%, #d73941 100%);
+  background: linear-gradient(90deg, var(--heat-low) 0%, var(--heat-cool) 40%, var(--heat-medium) 70%, var(--heat-high) 90%, var(--heat-max) 100%);
 }
 .temp-row[data-hot="true"] > .mono {
   color: var(--warn);
@@ -461,12 +462,13 @@
    with each series' latest reading, then the uPlot plot. data-freshness is live, waiting, stale or archive; data-empty
    marks a chart with no measurement to draw. */
 .chart {
+  container: chart / inline-size;
   position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 12px 14px 10px;
 }
 .chart-head {
@@ -474,19 +476,19 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 4px 12px;
+  gap: var(--space-1) var(--space-3);
   flex-wrap: wrap;
 }
 .chart-name {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-05);
 }
 /* The metric's path title ("motion/arm_a_joints"), the group in --faint. System metrics use .chart-host-path instead:
    the metric name in the text face with the machine (Onboard Computer or Simulation Computer) on a second line. */
 .chart-path {
-  font: 12px/16px var(--mono);
+  font: var(--fs-12)/16px var(--mono);
   color: var(--text);
   white-space: nowrap;
   overflow: hidden;
@@ -497,17 +499,17 @@
 }
 .chart-path.chart-host-path, .panel-title .chart-host-path {
   display: block;
-  font: 600 13px/16px var(--sans);
+  font: 600 var(--fs-13)/16px var(--sans);
 }
 .chart-host-path > b { font-weight: inherit; }
 .chart-host-path > span {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
-  font: 400 11px/14px var(--sans);
+  font: 400 var(--fs-11)/14px var(--sans);
 }
 .chart-unit {
-  font-size: 11px;
+  font-size: var(--fs-11);
   line-height: 16px;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -524,17 +526,17 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 2px 4px;
+  gap: var(--space-05) var(--space-1);
   margin: 0 0 0 auto;
-  font: 12px/16px var(--mono);
+  font: var(--fs-12)/16px var(--mono);
 }
-.chart-readouts > div {
+.chart-readouts > div { min-height: var(--target-min);
   position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1);
   padding: 1px 4px;
-  border-radius: 4px;
+  border-radius: var(--radius-small);
   white-space: nowrap;
 }
 .chart-readouts > div:is(:hover, :focus-within) {
@@ -547,7 +549,7 @@
 .chart-readouts button {
   height: auto;
   padding: 0;
-  gap: 6px;
+  gap: var(--space-1);
   color: inherit;
   font: inherit;
 }
@@ -570,7 +572,7 @@
 }
 .chart-readouts small {
   margin-left: 3px;
-  font-size: 11px;
+  font-size: var(--fs-11);
   font-weight: 400;
   color: var(--muted);
 }
@@ -585,6 +587,7 @@
   color: var(--disabled);
   text-decoration: line-through;
 }
+/* Override the series color supplied inline while this channel is hidden. */
 .chart-readouts > div[data-hidden="true"] i {
   background: transparent !important;
   box-shadow: inset 0 0 0 1px currentColor;
@@ -604,15 +607,15 @@
    identifies the metric and host; keep the legend and History control on one row. */
 .panel:has(> .chart) { container: telemetry-panel / size; }
 @container telemetry-panel (max-height: 185px) {
-  .chart { gap: 3px; padding: 3px 8px 4px; }
+  .chart { gap: var(--space-05); padding: 3px 8px 4px; }
   .chart[data-freshness="live"] { gap: 0; padding-top: 0; }
-  .chart-head { display: grid; grid-template-columns: 1fr auto; gap: 0 4px; align-items: center; }
+  .chart-head { display: grid; grid-template-columns: 1fr auto; gap: 0 var(--space-1); align-items: center; }
   .chart[data-freshness="live"] .chart-name { display: none; }
   .chart-name { grid-column: 1 / -1; }
-  .chart-readouts { grid-column: 1; grid-row: 1; justify-content: flex-start; margin: 0; gap: 0 3px; font-size: 11px; }
+  .chart-readouts { grid-column: 1; grid-row: 1; justify-content: flex-start; margin: 0; gap: 0 var(--space-05); font-size: var(--fs-11); }
   .chart:not([data-freshness="live"]) .chart-readouts { grid-row: 2; }
-  .chart-head .chart-history-button { grid-column: 2; grid-row: 1; font-size: 0; width: 24px; justify-content: center; }
-  .chart-readouts > div { gap: 3px; padding: 1px 0; }
+  .chart-head .chart-history-button { grid-column: 2; grid-row: 1; font-size: 0; width: var(--target-min); justify-content: center; }
+  .chart-readouts > div { gap: var(--space-05); padding: 1px 0; }
   .chart-readouts .chart-delta { display: none; }
 }
 /* The crosshair cursor and its vertical line over the plot. */
@@ -632,7 +635,7 @@
   left: clamp(6px, var(--cursor-x, 50%) + 12px, 100% - var(--tooltip-width) - 6px);
   bottom: 28px;
   display: grid;
-  gap: 4px;
+  gap: var(--space-1);
   width: var(--tooltip-width);
   padding: 8px 10px;
   border: 1px solid var(--stroke);
@@ -640,7 +643,7 @@
   background: var(--popover);
   box-shadow: var(--shadow-pop);
   color: var(--text);
-  font: 11px/16px var(--mono);
+  font: var(--fs-11)/16px var(--mono);
   pointer-events: none;
 }
 .chart-tooltip[data-left="true"] {
@@ -655,8 +658,8 @@
 .chart-tooltip > span {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font: 12px/16px var(--sans);
+  gap: var(--space-1);
+  font: var(--fs-12)/16px var(--sans);
   color: var(--muted);
 }
 .chart-tooltip i {
@@ -668,28 +671,28 @@
 .chart-tooltip b {
   margin-left: auto;
   color: var(--text);
-  font: 500 11px/16px var(--mono);
+  font: 500 var(--fs-11)/16px var(--mono);
   text-align: right;
 }
 /* On a phone the tooltip moves to the top so a finger on the plot does not cover it. */
-@media (max-width: 419px) {
+@container chart (width < 420px) {
   .chart-tooltip {
     top: 6px;
     bottom: auto;
-    gap: 1px;
+    gap: var(--space-05);
   }
 }
 /* Without a measurement there is nothing to read on the axes: only the message shows, below the legend. */
 .chart[data-empty] .plot { display: none; }
-.chart[data-empty] .chart-empty { position: static; transform: none; flex: 1; display: grid; place-items: center; min-height: 24px; white-space: normal; text-align: center; }
+.chart[data-empty] .empty-note { position: static; transform: none; flex: 1; display: grid; place-items: center; min-height: var(--target-min); white-space: normal; text-align: center; }
 /* "Waiting for samples", "Telemetry unavailable · retrying" and similar, centered over the plot area. */
-.chart-empty {
+.chart .empty-note {
   position: absolute;
   left: 50%;
   top: 58%;
   transform: translate(-50%, -50%);
   color: var(--faint);
-  font-size: 12px;
+  font-size: var(--fs-12);
   white-space: nowrap;
   pointer-events: none;
 }
@@ -731,7 +734,7 @@
     padding-left: 10px;
   }
   .joint-table td {
-    font-size: 11px;
+    font-size: var(--fs-11);
   }
   .arm-cells {
     grid-template-columns: 1fr;
@@ -755,7 +758,7 @@
   .camera-tools .quality-select {
     flex: 1 1 0;
     min-width: 0;
-    font-size: 11px;
+    font-size: var(--fs-11);
     padding: 0 6px;
   }
   .camera-panel .sensor-line {
@@ -764,16 +767,16 @@
 }
 /* History opens a dialog that browses recorded telemetry: a window-ending time with previous and next steps over
    the same chart, at least 220px tall. */
-.chart-history-button { display: inline-flex; align-items:center; gap:4px; padding: 2px 3px; border:0; background:transparent; color:var(--faint); font-size:11px; cursor:pointer; }
+.chart-history-button { min-height: var(--target-min); display: inline-flex; align-items:center; gap:var(--space-1); padding: 2px 3px; border:0; background:transparent; color:var(--faint); font-size:var(--fs-11); cursor:pointer; }
 .chart-history-button:hover, .chart-history-button:focus-visible { color:var(--text); }
-.history-window { display:flex; align-items:end; gap:7px; flex-wrap:wrap; }
-.history-window label { display:grid; gap:5px; font-size:12px; color:var(--faint); }
-.history-window input { color:var(--text); background:var(--surface); border:1px solid var(--stroke); border-radius:8px; padding:5px; }
+.history-window { display:flex; align-items:end; gap:var(--space-2); flex-wrap:wrap; }
+.history-window label { display:grid; gap:var(--space-1); font-size:var(--fs-12); color:var(--faint); }
+.history-window input { color:var(--text); background:var(--surface); border:1px solid var(--stroke); border-radius:var(--radius-element); padding:5px; }
 .dialog .history-window ~ .chart { min-height:220px; }
 .dialog .history-window ~ .chart .plot { min-height:150px; }
 .rtx-telemetry .card-head { flex-wrap:wrap; }
 .rtx-telemetry .card-head [role=combobox] { width:auto; }
-.health-list .device-last-seen { display:block; font-weight:400; color:var(--faint); font-size:11px; }
+.health-list .device-last-seen { display:block; font-weight:400; color:var(--faint); font-size:var(--fs-11); }
 
 /* The SVG overlay chartTail.ts draws over the plot for the newest segment of each live series, so a new sample can
    be revealed without redrawing the canvas. Its stroke matches the canvas series' 1.75px (Charts.tsx), and it never
@@ -792,7 +795,7 @@
 .monitor-selectors {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: var(--space-1);
   margin: 8px 12px 0;
 }
 .monitor-selectors [role=combobox], .panel-source [role=combobox] {
@@ -800,7 +803,7 @@
   min-width: 0;
 }
 .panel-source { margin: 6px 8px; }
-.monitor-message { margin: 10px 14px; color: var(--muted); font-size: 12px; }
+.monitor-message { margin: 10px 14px; color: var(--muted); font-size: var(--fs-12); }
 .device-measurements dd { overflow-wrap: anywhere; }
 
 /* The Onboard Computer or Simulation Computer switch in a chart window's title bar, at the 28px dense height. */
@@ -821,12 +824,12 @@
     row-gap: 0;
     padding-block: 2px;
   }
-  .panel-title:has(.chart-host-switch) > :is(.panel-grip, .icon-btn) { grid-row: 1 / -1; }
+  .panel-title:has(.chart-host-switch) > :is(.panel-grip, button) { grid-row: 1 / -1; }
   .panel-title .chart-host-switch + strong { grid-area: 1 / 2; }
   .panel-title .chart-host-switch[data-size] {
     grid-area: 2 / 2;
-    font-size: 11px;
-    gap: 2px;
+    font-size: var(--fs-11);
+    gap: var(--space-05);
     padding-inline: 3px;
   }
 }
@@ -834,8 +837,8 @@
 /* A four-panel row can leave less than 60px for a metric next to its controls. */
 .chart-host-path .chart-short { display: none; }
 @container telemetry-panel (max-width: 258px) {
-  .panel-title:has(.chart-host-path) { padding-inline: 8px 5px; gap: 0 2px; }
+  .panel-title:has(.chart-host-path) { padding-inline: 8px 5px; gap: 0 var(--space-05); }
   .panel-title .chart-host-path .chart-full { display: none; }
   .panel-title .chart-host-path .chart-short { display: inline; }
-  .panel-title .chart-host-path { font-size: 12px; }
+  .panel-title .chart-host-path { font-size: var(--fs-12); }
 }

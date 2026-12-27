@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { type SceneRecord, sceneApi, sceneRequest, studioHref } from "./sceneApi";
 
-type Reconstruction = { scene: SceneRecord; mesh_url: string; obj_url: string; bundle_url: string };
+type Verdicts = { id: string; heldout_pass: boolean; proxy_heldout_pass: boolean };
+type Reconstruction = { scene: SceneRecord; reconstruction: { objects: Verdicts[] }; mesh_url: string; obj_url: string; bundle_url: string };
 const api = sceneApi + "/reconstructions";
 const byteLimit = 16 * 1024 * 1024;
 
@@ -73,5 +74,8 @@ export function ObservationReconstruction({revision, disabled}: {revision:string
     {busy && <p role="status">Reconstructing the scene…</p>}
     {error && <p role="alert">{error}</p>}
     {result && <p role="status">Scene saved. <a href={studioHref(result.scene.id)}>Open editable scene</a> · <a href={api+"/"+result.scene.id} target="_blank" rel="noreferrer">View reconstruction measurements</a> · <a href={result.mesh_url} download>USD mesh</a> · <a href={result.obj_url} download>OBJ mesh</a> · <a href={result.bundle_url} download>Source views</a></p>}
+    {result && <ul aria-label="Withheld view checks">{result.reconstruction.objects.map(o=><li key={o.id}>
+      {o.id} · Visual surface {o.heldout_pass?"passed":"failed"} · Physics cuboid {o.proxy_heldout_pass?"passed":"failed"}</li>)}</ul>}
+    {result?.reconstruction.objects.some(o=>!o.proxy_heldout_pass) && <p className="label">The engines use the cuboid for contacts. A failed cuboid does not match the photographed object, so a policy study cannot use it as a target. Align the object with the calibration board and supply aligned depth.</p>}
   </details>;
 }

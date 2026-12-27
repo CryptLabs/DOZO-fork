@@ -15,7 +15,7 @@ import { Banner, PanelPending, EmptyState, Icon, PageTabs, Segmented, StatusBadg
 import { LoadingTableRow } from "../../ui/LoadingState";
 import { Select } from "../../ui/Select";
 import { askToDiscard } from "../../navigationDecision";
-import { useDraftNavigationGuard } from "../../ui/useDraftNavigationGuard";
+import { useDraftNavigationGuard } from "../../useDraftNavigationGuard";
 import { linesPath, type RsiLine } from "../rsi/api";
 import { CompareRuns } from "./CompareRuns";
 import { StudyRegistry } from "./StudyRegistry";
@@ -195,6 +195,16 @@ function LaunchForm({
   const blockedByActive = !sweep && busyStudy && !queue;
   const title = (id: string) => study.phases.find((p) => p.id === id)?.title ?? id;
   function switchMode(next: Mode) {
+    if (next === mode) return;
+    setProblem("");
+    setQueue(false);
+    if (next === "one") setValues(current => {
+      const nextValues = {...current};
+      for (const p of parameters) {
+        if (p.type === "choice" && !p.choices?.includes(current[p.name])) nextValues[p.name] = start[p.name];
+      }
+      return nextValues;
+    });
     setMode(next);
     setPlacement(next === "sweep" && machines.length ? "spread" : "local");
   }
@@ -437,9 +447,8 @@ function linkedComparison() {
  */
 export default function StudiesPage() {
   const [refresh, bump] = useState(0);
-  const [fast, setFast] = useState(false);
   const catalog = usePoll<Catalog & { limits?: { run_timeout_s?: number; max_active_runs_per_study?: number; max_sweep_runs?: number } }>(catalogPath, site.ui.catalog_poll_ms, refresh);
-  const listing = usePoll<{ runs: Run[] }>(runsPath, fast ? site.ui.run_poll_ms : site.ui.library_poll_ms, refresh);
+  const listing = usePoll<{ runs: Run[] }>(runsPath, site.ui.run_poll_ms, refresh, true, {active: value => value.runs.some(pending)});
   const [studyParam, setStudyParam] = useState(readParam("study"));
   const [runParam, setRunParam] = useState(readParam("run"));
   const [initialView] = useState(() => readParam("view"));
@@ -469,8 +478,6 @@ export default function StudiesPage() {
   const discardMessage = dirty && noteDirty ? "Discard the run parameters and unsaved note?" : noteDirty ? DISCARD_NOTES : DISCARD;
   useDraftNavigationGuard(dirty || noteDirty, discardMessage);
   const runs = listing.data?.runs;
-  const busyRuns = !!runs?.some(pending);
-  useEffect(() => setFast(busyRuns), [busyRuns]);
   const studies = catalog.data?.studies ?? [];
   const linked = runs?.find((r) => r.id === runParam);
   // Prefer the workspace's own recipes on first visit. Explicit links never fall back to a different recipe.
@@ -479,7 +486,7 @@ export default function StudiesPage() {
   const mismatch = !!linked && linked.study_id !== requested;
   const study = mismatch ? null : requested ? studies.find((s) => s.id === requested)
     : runParam ? null : defaultStudy;
-  const orphan = !!catalog.data && !!linked && !mismatch && !study;
+  const orphan = !!catalog.data && !!linked && linked.state !== "unreadable" && !mismatch && !study;
   // The workspace run list outlives an archived registration or a removed release recipe.
   const showHistory = !!catalog.data && !catalog.accessDenied && !listing.accessDenied && (view === "registry" || !study);
   const listedIds = new Set(studies.map(s => s.id));
@@ -489,12 +496,13 @@ export default function StudiesPage() {
   const activeRun = mine.find((r) => active(r) && !r.sweep);
   // Pin a live run through completion without scrolling to it on a background read.
   const [liveId, setLiveId] = useState("");
-  const selected = runParam || liveId || activeRun?.id || "";
+  const focusId = runParam || liveId || activeRun?.id || "";
+  const selected = runs?.some(r => r.state === "unreadable" && r.id === focusId) ? "" : focusId;
   useEffect(() => {
     if (!runParam && !liveId && activeRun && view === "phases") setLiveId(activeRun.id);
   }, [runParam, liveId, activeRun?.id, view]);
   // Only fetch comparison details for IDs listed together in this workspace and study.
-  const comparing = view === "phases" && !orphan && comparison?.every((id) => mine.some((r) => r.id === id))
+  const comparing = view === "phases" && !orphan && comparison?.every((id) => mine.some((r) => r.id === id && r.state !== "unreadable"))
     ? comparison : null;
   const panel = useRef<HTMLDivElement>(null);
   // The shell remounts Studies on query navigation. Reset the page once per visit.
@@ -508,7 +516,7 @@ export default function StudiesPage() {
   }, [initialView]);
   // A deep link can open an older result below the latest phase summaries and sweeps.
   // Follow the chosen panel once, without moving the reader on every poll.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!formKey && !comparing && !runParam) return;
     const target = panel.current?.querySelector<HTMLElement>(formKey ? ".study-launch" : ".study-work-main");
     target?.focus({ preventScroll: true });
@@ -573,12 +581,17 @@ export default function StudiesPage() {
   };
   // Keep at most MAX_COMPARE picks, dropping the oldest.
   const togglePick = (id: string) => setPicked((current) => current.includes(id) ? current.filter((x) => x !== id) : [...current, id].slice(-MAX_COMPARE));
+  // Sweeps load independently. Keep them below the open detail so a late response
+  // cannot push the focused result or launch form out of the viewport.
+  const showDetail = !!(formPhase || selected || comparing);
+  const sweeps = study && catalog.data && !managed && <SweepPanel key="sweeps" studyId={study.id} refresh={refresh} revision={catalog.data.revision} writable={writable} phaseTitle={phaseTitle}
+            machineName={machineName} open={openRun} changed={() => bump((n) => n + 1)} />;
   const limits = catalog.data?.limits;
   return (
     <section className="page study-page">
       <header className="page-header study-head">
         <div className="page-title"><h1 ref={heading} tabIndex={-1}>Studies</h1>
-          <span className="label">Recipes run in ordered phases. Each run keeps its parameters, parents, code revision and file digests.</span></div>
+          {view === "phases" && <span className="label">Each run keeps its parameters, parents, code revision and file digests.</span>}</div>
         <span className="spacer" />
         {view === "phases" && studies.length > 1 && study && (
           <Select aria-label="Study" value={study.id} onValueChange={choose}>
@@ -593,6 +606,9 @@ export default function StudiesPage() {
       </header>
       <PageTabs label="Studies view" value={view} onChange={switchView} options={[["phases", "Phases"], ["registry", "Registry"]] as const} />
       {catalog.accessDenied && <Banner tone="warn">Select a workspace you can read to open its studies.</Banner>}
+      {!catalog.accessDenied && catalog.data?.compute_error && view === "phases" && (
+        <Banner tone="warn">{catalog.data.compute_error}</Banner>
+      )}
       {!catalog.accessDenied && catalog.data && (catalog.error || catalog.delayed) && (
         <Banner tone="warn">Showing the last verified study catalog. Changes are disabled until it is read again.</Banner>
       )}
@@ -653,7 +669,11 @@ export default function StudiesPage() {
           <div className="table-scroll">
             <table className="data-table" aria-label="Runs from unlisted studies">
               <thead><tr><th>Run</th><th>Study</th><th>Phase</th><th>State</th><th>Created</th></tr></thead>
-              <tbody>{unlistedRuns.map(r => (
+              <tbody>{unlistedRuns.map(r => r.state === "unreadable" ? (
+                <tr key={r.id} data-run={r.id}>
+                  <td>{short(r.id)}</td><td colSpan={2}>{r.error}</td><td><StatusBadge status={r.state}/></td><td>—</td>
+                </tr>
+              ) : (
                 <tr key={r.id} data-run={r.id} aria-selected={r.id === runParam}>
                   <td><a className="btn sm mono" href={studyUrl({ study: r.study_id, run: r.id, view: "", compare: "", hasRuns: "" }).href}>
                     {short(r.id)}</a></td>
@@ -704,8 +724,7 @@ export default function StudiesPage() {
                 formOpen={form === phase.id} open={openRun} start={() => openForm(phase.id)} />
             ))}
           </ol>}
-          {!managed && <SweepPanel studyId={study.id} refresh={refresh} revision={catalog.data.revision} writable={writable} phaseTitle={phaseTitle}
-            machineName={machineName} open={openRun} changed={() => bump((n) => n + 1)} />}
+          {!showDetail && sweeps}
           <div ref={panel} className={"study-work" + (formPhase && (selected || comparing) ? " with-form" : "")}>
             <div className="study-work-main" tabIndex={-1}>
               {comparing ? (
@@ -721,7 +740,7 @@ export default function StudiesPage() {
                     ["check", "Parents are rehashed", "Every pinned file of each parent is hashed again before a phase starts. A missing or changed file refuses the start."],
                     ["queue", "Runs wait their turn", "One run per study at a time; queue another behind it, or start a sweep with its own limit of runs at once."],
                     ["user", "Editors start and cancel", "Viewers read runs, reports and files. Runs of another workspace are not listed."]] as const).map(([ic, t, d]) => (
-                    <div key={t}><Icon name={ic} size={17} /><b>{t}</b><span className="label">{d}</span></div>))}
+                    <div key={t}><Icon name={ic} size={17} /><b>{t}</b><span className="label study-rule-text">{d}</span></div>))}
                 </div>
               )}
             </div>
@@ -732,6 +751,7 @@ export default function StudiesPage() {
                 launched={launched} sweepStarted={() => launched()} />
             )}
           </div>
+          {showDetail && sweeps}
           <div className="card study-runs">
             <header className="card-head">
               <h2 ref={runHeading} tabIndex={-1}>Runs in this workspace</h2>
@@ -750,14 +770,19 @@ export default function StudiesPage() {
               <Banner tone="warn">Showing the last verified run list. {listing.error}</Banner>
             )}
             {runs && !mine.length ? (
-              <p className="study-runs-empty">No run of this study has been started in this workspace.</p>
+              <p className="empty-note">No run of this study has been started in this workspace.</p>
             ) : <div className="table-scroll">
               <table className="data-table" aria-label="Study runs">
                 {runColumns}
                 <tbody>
                   {!runs && !listing.error && <LoadingTableRow columns={10} label="Reading the runs…" />}
                   {!runs && listing.error && <tr><td colSpan={10}>{listing.error}</td></tr>}
-                  {mine.map((run) => (
+                  {mine.map((run) => run.state === "unreadable" ? (
+                    <tr key={run.id} data-run={run.id}>
+                      <td/><td className="mono">{short(run.id)}</td><td>—</td><td><StatusBadge status={run.state}/></td>
+                      <td colSpan={6}>{run.error || "The study run could not be read."}</td>
+                    </tr>
+                  ) : (
                     <tr key={run.id} aria-selected={run.id === selected} data-run={run.id}>
                       <td><input type="checkbox" aria-label={"Compare " + short(run.id)} checked={picked.includes(run.id)} onChange={() => togglePick(run.id)} /></td>
                       <td><button className="btn sm mono" onClick={() => openRun(run.id)}>{short(run.id)}</button>

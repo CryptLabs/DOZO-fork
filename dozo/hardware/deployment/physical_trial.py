@@ -11,6 +11,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import time
 import uuid
 
@@ -19,18 +20,54 @@ from dozo.hardware.deployment.transfer import RECORDING_SOURCES, MessageReader, 
 from dozo.core.records import write_json as publish
 
 
+class _StopSignals:
+    """Whether the station is cancelling its goal or has finished, and the signal that waits for that."""
+    closing = closed = False
+    waiting = None
+
+
+_stop = _StopSignals()
+
+
 @contextmanager
 def local_stop_signals():
-    """Service shutdown and terminal loss use the same interrupted trace and cancellation as Ctrl-C."""
+    """Service shutdown and terminal loss use the same interrupted trace and cancellation as Ctrl-C.
+
+    The first signal interrupts the trial. Later ones wait until the station is closed. The controller can still
+    accept the goal in that time, and nothing outside this process would cancel it.
+    """
+    _stop.closing, _stop.closed, _stop.waiting = False, False, None
+
+    def interruption(signum):
+        return KeyboardInterrupt() if signum == signal.SIGINT else KeyboardInterrupt(signal.Signals(signum).name)
+
     def stop(signum, _frame):
-        raise KeyboardInterrupt(signal.Signals(signum).name)
-    signals = (signal.SIGTERM, signal.SIGHUP)
+        if _stop.closing:
+            _stop.waiting = signum
+            return
+        # Python drops an exception that a signal raises inside a destructor. Look for the interruption itself,
+        # so that the next signal still stops a trial that never received the first one.
+        if isinstance(sys.exc_info()[1], KeyboardInterrupt) and not _stop.closed:
+            return
+        raise interruption(signum)
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     previous = {signum: signal.signal(signum, stop) for signum in signals}
     try:
         yield
+        if _stop.waiting is not None:
+            raise interruption(_stop.waiting)
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+
+
+def _close(station):
+    """RosStation.close() bounds its own wait for the controller. No stop signal ends that wait early."""
+    _stop.closing = True
+    try:
+        station.close()
+    finally:
+        _stop.closing, _stop.closed = False, True
 
 
 @contextmanager
@@ -157,7 +194,7 @@ def measure_latency(package, station, infer, destination, steps):
         save("completed")
         return report
     finally:
-        station.close()
+        _close(station)
 
 
 def run_trial(package, station, infer, destination, steps, *, plan=None, recording_source="autonomous_policy"):
@@ -166,7 +203,7 @@ def run_trial(package, station, infer, destination, steps, *, plan=None, recordi
         return _run_trial(package, station, infer, destination, steps, plan, recording_source)
     finally:
         # This scope owns the station even when validation, output creation, or startup fails.
-        station.close()
+        _close(station)
 
 
 def _run_trial(package, station, infer, destination, steps, plan, recording_source):

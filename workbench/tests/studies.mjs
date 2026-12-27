@@ -375,6 +375,8 @@ try {
   for (const [i, record] of replay.entries()) {
     record.report.pins.conditions = i ? { axes: [1, 2], calibration: true } : { calibration: true, axes: [1, 2] };
     record.report.pins.calibrated = true;
+    record.report.summary.push({ label: "No success", value: 0, unit: "%" }, { label: "Same loss", value: 0.1 },
+      { label: "Near the limit", value: i ? 100 : 95, unit: "%" });
     const series = record.report.series[0];
     series.lines = ["A", "A", "A (2)"].map(name => ({ ...series.lines[0], name }));
   }
@@ -383,8 +385,33 @@ try {
   }));
   await button("Compare 2").click();
   await compare.getByRole("table", { name: "Across the runs" }).waitFor();
+  // Equal runs carry no information about the spread, so they get no interval of zero width.
+  const across = compare.getByRole("table", { name: "Across the runs" });
+  const row = async label => (await across.getByRole("row").filter({ hasText: label }).getByRole("cell").allTextContents()).slice(1);
+  assert.deepEqual(await row("No success"), ["2", "0", "No spread between the runs"]);
+  assert.deepEqual(await row("Same loss"), ["2", "0.1", "No spread between the runs"]);
+  assert.deepEqual(await row("Near the limit"), ["2", "97.5", "65.73 – 129.3"]);
+  await across.getByRole("columnheader", { name: "95% t interval of run means" }).waitFor();
+  await compare.getByText(/not limited to the range of a metric, so a bound of a rate can lie below 0% or above 100%/).waitFor();
   const labels = await compare.locator(".tc-name").allTextContents();
   assert.ok(labels.length >= 6 && new Set(labels).size === labels.length);
+  // A difference in the saved settings is listed and keeps the statistics.
+  const settings = compare.getByText(/started with different research settings/);
+  assert.equal(await settings.count(), 0);
+  await button("Close", compare).click();
+  replay[1].settings_revision.started = "0".repeat(64);
+  replay[1].runtime_environment.code_revision_at_end.revision = "0".repeat(64);
+  await button("Compare 2").click();
+  await settings.waitFor();
+  await compare.getByText(/recipe sources changed while/).waitFor();
+  await compare.getByRole("table", { name: "Across the runs" }).waitFor();
+  assert.equal(await compare.getByText(/could not be read again/).count(), 0);
+  await button("Close", compare).click();
+  // A check that could not be made at the end is not shown as an unchanged source.
+  replay[1].runtime_environment.code_revision_at_end = { error: "No source files were found." };
+  await button("Compare 2").click();
+  await compare.getByText(/recipe sources of .* could not be read again/).waitFor();
+  assert.equal(await compare.getByText(/recipe sources changed while/).count(), 0);
   await button("Close", compare).click();
   replay[1].report.pins.calibrated = false;
   await button("Compare 2").click();
@@ -664,8 +691,39 @@ try {
     assert.deepEqual(await page.evaluate(() => history.state), entry);
     assert.equal(await revisedTitle.inputValue(), "Lab coin flip, revised");
   }
+  const studyPeer = await browser.newContext();
+  const peerRegistry = await (await studyPeer.request.get(checkURL)).json();
+  const previousStudy = peerRegistry.workspace.find(item => item.id === "coin-lab");
+  const alternate = await studyPeer.request.post(checkURL, {
+    headers:{Origin:origin, "X-Workcell-Action":"study", "X-Dozo-Study-Config":(await (await studyPeer.request.get(catalogURL)).json()).revision},
+    data:{action:"save", study:{...previousStudy.entry, title:"Concurrent edit", description:"Updated by another editor."}, base_revision:previousStudy.revision},
+  });
+  assert.equal(alternate.status(), 200, await alternate.text());
+  await studyPeer.close();
   await button("Save revision 2", revise).click();
-  await page.getByText("Workspace study · r2").waitFor();
+  await revise.getByText(/Your edits are kept/).waitFor();
+  assert.equal(await revisedTitle.inputValue(), "Lab coin flip, revised");
+  assert.equal(await revise.getByRole("textbox", {name:"Description", exact:true}).inputValue(), "Updated by another editor.");
+  // A subsequent poll can change the catalog without changing the recovered workspace record.
+  const fresh = await (await page.request.get(catalogURL)).json();
+  fresh.revision = "f".repeat(64);
+  fresh.studies.find(study => study.id === "coin-flip").title = "Updated release recipe";
+  await page.route(catalogURL, route => route.fulfill({json:fresh}));
+  await refreshCatalog();
+  await page.getByText("Updated release recipe", {exact:true}).first().waitFor();
+  await page.route(checkURL, route => route.request().method() === "POST"
+    ? route.fulfill({json:{checks:[], interpreter:"fixture", ok:true}})
+    : route.continue());
+  const sent = page.waitForRequest(req => req.url() === checkURL && req.method() === "POST");
+  await button("Check module", revise).click();
+  assert.equal((await sent).headers()["x-dozo-study-config"], fresh.revision);
+  await revise.getByText("Interpreter fixture").waitFor();
+  await page.unroute(checkURL);
+  await page.unroute(catalogURL);
+  await refreshCatalog();
+  await release.waitFor();
+  await button("Save revision 3", revise).click();
+  await page.getByText("Workspace study · r3").waitFor();
   await headingInView(page.getByRole("heading", { name: "Lab coin flip, revised" }));
   // Unqualified visits prefer this workspace's recipe. An explicit managed-study link stays read-only.
   await page.goto(origin + "/workbench/?study=rsi-generation#studies");
@@ -721,7 +779,7 @@ try {
     const { top, bottom } = el.getBoundingClientRect();
     const style = getComputedStyle(el);
     return el === document.activeElement && top >= 0 && bottom < innerHeight
-      && bottom + parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset) < el.nextElementSibling.getBoundingClientRect().top;
+      && bottom + parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset) < el.closest("header").nextElementSibling.getBoundingClientRect().top;
   }), "A fresh registry starts at the heading with room for its focus ring");
   assert.ok(await onlyWithRuns.isChecked());
   const filteredRegistry = page.url();

@@ -92,7 +92,7 @@ class Pi05Heldout(unittest.TestCase):
         manifest = {tensor.relative_to(self.root).as_posix():"b"*64,
                     "report.json":hashlib.sha256(report.read_bytes()).hexdigest()}
         with patch.object(vla_runs, "record", return_value=job), patch.object(vla_runs, "artifact_manifest",return_value=manifest):
-            with patch.object(vla_runs, "file_digest", wraps=vla_runs.file_digest) as hashed:
+            with patch.object(vla_runs, "file_hash", wraps=vla_runs.file_hash) as hashed:
                 self.assertEqual(vla_runs.checkpoint(self.root, foundation_model="pi05", verify_weights=False), job)
                 self.assertEqual([call.args[0] for call in hashed.call_args_list], [report])
             with self.assertRaisesRegex(IntegrityError, "Parent artifact failed verification"):

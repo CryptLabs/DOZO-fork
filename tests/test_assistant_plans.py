@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from dozo.assistant import plans, store
-from dozo.assistant.plans import claude_code, protocol
+from dozo.assistant.plans import claude_code, codex, protocol
 
 FAKE_CLAUDE = r'''#!@PYTHON@
 import json, os, sys, time
@@ -41,7 +41,7 @@ if "stdin" in record:
 '''
 
 FAKE_CODEX = r'''#!@PYTHON@
-import json, os, sys
+import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
 
@@ -90,9 +90,13 @@ for line in sys.stdin:
         send({"id": ident, "result": {"config": {"mcp_servers": {"docs": {"command": "docs-mcp"}},
                                                  "plugins": {"github@openai-curated": {"enabled": True}}}}})
     elif method == "model/list":
+        if os.path.exists(os.path.join(here, "slow-list")):
+            time.sleep(1.5)
         send({"id": ident, "result": {"data": MODELS}})
     elif method == "thread/start":
         threads += 1
+        if os.path.exists(os.path.join(here, "slow-start")):
+            time.sleep(1.5)
         send({"id": ident, "result": {"thread": {"id": "thread-%d" % threads}}})
     elif method == "turn/start":
         turns += 1
@@ -112,9 +116,12 @@ for line in sys.stdin:
         send({"id": ident, "result": {"turn": {"id": turn}}})
         send({"method": "thread/tokenUsage/updated", "params": {"threadId": thread, "turnId": turn,
               "tokenUsage": {"last": {"inputTokens": 120, "outputTokens": 30}}}})
-        send({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": "completed"}}})
+        send({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn,
+              "status": "failed" if os.path.exists(os.path.join(here, "fail")) else "completed"}}})
     elif method == "turn/interrupt":
         send({"id": ident, "result": {}})
+    elif method == "thread/unsubscribe" and not os.path.exists(os.path.join(here, "old-codex")):
+        send({"id": ident, "result": {"status": "unsubscribed"}})
     else:
         send({"id": ident, "error": {"code": -32601, "message": "unknown method"}})
 '''
@@ -404,6 +411,86 @@ class PlansTest(unittest.TestCase):
         self.assertEqual(self.codex_requests("turn/start")[-1]["effort"], "high")
         self.assertIsNone(plans.effort_for("codex", "gpt-6.2-sol", "ultracode"))
         self.assertEqual(plans.effort_for("codex", "gpt-unlisted", "high"), "high")
+
+    def ask_codex(self, *texts, model="gpt-6.2-sol", effort=None):
+        """Ask Codex the last text of a conversation in which it answered every earlier one with "Hi."."""
+        self.codex_answer({"reply": "Hi.", "tool_calls": []})
+        messages = [{"role": "user", "content": texts[0]}]
+        for text in texts[1:]:
+            messages += [{"role": "assistant", "content": "Hi."}, {"role": "user", "content": text}]
+        return plans.decide("codex", body(model, messages), effort, threading.Event(), self.work)[0]
+
+    def released(self):
+        return [params["threadId"] for params in self.codex_requests("thread/unsubscribe")]
+
+    def test_codex_default_effort_replaces_the_earlier_one_of_a_thread(self):
+        self.ask_codex("a", effort="high")
+        self.ask_codex("a", "b")
+        self.ask_codex("a", "b", "c")
+        self.ask_codex("a", "b", "c", "d", effort="low")
+        # The earlier effort stays with a Codex thread, so the model's default is sent once, by name.
+        self.assertEqual([(t["threadId"], t.get("effort")) for t in self.codex_requests("turn/start")],
+                         [("thread-1", "high"), ("thread-1", "medium"), ("thread-1", None), ("thread-1", "low")])
+
+    def test_codex_starts_a_new_thread_when_the_default_effort_is_unknown(self):
+        self.ask_codex("a", model="gpt-5.5", effort="high")
+        self.ask_codex("a", "b", model="gpt-5.5")
+        turns = self.codex_requests("turn/start")
+        self.assertEqual([(t["threadId"], t.get("effort")) for t in turns], [("thread-1", "high"), ("thread-2", None)])
+        self.assertIn("## Researcher\na", turns[1]["input"][0]["text"])
+        self.assertTrue(wait_for(lambda: self.released() == ["thread-1"]))
+
+    def test_codex_releases_the_threads_it_no_longer_continues(self):
+        with patch.object(codex, "THREADS", 2):
+            for text in ("a", "b", "c"):
+                self.ask_codex(text)
+            self.assertTrue(wait_for(lambda: self.released() == ["thread-1"]))
+            # The same conversation again takes the place of the earlier one in the table.
+            self.ask_codex("c")
+            self.assertTrue(wait_for(lambda: self.released() == ["thread-1", "thread-3"]))
+            # A conversation whose thread is gone starts again with everything that was said.
+            self.ask_codex("a", "more")
+        last = self.codex_requests("turn/start")[-1]
+        self.assertEqual(last["threadId"], "thread-5")
+        self.assertIn("## Researcher\na", last["input"][0]["text"])
+        with patch.object(codex, "THREAD_AGE_S", 0):
+            self.ask_codex("d")
+        self.assertTrue(wait_for(lambda: sorted(self.released()) == [f"thread-{n}" for n in range(1, 6)]))
+
+    def test_codex_releases_the_thread_of_a_turn_that_failed(self):
+        self.ask_codex("a")
+        (self.bin / "fail").touch()
+        with self.assertRaisesRegex(plans.PlanError, "^Codex couldn't finish"):
+            self.ask_codex("b")
+        self.assertTrue(wait_for(lambda: self.released() == ["thread-2"]))
+        # Stop can arrive before Codex has named the thread it is starting.
+        (self.bin / "slow-start").touch()
+        cancelled = threading.Event()
+        threading.Timer(0.2, cancelled.set).start()
+        with self.assertRaisesRegex(plans.PlanError, "^The run was stopped\\.$"):
+            plans.decide("codex", body("gpt-6.2-sol"), None, cancelled, self.work)
+        self.assertTrue(wait_for(lambda: self.released() == ["thread-2", "thread-3"]))
+
+    def test_stop_ends_the_wait_for_the_default_effort_of_codex(self):
+        self.ask_codex("a", effort="high")
+        (self.bin / "slow-list").touch()
+        messages = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "Hi."},
+                    {"role": "user", "content": "b"}]
+        cancelled = threading.Event()
+        threading.Timer(0.2, cancelled.set).start()
+        started = time.monotonic()
+        with self.assertRaisesRegex(plans.PlanError, "^The run was stopped\\.$"):
+            plans.decide("codex", body("gpt-6.2-sol", messages), None, cancelled, self.work)
+        self.assertLess(time.monotonic() - started, 1.2)
+        self.assertTrue(wait_for(lambda: self.released() == ["thread-1"]))
+        self.assertEqual(len(self.codex_requests("turn/start")), 1)
+
+    def test_a_codex_without_unsubscribe_still_answers(self):
+        (self.bin / "old-codex").touch()
+        with patch.object(codex, "THREADS", 1):
+            for text in ("a", "b", "c"):
+                self.assertEqual(self.ask_codex(text).reply, "Hi.")
+        self.assertTrue(wait_for(lambda: self.released() == ["thread-1", "thread-2"]))
 
     def test_cancel_interrupts_the_codex_turn(self):
         (self.bin / "hang").touch()

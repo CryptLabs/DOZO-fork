@@ -8,13 +8,16 @@ from workbench_native import cli_folder
 
 
 def history_page(root, rows, params, operator, default_limit):
-    if set(params) - {"view", "location", "limit", "page", "simulator", "q"}:
+    if set(params) - {"view", "location", "limit", "page", "simulator", "q", "state"}:
         raise ValueError("Unknown history filter.")
     limit = int(params.get("limit", [default_limit])[0])
     page = int(params.get("page", ["0"])[0])
     location = params.get("location", ["runs"])[0]
     query = params.get("q", [""])[0]
     engine = params.get("simulator", [""])[0]
+    state = params.get("state", [""])[0]
+    if len(state) > 64:
+        raise ValueError("Invalid run state.")
     if not 1 <= limit <= 500 or page < 0 or location not in ("runs", "trash") or len(query) > 256:
         raise ValueError("Invalid run history filters or page.")
     catalog = get_catalog()
@@ -23,11 +26,14 @@ def history_page(root, rows, params, operator, default_limit):
         raise ValueError("Unknown simulator.")
     terms = query.casefold().split()
     counts = {"runs": 0, "trash": 0}
+    states = set()
     filtered = []
     for row in rows:
         bucket = "trash" if row["trashed"] else "runs"
         counts[bucket] += 1
-        if bucket != location or (engine and engine != row.get("simulator")):
+        if row.get("state"):
+            states.add(row["state"])
+        if (state and row.get("state") != state) or bucket != location or (engine and engine != row.get("simulator")):
             continue
         if terms:
             sim = sims.get(row.get("simulator"), {})
@@ -50,4 +56,4 @@ def history_page(root, rows, params, operator, default_limit):
             folder = cli_folder(archive, identity) if identity.startswith("cli~") else archive / identity
             return {**row, "dataset_channel": DatasetStore.channel_for(row, folder)}
         visible = [source(row) for row in visible]
-    return {"operator": operator, "records": visible, "page": page, "total": total, "counts": counts}
+    return {"operator": operator, "records": visible, "page": page, "total": total, "counts": counts, "states": sorted(states)}

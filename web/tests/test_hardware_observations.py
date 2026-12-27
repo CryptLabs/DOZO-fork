@@ -1,4 +1,4 @@
-"""Exercise external sensors through an authenticated 3090 gateway with a temporary inventory."""
+"""Exercise external sensors through an authenticated research gateway with a temporary inventory."""
 
 import json
 from pathlib import Path

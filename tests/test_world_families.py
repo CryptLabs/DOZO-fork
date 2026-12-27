@@ -3,13 +3,16 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import json
 from pathlib import Path
 import sqlite3
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 import zlib
 
+from dozo.scenes import worlds
 from dozo.scenes.store import SceneStore
 from dozo.scenes.world_capture import _depth_count
 from dozo.scenes.worlds import WorldConflict, WorldStore
@@ -77,6 +80,29 @@ class WorldFamiliesTest(unittest.TestCase):
         second = self.store.create(self.scene, dict(self.body, count=2))
         self.assertEqual(first["worlds"][:3], second["worlds"])
         self.assertNotEqual(first["id"], second["id"])
+
+    def test_reading_a_family_verifies_stored_evidence_without_writing_it_again(self):
+        """Every frame upload reads the family, so its cost grows with the traces of all earlier trials."""
+        family = self.store.create(self.scene, self.body)
+        path = self.root / "var/dozo/scenes/worlds/families.sqlite3"
+        receipts = [{"trial_id": str(i), "trial": {"observations": [{"joints_rad": [.1*i]*6, "note": "\u00e9"}]*30}} for i in range(5)]
+
+        def store(text, version, sha):
+            with sqlite3.connect(path) as db:
+                db.execute("INSERT OR REPLACE INTO world_events VALUES (?,?,?,?,?,?,?,?)",
+                           ("lab-a", family["id"], version, "physical_trial", str(version), 1., text, sha))
+        for version, receipt in enumerate(receipts, 2):
+            store(worlds._dump(receipt), version, worlds.digest(receipt))
+        with patch.object(worlds, "digest", wraps=worlds.digest) as serialized:
+            loaded = self.store.get(family["id"])
+        self.assertEqual([e["receipt"] for e in loaded["events"]], receipts)
+        self.assertFalse(any("trial" in call.args[0] for call in serialized.call_args_list), "A trace was written again.")
+        # The digest names the content. Another spelling of the same receipt still loads and a changed one does not.
+        store(json.dumps(receipts[4], indent=1), 6, worlds.digest(receipts[4]))
+        self.assertEqual(self.store.get(family["id"])["events"][4]["receipt"], receipts[4])
+        store(worlds._dump(dict(receipts[4], trial_id="other")), 6, worlds.digest(receipts[4]))
+        with self.assertRaisesRegex(ValueError, "integrity check"):
+            self.store.get(family["id"])
 
     def test_validated_metric_surface_and_mismatched_observation(self):
         # Color axis z points along base x. Pixel [1,1] at 0.25 m is the cube's left face.

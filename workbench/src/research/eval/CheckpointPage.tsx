@@ -3,6 +3,7 @@
 // catalog (GET /api/training/checkpoints, workspace-scoped) and dataset versions to name the training data.
 // From here the operator can manage the checkpoint's card (tags, favorite, Trash, permanent deletion), open it in
 // Compare checkpoints, start a benchmark (policies) or fine-tune from it and view its curves (dynamics models).
+import { editorCan } from "../../ui/copy";
 import { useState } from "react";
 import { routeHref } from "../../routes";
 import { usePoll } from "../../data";
@@ -80,7 +81,7 @@ export function CheckpointPage({ id }: { id: string }) {
       {/* The disabled Run benchmark button's reason, in the same order as its conditions. */}
       {benchmarkable && (!ready || !data.operator) && (
         <p className="label ck-why">
-          {!data.operator ? "Workspace editor access is required to run a benchmark."
+          {!data.operator ? editorCan("run a benchmark")
             : r.card.trashed ? "Restore this checkpoint from Trash to run a benchmark."
             : "A benchmark can run after training completes."}
         </p>

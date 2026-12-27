@@ -1,10 +1,13 @@
 """A bounded persistent numerical training queue, with dataset lineage and atomic epoch commits."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
 import fcntl
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -13,12 +16,16 @@ import sqlite3
 import time
 import uuid
 
+from dozo.core.sqlite_read import open_existing
 from dozo.data.integrity import IntegrityError, digest_json
 
 from dozo.core.research_config import ArchivedConfigError, ConfigChanged, recorded_settings, research_config
 from .recipes import REGISTERED, recipe_catalog
 from . import gpu_devices, numerical_cuda
-from .checkpoints import default_card, dependency_message, edit_card, purge_receipt
+from .cards import unreadable_checkpoint, default_card, dependency_message, edit_card, purge_receipt
+
+if TYPE_CHECKING:
+    from dozo.data import DatasetStore
 
 RECIPES = recipe_catalog()
 _UNSET = object()
@@ -43,12 +50,65 @@ CREATE TABLE IF NOT EXISTS workers(worker_id TEXT PRIMARY KEY, pid INTEGER, seen
 """
 
 
+@dataclass(frozen=True)
+class _TrainingRequest:
+    store: DatasetStore
+    version: dict
+    recipe: str
+    epochs: int
+    learning_rate: float
+    launch_settings: dict
+
+
 class LeaseLost(RuntimeError):
     """A cancelled or recovered job cannot publish using a superseded claim."""
 
 
+class UnreadableJob(IntegrityError):
+    """A malformed persisted job cannot be dispatched until its record is restored."""
+
+
+def _finite(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Nonfinite training data.")
+    return number
+
+
+def _job_object(raw):
+    """Only expose the JSON objects the queue writes, including finite numeric metrics."""
+    try:
+        result = json.loads(raw, parse_float=_finite, parse_constant=_finite)
+    except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+        raise UnreadableJob("Restore the damaged training record before retrying.") from exc
+    if not isinstance(result, dict):
+        raise UnreadableJob("Restore the damaged training record before retrying.")
+    return result
+
+
 def _encode(data):
     return json.dumps(data, allow_nan=False, separators=(",", ":"))
+
+
+def _database_path(root):
+    return Path(root) / "var/dozo/training/queue.sqlite3"
+
+
+def has_job(root, identity):
+    with open_existing(_database_path(root)) as db:
+        return db is not None and db.execute("SELECT 1 FROM jobs WHERE id=?", (identity,)).fetchone() is not None
+
+
+def job_names(root, ids=None):
+    """List only the requested job identities and their recipe names, newest first."""
+    with open_existing(_database_path(root)) as db:
+        if db is None:
+            return []
+        query, params = "SELECT id,recipe FROM jobs", ()
+        if ids is not None:
+            query += " WHERE id IN (SELECT value FROM json_each(?))"
+            params = (json.dumps(list(ids)),)
+        return db.execute(query + " ORDER BY created_at DESC", params).fetchall()
 
 
 class TrainingQueue:
@@ -59,7 +119,7 @@ class TrainingQueue:
     def __init__(self, root, config=None):
         self.config = config or research_config()
         self.root = Path(root)
-        self.path = self.root / "var/dozo/training/queue.sqlite3"
+        self.path = _database_path(self.root)
         self.lock_path = self.path.with_suffix(".lock")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Polls only read a schema stamp. Serialize the first-ever open: switching
@@ -170,8 +230,10 @@ class TrainingQueue:
     def _check_recorded_settings(self, row):
         if row["config_revision"] is not None:
             published = recorded_settings(self.root, row["config_revision"])["training"]
-            if not 1 <= row["epochs"] <= published["max_epochs"] or not 0 < row["learning_rate"] <= published["max_learning_rate"]:
-                raise IntegrityError("Stored training parameters conflict with the recorded settings.")
+            if (type(row["epochs"]) is not int or not 1 <= row["epochs"] <= published["max_epochs"]
+                    or type(row["learning_rate"]) not in (float, int)
+                    or not 0 < row["learning_rate"] <= published["max_learning_rate"]):
+                raise UnreadableJob("Stored training parameters conflict with the recorded settings.")
 
     def _job(self, row, *, with_augmentation=False, summary=False):
         if row is None:
@@ -185,8 +247,10 @@ class TrainingQueue:
             # A list can show the recorded queue state without offering unverifiable weights.
             job["archive_error"] = str(exc)
         if "launch_settings" in job:
-            job["launch_settings"] = json.loads(job["launch_settings"]) if job["launch_settings"] else None
-        if job.get("request_id"):
+            job["launch_settings"] = _job_object(job["launch_settings"]) if job["launch_settings"] is not None else None
+        if job.get("request_id") is not None:
+            if not isinstance(job["request_id"], str):
+                raise UnreadableJob("Restore the damaged request ID before retrying.")
             # The public key alphabet excludes the separator used for authenticated submissions.
             job["request_id"] = job["request_id"].rsplit(":", 1)[-1]
         raw = job.pop("augmentation_snapshot", None)
@@ -212,25 +276,25 @@ class TrainingQueue:
             job["has_checkpoint"] = job.pop("checkpoint") is not None
         else:
             job["has_checkpoint"] = bool(job["has_checkpoint"])
-        card = json.loads(job["checkpoint_card"]) if job.get("checkpoint_card") else default_card()
+        card = _job_object(job["checkpoint_card"]) if job.get("checkpoint_card") is not None else default_card()
+        if type(card.get("trashed")) is not bool:
+            raise UnreadableJob("Restore the damaged checkpoint card before retrying.")
         job["checkpoint_card"] = card
         if card["trashed"] or "archive_error" in job:
             job["has_checkpoint"] = False
-        job["metrics"] = json.loads(job["metrics"])
+        job["metrics"] = _job_object(job["metrics"])
         job.pop("checkpoint_sha256", None)
         job.pop("lease_until", None)
         return job
 
-    def enqueue(self, version_id, *, epochs=_UNSET, learning_rate=_UNSET, parent_job_id=None,
-                recipe=_UNSET, request_id=None, gpu_status=None, gpu_indices=None, on_create=None,
-                request_scope=None, owns_legacy_job=None, workspace_revision=_UNSET, workspace=None):
-        from dozo.data import DatasetStore
-        settings = self.config.training
+    @staticmethod
+    def _submission_lookup(request_id, request_scope, owns_legacy_job):
+        """Scope retries to one actor and admit an older key only after its ownership is checked."""
         if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,96}", request_id)):
             raise ValueError("Invalid request_id")
         stored_key = (f"{digest_json(request_scope)}:{request_id}"
                       if request_scope is not None and request_id else request_id)
-        workspace = request_scope[0] if request_scope else workspace
+
         def previous_submission(db):
             previous = db.execute("SELECT id,launch_settings FROM jobs WHERE request_id=?", (stored_key,)).fetchone()
             if previous is None and request_scope is not None and owns_legacy_job is not None:
@@ -241,6 +305,34 @@ class TrainingQueue:
                     previous = legacy
             return previous
 
+        return stored_key, previous_submission
+
+    def _request_defaults(self, workspace, workspace_revision, previous_submission):
+        settings = self.config.training
+        revision = None
+        if workspace:
+            from dozo.core.workspace_settings import WorkspaceSettings
+            from dozo.core.research_config import workspace_training
+            versions = WorkspaceSettings(self.root, workspace)
+            revision = versions.heads("training").get("defaults") if workspace_revision is _UNSET else workspace_revision
+            if previous_submission and revision and workspace_revision is _UNSET:
+                with self._db() as db:
+                    old = previous_submission(db)
+                if old:
+                    revision = json.loads(old["launch_settings"])["workspace_revision"] if old["launch_settings"] else None
+            if revision:
+                settings = workspace_training(self.config, versions.get("training", revision))
+        return settings, revision
+
+    def validate_request(self, version_id, *, epochs=_UNSET, learning_rate=_UNSET, parent_job_id=None,
+                         recipe=_UNSET, gpu_indices=None, workspace_revision=_UNSET, workspace=None,
+                         previous_submission=None):
+        """Resolve defaults and verify the dataset before opening the queue's write transaction.
+
+        A retry can use its original workspace defaults. The caller repeats the lookup inside the
+        transaction before admission to check for a concurrent submission of the same request.
+        """
+        from dozo.data import DatasetStore
         overrides = {k: v for k, v in (("epochs", epochs), ("learning_rate", learning_rate), ("recipe", recipe)) if v is not _UNSET}
         if workspace_revision is not _UNSET and workspace_revision is not None and (
                 not isinstance(workspace_revision, str) or not re.fullmatch("[0-9a-f]{64}", workspace_revision)):
@@ -250,19 +342,7 @@ class TrainingQueue:
         if workspace_revision is not _UNSET:
             intent["workspace_revision"] = workspace_revision
         request_hash = digest_json(intent)
-        revision = None
-        if workspace:
-            from dozo.core.workspace_settings import WorkspaceSettings
-            from dozo.core.research_config import workspace_training
-            versions = WorkspaceSettings(self.root, workspace)
-            revision = versions.heads("training").get("defaults") if workspace_revision is _UNSET else workspace_revision
-            if request_id and revision and workspace_revision is _UNSET:
-                with self._db() as db:
-                    old = previous_submission(db)
-                if old:
-                    revision = json.loads(old["launch_settings"])["workspace_revision"] if old["launch_settings"] else None
-            if revision:
-                settings = workspace_training(self.config, versions.get("training", revision))
+        settings, revision = self._request_defaults(workspace, workspace_revision, previous_submission)
         launch_settings = dict(workspace_revision=revision, overrides=overrides, request_hash=request_hash)
         if epochs is _UNSET:
             epochs = settings.default_epochs
@@ -298,7 +378,19 @@ class TrainingQueue:
             raise ValueError("Selected version has no training transitions")
         store.require_verified(version_id)
         self.config.pin(self.root)
-        fields = (version_id, version["digest"], recipe, parent_job_id, epochs, float(learning_rate))
+        return _TrainingRequest(store, version, recipe, epochs, float(learning_rate), launch_settings)
+
+    def enqueue(self, version_id, *, epochs=_UNSET, learning_rate=_UNSET, parent_job_id=None,
+                recipe=_UNSET, request_id=None, gpu_status=None, gpu_indices=None, on_create=None,
+                request_scope=None, owns_legacy_job=None, workspace_revision=_UNSET, workspace=None):
+        stored_key, previous_submission = self._submission_lookup(request_id, request_scope, owns_legacy_job)
+        workspace = request_scope[0] if request_scope else workspace
+        request = self.validate_request(version_id, epochs=epochs, learning_rate=learning_rate,
+                                        parent_job_id=parent_job_id, recipe=recipe, gpu_indices=gpu_indices,
+                                        workspace_revision=workspace_revision, workspace=workspace,
+                                        previous_submission=previous_submission if request_id else None)
+        version, recipe = request.version, request.recipe
+        fields = (version_id, version["digest"], recipe, parent_job_id, request.epochs, request.learning_rate)
         with self._db(write=True) as db:
             self.config.require_current()
             if request_id:
@@ -307,7 +399,7 @@ class TrainingQueue:
                     old = db.execute("SELECT * FROM jobs WHERE id=?", (previous["id"],)).fetchone()
                     keys = ("version_id","dataset_digest","recipe","parent_job_id","epochs","learning_rate")
                     if old["launch_settings"]:
-                        matches = json.loads(old["launch_settings"])["request_hash"] == request_hash
+                        matches = json.loads(old["launch_settings"])["request_hash"] == request.launch_settings["request_hash"]
                     else:
                         matches = (tuple(old[k] for k in keys) == fields and old["config_revision"] in (None, self.config.revision)
                                    and (gpu_indices is None or old["gpu_index"] == gpu_indices[0]))
@@ -335,7 +427,7 @@ class TrainingQueue:
                     raise ConfigChanged(availability["message"])
             # Only the queue writes. Copy the verified recipe as observed at admission into this
             # transaction so failure, duplicate POSTs and later dataset edits cannot change it.
-            _, saved = store.augmentation(version_id)
+            _, saved = request.store.augmentation(version_id)
             now = time.time()
             snapshot = None if saved is None else dict(version_id=version_id, recipe=saved["recipe"],
                                                         revision=saved["revision"], recorded_at=now)
@@ -343,13 +435,18 @@ class TrainingQueue:
             db.execute("""INSERT INTO jobs
                 (id,request_id,version_id,dataset_digest,recipe,parent_job_id,epochs,learning_rate,config_revision,state,created_at,updated_at,augmentation_snapshot,compute_device,gpu_index,gpu_uuid,launch_settings)
                 VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?)""", (job_id, stored_key, *fields, self.config.revision, now, now, _encode(snapshot), "CUDA" if parent_job_id else "CPU",
-                selected["index"] if selected else None, selected["uuid"] if selected else None, _encode(launch_settings)))
+                selected["index"] if selected else None, selected["uuid"] if selected else None, _encode(request.launch_settings)))
             row = db.execute(f"SELECT {PUBLIC_JOB},augmentation_snapshot FROM jobs WHERE id=?", (job_id,)).fetchone()
             if on_create is not None:
                 on_create(job_id)
             submitted = self._job(row, with_augmentation=True)
         self._signal_demand()
         return submitted
+
+    def job_ids(self):
+        """Read only job identities for notification links."""
+        with self._db() as db:
+            return {row[0] for row in db.execute("SELECT id FROM jobs")}
 
     def jobs(self, limit=None):
         limit = self.config.training.jobs_per_page if limit is None else limit
@@ -359,14 +456,26 @@ class TrainingQueue:
             return self._jobs(db, limit)
 
     def compute_jobs(self, since, recent_limit=50):
-        """All active occupancy plus bounded recent completions, in one consistent read."""
+        """All active occupancy plus bounded recent completions, in one consistent read.
+
+        ``meter_start`` is the time at which a worker claimed the run that the row shows. It is None while the job
+        waits, also after a retry, and for a job that was cancelled while it waited. ``start_unknown`` marks a run
+        whose claim is older than the event history.
+        """
+        columns = PUBLIC_JOB + """,(SELECT CASE WHEN e.event='claimed' THEN e.at ELSE 0 END FROM job_events e
+            WHERE e.job_id=jobs.id AND (e.state='queued' OR e.state='running' AND e.event<>'legacy_snapshot')
+            ORDER BY e.sequence DESC LIMIT 1) AS meter_start"""
         with self._db() as db:
             db.execute("BEGIN")
-            active = db.execute(f"SELECT {PUBLIC_JOB} FROM jobs WHERE state IN ('queued','running') "
+            active = db.execute(f"SELECT {columns} FROM jobs WHERE state IN ('queued','running') "
                                 "ORDER BY created_at DESC,id").fetchall()
-            recent = db.execute(f"SELECT {PUBLIC_JOB} FROM jobs WHERE state NOT IN ('queued','running') "
+            recent = db.execute(f"SELECT {columns} FROM jobs WHERE state NOT IN ('queued','running') "
                                 "AND updated_at >= ? ORDER BY updated_at DESC,id LIMIT ?", (since, recent_limit))
-            return [self._job(row, summary=True) for row in (*active, *recent)]
+            jobs = [self._summary(row) for row in (*active, *recent)]
+        for job in jobs:
+            job["start_unknown"] = job["meter_start"] is None and job["attempts"] > 0
+            job["meter_start"] = job["meter_start"] or None
+        return jobs
 
     def terminal_events(self, since):
         """Observed completions and failures, including attempts superseded by a retry."""
@@ -408,8 +517,18 @@ class TrainingQueue:
             return rows, last
 
     def _jobs(self, db, limit, clause="", bindings=()):
-        return [self._job(r, summary=True) for r in db.execute(
+        return [self._summary(r) for r in db.execute(
             f"SELECT {PUBLIC_JOB} FROM jobs {clause} ORDER BY created_at DESC,id LIMIT ?", (*bindings, limit))]
+
+    def _summary(self, row):
+        try:
+            return self._job(row, summary=True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IntegrityError) as exc:
+            logging.getLogger(__name__).warning("Training job %s unreadable (%s)", row["id"], type(exc).__name__)
+            return dict(id=row["id"], state="unreadable", recipe=row["recipe"], version_id=row["version_id"],
+                        created_at=row["created_at"], updated_at=row["updated_at"], metrics={}, epoch=0, epochs=0,
+                        attempts=0, meter_start=None, mode="train", parent_job_id=None, has_checkpoint=False,
+                        compute_device=None, checkpoint_card=default_card(), error="The training record could not be read.")
 
     def get(self, job_id):
         with self._db() as db:
@@ -549,42 +668,46 @@ class TrainingQueue:
             query = f"""SELECT {PUBLIC_JOB}, checkpoint_sha256, {descriptor},
                         (SELECT metrics FROM epochs WHERE job_id=jobs.id AND epoch=jobs.epoch) AS saved_metrics"""
             for row in db.execute(query + join + " WHERE " + where):
-                job = self._job(row, summary=True)
-                identity = job["id"]
-                if row["saved_metrics"] is None or job["metrics"] != json.loads(row["saved_metrics"]):
-                    raise IntegrityError(f"Stored metrics differ from the saved epoch for {identity}.")
-                size, file_sha = row["bytes"], row["sha256"]
-                if "archive_error" in job:
-                    size, files = None, []
-                elif row["has_checkpoint"]:
-                    recipe = REGISTERED.get(job["recipe"])
-                    contract = [identity, row["checkpoint_sha256"], [recipe.channel, recipe.schema] if recipe else None]
-                    if size is None or row["seal"] != digest_json([contract, size, file_sha]):
-                        source = db.execute("SELECT * FROM jobs WHERE id=?", (identity,)).fetchone()
-                        self._checked_checkpoint(source)
-                        raw = source["checkpoint"].encode()
-                        size, file_sha = len(raw), hashlib.sha256(raw).hexdigest()
-                        pending.append((identity, size, file_sha, digest_json([contract, size, file_sha])))
-                    files = [{"name": "checkpoint.json", "bytes": size, "sha256": file_sha,
-                              "url": f"/api/training/jobs/{identity}/checkpoint" if job["has_checkpoint"] else None}]
-                elif job["checkpoint_card"].get("purged"):
-                    size, files = 0, []
-                else:
-                    continue
-                child = children.get(identity)
-                blocked = dependency_message(child) if child else None
-                if child and include and not include(child):
-                    blocked = "A dependent run requires the saved weights."
-                if "archive_error" in job:
-                    blocked = job["archive_error"]
-                rows.append({"id": identity, "kind": "dynamics", "label": REGISTERED[job["recipe"]].label if job["recipe"] in REGISTERED else job["recipe"],
-                             "inference_available": "archive_error" not in job and job["recipe"] in REGISTERED and REGISTERED[job["recipe"]].predict is not None,
-                             "recipe": job["recipe"], "state": job["state"], "created_at": job["created_at"],
-                             "saved_at": job["updated_at"], "parent_id": job["parent_job_id"],
-                             "base_model": None, "dataset": job["version_id"], "files": files, "bytes": size,
-                             "digest": row["checkpoint_sha256"], "card": job["checkpoint_card"],
-                             "purge_blocked": blocked, **({"archive_error": job["archive_error"]} if "archive_error" in job else {}),
-                             "metrics": job["metrics"], "benchmarks": []})
+                try:
+                    job = self._job(row, summary=True)
+                    identity = job["id"]
+                    if row["saved_metrics"] is None or job["metrics"] != _job_object(row["saved_metrics"]):
+                        raise IntegrityError(f"Stored metrics differ from the saved epoch for {identity}.")
+                    size, file_sha = row["bytes"], row["sha256"]
+                    if "archive_error" in job:
+                        size, files = None, []
+                    elif row["has_checkpoint"]:
+                        recipe = REGISTERED.get(job["recipe"])
+                        contract = [identity, row["checkpoint_sha256"], [recipe.channel, recipe.schema] if recipe else None]
+                        if size is None or row["seal"] != digest_json([contract, size, file_sha]):
+                            source = db.execute("SELECT * FROM jobs WHERE id=?", (identity,)).fetchone()
+                            self._checked_checkpoint(source)
+                            raw = source["checkpoint"].encode()
+                            size, file_sha = len(raw), hashlib.sha256(raw).hexdigest()
+                            pending.append((identity, size, file_sha, digest_json([contract, size, file_sha])))
+                        files = [{"name": "checkpoint.json", "bytes": size, "sha256": file_sha,
+                                  "url": f"/api/training/jobs/{identity}/checkpoint" if job["has_checkpoint"] else None}]
+                    elif job["checkpoint_card"].get("purged"):
+                        size, files = 0, []
+                    else:
+                        continue
+                    child = children.get(identity)
+                    blocked = dependency_message(child) if child else None
+                    if child and include and not include(child):
+                        blocked = "A dependent run requires the saved weights."
+                    if "archive_error" in job:
+                        blocked = job["archive_error"]
+                    rows.append({"id": identity, "kind": "dynamics", "label": REGISTERED[job["recipe"]].label if job["recipe"] in REGISTERED else job["recipe"],
+                                 "inference_available": "archive_error" not in job and job["recipe"] in REGISTERED and REGISTERED[job["recipe"]].predict is not None,
+                                 "recipe": job["recipe"], "state": job["state"], "created_at": job["created_at"],
+                                 "saved_at": job["updated_at"], "parent_id": job["parent_job_id"],
+                                 "base_model": None, "dataset": job["version_id"], "files": files, "bytes": size,
+                                 "digest": row["checkpoint_sha256"], "card": job["checkpoint_card"],
+                                 "purge_blocked": blocked, **({"archive_error": job["archive_error"]} if "archive_error" in job else {}),
+                                 "metrics": job["metrics"], "benchmarks": []})
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, IntegrityError) as exc:
+                    logging.getLogger(__name__).warning("Checkpoint %s unreadable (%s)", row["id"], type(exc).__name__)
+                    rows.append(unreadable_checkpoint(row["id"], "dynamics"))
             if cached and pending:
                 try:
                     # Upgrade this exact read snapshot only after verifying the weights. A newer
@@ -596,8 +719,9 @@ class TrainingQueue:
                     db.rollback()  # The source snapshot was verified before this optional cache write.
         return rows
 
-    def edit_checkpoint(self, job_id, request):
-        with self._db(write=True) as db:
+    def edit_checkpoint(self, job_id, request, *, ownership=nullcontext()):
+        """Edit the annotations of a checkpoint or purge its weights. ``ownership`` as in ``_transition``."""
+        with self._db(write=True) as db, ownership:
             self.config.require_current()
             row = db.execute("SELECT * FROM jobs WHERE id=? AND (checkpoint IS NOT NULL OR checkpoint_card IS NOT NULL)", (job_id,)).fetchone()
             job = self._job(row)
@@ -621,7 +745,7 @@ class TrainingQueue:
             db.execute("BEGIN")
             row = db.execute(f"SELECT {PUBLIC_JOB},augmentation_snapshot FROM jobs WHERE id=?", (job_id,)).fetchone()
             job = self._job(row, with_augmentation=True)
-            history = [json.loads(r[0]) for r in db.execute(
+            history = [_job_object(r[0]) for r in db.execute(
                 "SELECT metrics FROM epochs WHERE job_id=? ORDER BY epoch", (job_id,))]
             events = [dict(event) for event in db.execute("""
                 SELECT event,state,attempt,epoch,at,worker,detail FROM job_events WHERE job_id=? ORDER BY sequence
@@ -634,14 +758,13 @@ class TrainingQueue:
     def metrics(self, job_id):
         return self.detail(job_id)["history"]
 
-    def _transition(self, job_id, states, new_state):
-        with self._db(write=True) as db:
+    def _transition(self, job_id, states, new_state, ownership):
+        """``ownership`` rechecks the operator's access inside the write transaction, as ``enqueue`` does."""
+        with self._db(write=True) as db, ownership:
             self.config.require_current()
-            row = db.execute("SELECT state,checkpoint_card FROM jobs WHERE id=?", (job_id,)).fetchone()
+            row = db.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None:
                 raise KeyError("Unknown training job")
-            if new_state == "queued" and row["checkpoint_card"] and json.loads(row["checkpoint_card"])["trashed"]:
-                raise ValueError("Restore this checkpoint before resuming training")
             if row[0] != new_state:
                 if row[0] not in states:
                     raise ValueError(f"Cannot move {row[0]} job to {new_state}")
@@ -649,15 +772,17 @@ class TrainingQueue:
                               compute_device=CASE WHEN ?='queued' AND parent_job_id IS NOT NULL THEN 'CUDA' ELSE compute_device END
                               WHERE id=?""", (new_state, time.time(), new_state, job_id))
             job = self._job(db.execute(f"SELECT {PUBLIC_JOB} FROM jobs WHERE id=?", (job_id,)).fetchone())
+            if new_state == "queued" and job["checkpoint_card"]["trashed"]:
+                raise ValueError("Restore this checkpoint before resuming training")
         if new_state == "queued" and row[0] != new_state:
             self._signal_demand()
         return job
 
-    def retry(self, job_id):
-        return self._transition(job_id, ("failed", "cancelled"), "queued")
+    def retry(self, job_id, *, ownership=nullcontext()):
+        return self._transition(job_id, ("failed", "cancelled"), "queued", ownership)
 
-    def cancel(self, job_id):
-        return self._transition(job_id, ("running", "queued"), "cancelled")
+    def cancel(self, job_id, *, ownership=nullcontext()):
+        return self._transition(job_id, ("running", "queued"), "cancelled", ownership)
 
     def overview(self, selection=None, *, with_health=True):
         """Apply workspace ownership before pagination and state aggregation in the same snapshot."""
@@ -697,6 +822,11 @@ class TrainingQueue:
                 WHERE id=? AND worker_id=? AND state='running'""", (now+self.config.training.lease_seconds, job_id, owner)).rowcount:
                 raise LeaseLost(job_id)
 
+    def held(self, owner):
+        """The jobs this owner has claimed and not finished."""
+        with self._db() as db:
+            return [row[0] for row in db.execute("SELECT id FROM jobs WHERE worker_id=? AND state='running'", (owner,))]
+
     def disconnect(self, owner):
         with self._db(write=True) as db:
             # Graceful shutdown releases work immediately. A hard kill still
@@ -730,8 +860,9 @@ class TrainingQueue:
                 WHERE id=?""", (owner, now+self.config.training.lease_seconds, now, row[0]))
             try:
                 return self._job(db.execute("SELECT * FROM jobs WHERE id=?", (row[0],)).fetchone())
-            except ArchivedConfigError as exc:
-                # Persist both events in the claim transaction before reporting the rejected job.
+            except (ArchivedConfigError, UnreadableJob) as exc:
+                # Rolling back the claim would leave the same damaged job at the head of every poll.
+                logging.getLogger(__name__).warning("Cannot dispatch training job %s (%s)", row[0], type(exc).__name__)
                 self._fail(db, owner, row[0], exc)
                 failure = exc
         raise failure
