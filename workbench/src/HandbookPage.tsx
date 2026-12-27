@@ -1,9 +1,8 @@
 import { PageHeader } from "./ui";
 import { LoadingState } from "./ui/LoadingState";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { readJson, unavailableRead } from "./access/api";
 import { refreshAuth } from "./auth";
-import { handbookExcerpt } from "./handbookExcerpt";
 import { handbookHref, type GuideLanguage } from "./handbookLinks";
 import { routeAvailable, routeById, routeHref, type RouteId } from "./routes";
 import { site, workcellConfigured } from "./site";
@@ -14,7 +13,7 @@ type Topic = {title:string; slug:string};
 type Index = {groups:{title:string; children:Topic[]}[]};
 type Guide = Topic & {html:string; routes:RouteId[]; toc:{id:string;content:string;translation:string}[]};
 const installed = (id: RouteId) => routeAvailable(id, site.research_components, workcellConfigured);
-type Hit = {id:string;url:string;content:string};
+const HandbookSearch = lazy(() => import("./handbookSearch"));
 const texts = {
   en: {guide:"User guide", topics:"Topics", onPage:"On this page", search:"Search the guide", open:"Open in DOZO", none:"No results", loading:"Loading guide…", error:"Could not load the guide", retry:"Retry", stale:"Update delayed · showing the last verified guide.", home:"Start here"},
   "zh-CN": translation.reader,
@@ -54,9 +53,7 @@ export default function HandbookPage() {
   const translatedSection = doc?.data?.toc.find(h=>h.id===section)?.translation;
   const [query,setQuery] = useState("");
   const [searchAttempt, retrySearch] = useState(0);
-  const [results,setResults] = useState<{key:string; hits?:Hit[]; error?:boolean}>();
   const term = query.trim();
-  const searchKey = lang + ":" + term;
   const article = useRef<HTMLElement>(null);
   const [current, highlight] = useState<string>();
   useEffect(() => {
@@ -73,19 +70,6 @@ export default function HandbookPage() {
     return () => container.removeEventListener("scroll", update);
   }, [doc?.data]);
   useEffect(()=>{
-    if (!term || index?.denied) { setResults(undefined); return; }
-    let active = true;
-    const timer = setTimeout(()=>{
-      import("fumadocs-core/search/client/orama-static").then(({staticClient}) => {
-        if (!active) return [];
-        return staticClient({from:base+"search.json"+(searchAttempt ? "?retry="+searchAttempt : "")}).search(term);
-      }).then(hits=>{
-        if (active) setResults({key:searchKey,hits:hits.slice(0,16)});
-      }).catch(()=>{if (active) setResults({key:searchKey,error:true});});
-    },160);
-    return ()=>{active=false;clearTimeout(timer);};
-  },[base,searchKey,term,searchAttempt,index?.denied]);
-  useEffect(()=>{
     if (!doc?.data) return;
     if (section) article.current?.querySelector("#"+CSS.escape(section))?.scrollIntoView({block:"start"});
     else article.current?.closest(".guide-content")?.scrollTo(0,0);
@@ -96,7 +80,11 @@ export default function HandbookPage() {
   return <section className="operator-guide" aria-label={t.guide} lang={lang}>
     <div className="guide-bar"><PageHeader title={t.guide} compact><nav aria-label="Language">{(["en","zh-CN"] as const).map(l=><a key={l} lang={l} aria-current={l===lang?"true":undefined} href={handbookHref(topic,l,l===lang ? section ?? "" : translatedSection)}>{l==="en"?"English":translation.language}</a>)}</nav></PageHeader></div>
     <aside className="guide-index"><input type="search" className="input" value={query} placeholder={t.search} aria-label={t.search} onChange={e=>setQuery(e.target.value)}/>
-      {query.trim() ? <div aria-live="polite">{index?.denied ? failure : results?.key!==searchKey ? t.loading : results.error ? failureMessage(() => retrySearch(n=>n+1)) : !results.hits?.length ? t.none : results.hits.map(hit=><a key={hit.id} href={resultLink(hit.url,lang)} onClick={()=>setQuery("")}>{handbookExcerpt(hit.content,term)}</a>)}</div> :
+      {term ? <div aria-live="polite">{index?.denied ? failure : <Suspense fallback={t.loading}>
+        <HandbookSearch term={term} from={base+"search.json"+(searchAttempt ? "?retry="+searchAttempt : "")}
+          pending={t.loading} empty={t.none} failure={failureMessage(() => retrySearch(n=>n+1))}
+          href={url => resultLink(url, lang)} select={() => setQuery("")} />
+      </Suspense>}</div> :
         <nav aria-label={t.topics}>{index?.error && (index.data ? stale : failure)}{!index?.data && !index?.error && <LoadingState label={t.loading} />}{index?.data?.groups.map(group=><section key={group.title}><h2>{group.title}</h2>{group.children.map(item=><a key={item.slug} aria-current={item.slug===topic?"page":undefined} href={handbookHref(item.slug,lang)}>{item.title}</a>)}</section>)}</nav>}</aside>
     <div className="guide-content">{doc?.error && (doc.data ? stale : failure)}{!doc?.data ? doc?.error ? null : <p role="status">{t.loading}</p> : <>
       <h2>{doc.data.title}</h2>
