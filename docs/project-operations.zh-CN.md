@@ -74,7 +74,7 @@ python3 scripts/deploy_project.py simulation --preflight --external-gpu-root /sr
 
 ### 发布和恢复研究主机
 
-如需将上传和维护安排在不同时间，先在源码目录执行暂存命令。
+如需将上传和维护安排在不同时间，先在源码目录执行暂存命令。与直接部署研究平台一样，暂存也会在构建机上按工作台和助手的锁文件执行 `npm ci`，替换现有依赖。请确保能从软件源或本地缓存获取锁定的包。
 
 ```sh
 python3 scripts/deploy_project.py simulation --stage-only --preserve-owners

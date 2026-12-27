@@ -32,6 +32,25 @@ def fake_uv(folder):
 
 
 class ResearchMaintenanceTests(unittest.TestCase):
+    def test_research_release_builds_use_locked_dependencies_before_upload(self):
+        def inspect_build(args, **kwargs):
+            if args[0] == "git":
+                return subprocess.CompletedProcess(args, 0)
+            self.assertEqual(args[:3], ["bash", str(SCRIPTS / "install_overlay.sh"), "simulation"])
+            self.assertEqual(kwargs["env"].get("DOZO_RELEASE_LOCKED_NPM"), "1")
+            raise RuntimeError("inspected overlay build")
+
+        with tempfile.TemporaryDirectory() as temp:
+            profile = Path(temp) / "site.local.json"
+            profile.write_bytes((SCRIPTS.parent / "configs/project/site.json").read_bytes())
+            for action in (["--stage-only"], ["--deploy"], []):
+                args = ["deploy", "simulation", "--site-profile", str(profile), "--user", "operator", *action]
+                with self.subTest(action=action), patch.object(sys, "argv", args), \
+                        patch.dict(os.environ, {"DOZO_RELEASE_LOCKED_NPM": "0"}), \
+                        patch.object(subprocess, "run", side_effect=inspect_build), \
+                        self.assertRaisesRegex(RuntimeError, "inspected overlay build"):
+                    deploy_project.main()
+
     def test_simulation_only_profile_prevents_station_access_before_ssh(self):
         with tempfile.TemporaryDirectory() as temp:
             profile = Path(temp) / "site.local.json"

@@ -15,7 +15,7 @@ python3 -m unittest discover -s tests -p test_assistant_upstream.py
 
 An exit code of 0 means the reviewed source matches the canonical release. Exit code 3 means a version or commit change requires review. Other nonzero exits indicate verification or connectivity failed. For the reviewed version alone, use `python3 dozo/assistant/runtime/upstream.py --checkout /tmp/dozo-assistant-reviewed` with a new destination.
 
-DOZO pins both SDKs at **1.9.0**, commit `1a6ac0bd5f435e21e35f1f9314ac24765664820d`. The worker uses Pi’s public `Agent`, `createModels`, provider factories and streaming APIs. Its Node.js floor is **22.19.0**. [Publisher release](https://github.com/earendil-works/pi/releases/tag/v1.9.0) · [Pinned SDK documentation](https://github.com/earendil-works/pi/blob/1a6ac0bd5f435e21e35f1f9314ac24765664820d/packages/ai/README.md).
+DOZO pins both SDKs at **1.10.0**, commit `23b38e60d3506a7fefc2b31db65e680f4d7a8350`. The worker uses Pi’s public `Agent`, `createModels`, provider factories and streaming APIs. Its Node.js floor is **22.19.0**. [Publisher release](https://github.com/earendil-works/pi/releases/tag/v1.10.0) · [Pinned SDK documentation](https://github.com/earendil-works/pi/blob/23b38e60d3506a7fefc2b31db65e680f4d7a8350/packages/ai/README.md).
 
 ## Review an upgrade
 

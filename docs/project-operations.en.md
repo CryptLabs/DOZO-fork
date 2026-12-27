@@ -74,7 +74,7 @@ Every update leaves a `release-*` directory there with the backup in `state` and
 
 ### Publish and recover a research release
 
-For separate upload and maintenance windows, first run the staging command from the checkout.
+For separate upload and maintenance windows, first run the staging command from the checkout. Like a direct research deployment, staging runs `npm ci` from the workbench and assistant lockfiles on the build machine. It replaces existing dependencies, so the pinned packages must be available from the registry or local cache.
 
 ```sh
 python3 scripts/deploy_project.py simulation --stage-only --preserve-owners
