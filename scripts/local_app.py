@@ -25,7 +25,7 @@ from dozo.assistant.node_version import minimum_node, node_supported
 from listener_settings import configured_host
 from research_deploy import pending
 from research_release_health import probe_settings, verify_entry
-from scripts.deploy_project import SITE_PROFILE, activate, content_identity, inventory, rebase_venv
+from scripts.deploy_project import SITE_PROFILE, activate, content_identity, inventory, rebase_venv, uv_command
 from site_config import read_site
 
 RECEIPT = Path("var/dozo/releases/simulation.json")
@@ -109,6 +109,7 @@ def install_components(candidate, root):
 
 def stage_release(folder):
     """Build the checkout into the layout that a research host installs."""
+    uv_command()  # Publishing the release needs uv. Report a missing one before the build.
     if not MESHES.is_dir():
         subprocess.run(["git", "submodule", "update", "--init", "--", "third_party/roarm_ws"], cwd=REPO, check=True)
     overlay = folder / "overlay"
@@ -178,7 +179,6 @@ def install(home, port, studio_port):
         (folder / "release.json").write_text(json.dumps(release, sort_keys=True, indent=2) + "\n")
         root.mkdir(mode=0o700, exist_ok=True)
         say("Installing..." if installed is None else "Updating...")
-        os.environ.setdefault("PIP_QUIET", "1")  # The shared publisher runs pip itself.
         activate("simulation", root, folder, prepare_components=install_components)
 
 
@@ -217,7 +217,8 @@ def services(root):
         Service("gateway", [python, root / "deploy/preview_server.py", "--site-service", "research",
                             "--root", root / "var/visualization/live", "--launch-root", root], root, signal.SIGINT),
         Service("training", [python, "-m", "dozo.training.worker", "--root", root], root / "runtime"),
-        Service("studio", [root / ".mujoco-venv/bin/python", root / "mujoco/studio.py"], root / "mujoco"),
+        # The listener holds the port and starts the viewer for the first browser.
+        Service("studio", [root / ".mujoco-venv/bin/python", "-u", root / "mujoco/studio_listener.py"], root / "mujoco"),
     ]
 
 
@@ -375,7 +376,7 @@ def main(arguments=None):
         start(home, options)
     except KeyboardInterrupt:
         return 130
-    except (LocalError, ValueError) as error:
+    except (RuntimeError, ValueError) as error:  # The shared release steps raise both.
         say(f"dozo: {error}")
         return 1
     except subprocess.CalledProcessError as error:

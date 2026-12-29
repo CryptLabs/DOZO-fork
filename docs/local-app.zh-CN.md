@@ -38,7 +38,7 @@ bin/dozo start
 | `--no-browser` | 关闭 | 只输出地址，不打开浏览器。 |
 | `--no-update` | 关闭 | 直接运行已安装的版本，不构建源码。 |
 
-例如，`bin/dozo --home /data/dozo start --port 9000` 把所有内容保存在 `/data/dozo`，并使用 9000 端口。未安装 uv 时，可用 `DOZO_PYTHON` 指定 Python 3.12 或更新的解释器。
+例如，`bin/dozo --home /data/dozo start --port 9000` 把所有内容保存在 `/data/dozo`，并使用 9000 端口。`DOZO_PYTHON` 可指定另一个 Python 3.12 或更新的解释器。安装和更新仍需要 uv。
 
 ## 更新
 

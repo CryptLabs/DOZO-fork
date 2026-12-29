@@ -38,7 +38,7 @@ To run `dozo` from any directory, link it into a directory on your `PATH`, for e
 | `--no-browser` | Off | Print the address without opening a browser. |
 | `--no-update` | Off | Run the installed version without building the checkout. |
 
-For example, `bin/dozo --home /data/dozo start --port 9000` keeps everything in `/data/dozo` and serves port 9000. `DOZO_PYTHON` selects a Python 3.12 or newer interpreter when uv is not installed.
+For example, `bin/dozo --home /data/dozo start --port 9000` keeps everything in `/data/dozo` and serves port 9000. `DOZO_PYTHON` selects another Python 3.12 or newer interpreter. Installing and updating still need uv.
 
 ## Update
 

@@ -119,6 +119,16 @@ class LocalAppTests(unittest.TestCase):
             local_app.stop([service])
             self.assertGreaterEqual(log.read_text().count("up"), 3)
 
+    def test_missing_uv_is_reported_before_the_build(self):
+        output = io.StringIO()
+        with (patch.object(local_app, "uv_command", side_effect=RuntimeError("Install uv")),
+              patch.object(local_app.signal, "signal"), patch.object(local_app.subprocess, "run") as run,
+              redirect_stdout(output)):
+            code = local_app.main(["--home", str(self.home), "start"])
+        self.assertEqual(code, 1)
+        self.assertIn("dozo: Install uv", output.getvalue())
+        run.assert_not_called()
+
     def test_occupied_port_names_the_option_that_changes_it(self):
         with socket.socket() as busy:
             busy.bind(("127.0.0.1", 0))
